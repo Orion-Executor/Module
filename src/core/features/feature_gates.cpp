@@ -65,6 +65,12 @@ PolledMarker& AutoUpdateMarker()
     return marker;
 }
 
+PolledMarker& AutoExecMarker()
+{
+    static PolledMarker marker;
+    return marker;
+}
+
 bool PollMarker(PolledMarker& marker, const wchar_t* name)
 {
     const ULONGLONG now = GetTickCount64();
@@ -129,6 +135,11 @@ bool AutoUpdateEnabled()
     return PollMarker(AutoUpdateMarker(), L"auto-update.on");
 }
 
+bool AutoExecEnabled()
+{
+    return !PollMarker(AutoExecMarker(), L"autoexec.off");
+}
+
 void SetOthEnabled(bool enabled)
 {
     SetMarkerPresent(L"oth.off", !enabled);
@@ -155,5 +166,11 @@ void SetAutoUpdateEnabled(bool enabled)
 {
     SetMarkerPresent(L"auto-update.on", enabled);
     UpdatePolledMarker(AutoUpdateMarker(), enabled);
+}
+
+void SetAutoExecEnabled(bool enabled)
+{
+    SetMarkerPresent(L"autoexec.off", !enabled);
+    UpdatePolledMarker(AutoExecMarker(), !enabled);
 }
 } // namespace FeatureGates

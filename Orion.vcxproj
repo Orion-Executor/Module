@@ -131,6 +131,7 @@
     <ClCompile Include="src\client\env\libs\signals\signals.cpp" />
     <ClCompile Include="src\client\env\libs\websocket\websocket.cpp" />
     <ClCompile Include="src\client\env\yielding\yielding.cpp" />
+    <ClCompile Include="src\core\autoexec\autoexec.cpp" />
     <ClCompile Include="src\core\communication\communication.cpp" />
     <ClCompile Include="src\core\diagnostics\crash_handler.cpp" />
     <ClCompile Include="src\core\diagnostics\log.cpp" />
@@ -192,6 +193,7 @@
     <ClInclude Include="src\client\env\libs\signals\signals.hpp" />
     <ClInclude Include="src\client\env\libs\websocket\websocket.hpp" />
     <ClInclude Include="src\client\env\yielding\yielding.hpp" />
+    <ClInclude Include="src\core\autoexec\autoexec.hpp" />
     <ClInclude Include="src\core\communication\communication.hpp" />
     <ClInclude Include="src\core\diagnostics\crash_handler.hpp" />
     <ClInclude Include="src\core\diagnostics\log.hpp" />

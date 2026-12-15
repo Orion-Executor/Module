@@ -13,6 +13,7 @@
 #include "client/env/libs/signals/signals.hpp"
 #include "client/env/libs/websocket/websocket.hpp"
 #include "client/env/yielding/yielding.hpp"
+#include "core/autoexec/autoexec.hpp"
 #include "core/diagnostics/log.hpp"
 #include "core/execution/execution.hpp"
 #include "core/features/feature_gates.hpp"
@@ -928,6 +929,10 @@ static bool InitializeGameImpl()
          reinterpret_cast<void*>(ScriptContext), MainThread, Shared::ExploitThread);
 
     DispatchTeleportQueue();
+
+    // Run auto-exec files only after the environment and any queued init
+    // scripts are in place. This happens once per game/DataModel.
+    AutoExec::RunForCurrentGame();
 
     return true;
 }

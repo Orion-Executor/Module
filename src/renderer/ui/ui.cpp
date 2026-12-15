@@ -2848,7 +2848,7 @@ void module::core::graphics::ui::c_ui::draw()
     PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
     PushStyleColor(ImGuiCol_Border, ImVec4(0.176f, 0.176f, 0.200f, 1.0f));
 
-    if (Begin("##orion_root", nullptr,
+    if (Begin("##Orion_root", nullptr,
               ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar))
     {
         ImDrawList* dl = GetWindowDrawList();
@@ -2860,7 +2860,7 @@ void module::core::graphics::ui::c_ui::draw()
             const float btn_sz = 26.0f * scale;
             const float btn_y = origin.y + (topbar_h - btn_sz) * 0.5f;
 
-            // Bold ORION wordmark (no decorative icon)
+            // Bold Orion wordmark (no decorative icon)
             ImFont* bold_font = GetIO().Fonts->Fonts.Size > 2 ? GetIO().Fonts->Fonts[2] : GetFont();
             const float brand_sz = bold_font->FontSize;
             dl->AddText(bold_font, brand_sz, ImVec2(origin.x + 14.0f * scale, origin.y + (topbar_h - brand_sz) * 0.5f),
@@ -3176,6 +3176,15 @@ void module::core::graphics::ui::c_ui::draw()
                     Separator();
                     Spacing();
 
+                    bool autoexec_enabled = FeatureGates::AutoExecEnabled();
+                    Text("Auto-exec scripts");
+                    SameLine(content_w - 24.0f * scale);
+                    if (Checkbox("##autoexec_enabled", &autoexec_enabled))
+                        FeatureGates::SetAutoExecEnabled(autoexec_enabled);
+                    TextDisabled("Run .txt/.lua/.luau files from the autoexec folder on game join");
+                    Separator();
+                    Spacing();
+
                     bool internal_ui = FeatureGates::InternalUI();
                     Text("Internal UI");
                     SameLine(content_w - 24.0f * scale);
@@ -3215,7 +3224,7 @@ void module::core::graphics::ui::c_ui::draw()
                     // Emulator settings through the module <-> emulator ABI.
                     // The emulator owns the flag table; this panel only reads
                     // and writes it, so the two processes never share state.
-                    if (const orion::emu_api::Api* emuApi = EmuBridge::Api())
+                    if (const Orion::emu_api::Api* emuApi = EmuBridge::Api())
                     {
                         Text("Emulator");
                         SameLine(content_w - 24.0f * scale);
@@ -3224,7 +3233,7 @@ void module::core::graphics::ui::c_ui::draw()
                         Spacing();
                         for (uint32_t i = 0; i < emuApi->flag_count; ++i)
                         {
-                            const orion::emu_api::FlagInfo& flag = emuApi->flags[i];
+                            const Orion::emu_api::FlagInfo& flag = emuApi->flags[i];
                             if (!flag.name)
                                 continue;
                             const int value = emuApi->flag_get(flag.name);
@@ -3235,7 +3244,7 @@ void module::core::graphics::ui::c_ui::draw()
                             PopID();
                             SameLine();
                             Text(flag.name);
-                            if (flag.effect == orion::emu_api::Effect::NextAttach)
+                            if (flag.effect == Orion::emu_api::Effect::NextAttach)
                             {
                                 SameLine();
                                 TextDisabled("(next launch)");

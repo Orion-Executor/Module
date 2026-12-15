@@ -10,15 +10,18 @@ bool RaknetEnabled();
 
 // Runtime gates polled from a cached marker check (at most twice a second):
 // Logs() follows %APPDATA%\Orion\logs.on, AutoUpdateEnabled() follows
-// auto-update.on, while InternalUI() is on by default unless
+// auto-update.on, AutoExecEnabled() is on by default unless autoexec.off is
+// present, while InternalUI() is on by default unless
 // %APPDATA%\Orion\internal-ui.off is present.
 bool Logs();
 bool InternalUI();
 bool AutoUpdateEnabled();
+bool AutoExecEnabled();
 
 void SetOthEnabled(bool enabled);
 void SetRaknetEnabled(bool enabled);
 void SetLogsEnabled(bool enabled);
 void SetInternalUIEnabled(bool enabled);
 void SetAutoUpdateEnabled(bool enabled);
+void SetAutoExecEnabled(bool enabled);
 } // namespace FeatureGates

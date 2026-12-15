@@ -1,5 +1,6 @@
 #include "client/env/libs/emu/emu.hpp"
 #include "client/env/libs/raknet/raknet.hpp"
+#include "core/autoexec/autoexec.hpp"
 #include "core/communication/communication.hpp"
 #include "core/diagnostics/crash_handler.hpp"
 #include "core/diagnostics/log.hpp"
@@ -88,6 +89,8 @@ void MainThread(HMODULE hModule)
             std::filesystem::create_directories(Shared::workspace_folder, ec);
     }
 
+    AutoExec::Initialize();
+
     Communication::Initialize();
 
     TpHandler::Initialize();
@@ -98,10 +101,10 @@ void MainThread(HMODULE hModule)
     // std::thread(raknetwatcher).detach();
 }
 
-// Called by the emulator (see orion::emu_api::ATTACH_EXPORT) on its loader
+// Called by the emulator (see Orion::emu_api::ATTACH_EXPORT) on its loader
 // thread right after LoadLibraryW. Runs before DllMain spawns the module thread,
 // so the table is in place before the first environment build.
-extern "C" __declspec(dllexport) void orion_emu_attach(const orion::emu_api::Api* api)
+extern "C" __declspec(dllexport) void Orion_emu_attach(const Orion::emu_api::Api* api)
 {
     EmuBridge::Attach(api);
 }
