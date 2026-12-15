@@ -2,8 +2,8 @@
 
 #include "core/roblox/security/xorstr.hpp"
 
-#ifndef ORION_VERSION
-#define ORION_VERSION "1.3.2"
+#ifndef Orion_VERSION
+#define Orion_VERSION "1.3.2"
 #endif
 
 namespace ModuleInfo
@@ -11,9 +11,9 @@ namespace ModuleInfo
 // Executor & branding identity
 inline const char* ExecutorName = XORSTR_STATIC("Orion");
 inline constexpr const wchar_t* ExecutorNameW = L"Orion";
-inline const char* BrandTitle = XORSTR_STATIC("ORION");
-inline constexpr const char* Version = ORION_VERSION;
-inline constexpr const char* VersionLabel = "v" ORION_VERSION;
+inline const char* BrandTitle = XORSTR_STATIC("Orion");
+inline constexpr const char* Version = Orion_VERSION;
+inline constexpr const char* VersionLabel = "v" Orion_VERSION;
 
 // Build & release artifacts
 inline constexpr const char* ModuleAssetName = "Module.dll";
@@ -23,6 +23,7 @@ inline constexpr const wchar_t* DecompilerFileNameW = L"decompiler.exe";
 inline constexpr const char* ChecksumsAssetName = "SHA256SUMS.txt";
 
 // Auto-update configuration
+inline constexpr bool AutoUpdateEnabled = false; 
 inline const char* RepoSlug = XORSTR_STATIC("llevel/dihh");
 inline const char* AutoUpdateUrl = XORSTR_STATIC("https://api.github.com/repos/llevel/dihh/releases/latest");
 inline const char* UpdaterUserAgent = XORSTR_STATIC("Orion-Updater");
@@ -41,4 +42,5 @@ inline constexpr const char* DecompilerProbeUrl = "http://127.0.0.1:3000/";
 // Environment & paths
 inline const char* HiddenGuiName = XORSTR_STATIC("OrionHiddenGui");
 inline constexpr const char* WorkspaceSubdir = "workspace";
+inline constexpr const char* AutoExecSubdir = "autoexec";
 } // namespace ModuleInfo

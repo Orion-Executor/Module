@@ -9,8 +9,8 @@
 
 namespace Emu
 {
-using Api = orion::emu_api::Api;
-using FlagInfo = orion::emu_api::FlagInfo;
+using Api = Orion::emu_api::Api;
+using FlagInfo = Orion::emu_api::FlagInfo;
 
 namespace
 {
@@ -30,9 +30,9 @@ bool name_arg(lua_State* L, int idx, char (&out)[K_NAME_MAX])
     return true;
 }
 
-const char* effect_name(orion::emu_api::Effect effect)
+const char* effect_name(Orion::emu_api::Effect effect)
 {
-    return effect == orion::emu_api::Effect::NextAttach ? "next_attach" : "live";
+    return effect == Orion::emu_api::Effect::NextAttach ? "next_attach" : "live";
 }
 
 // Static for the life of the process: the emulator owns the array.
@@ -46,7 +46,7 @@ const FlagInfo* find_flag(const Api* api, const char* name)
     return nullptr;
 }
 
-void push_effect(lua_State* L, orion::emu_api::Effect effect)
+void push_effect(lua_State* L, Orion::emu_api::Effect effect)
 {
     lua_pushstring(L, effect_name(effect));
 }
@@ -108,12 +108,12 @@ int l_set(lua_State* L)
     }
 
     const int result = api->flag_set(name, value ? 1 : 0);
-    if (result == orion::emu_api::FLAG_UNKNOWN)
+    if (result == Orion::emu_api::FLAG_UNKNOWN)
     {
         luaL_error(L, "emu.set: emulator no longer knows '%s'", name);
         return 0;
     }
-    if (result == orion::emu_api::FLAG_REJECTED)
+    if (result == Orion::emu_api::FLAG_REJECTED)
     {
         luaL_error(L, "emu.set: '%s' rejected", name);
         return 0;

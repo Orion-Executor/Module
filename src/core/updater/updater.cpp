@@ -1,7 +1,6 @@
 #include "core/updater/updater.hpp"
 
 #include "core/diagnostics/log.hpp"
-#include "core/features/feature_gates.hpp"
 #include "core/module_info.hpp"
 
 #include <Windows.h>
@@ -408,7 +407,7 @@ void RunUpdateCheck()
         g_Pending.dllPath = dllPath;
     }
 
-    if (FeatureGates::AutoUpdateEnabled())
+    if (ModuleInfo::AutoUpdateEnabled)
     {
         ApplyPendingUpdate();
     }

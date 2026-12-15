@@ -9,16 +9,16 @@ namespace EmuBridge
 namespace
 {
 // Written once on the emulator's loader thread, read from the script thread.
-std::atomic<const orion::emu_api::Api*> g_api{nullptr};
+std::atomic<const Orion::emu_api::Api*> g_api{nullptr};
 } // namespace
 
-void Attach(const orion::emu_api::Api* api)
+void Attach(const Orion::emu_api::Api* api)
 {
     if (!api)
         return;
-    if (api->version != orion::emu_api::VERSION)
+    if (api->version != Orion::emu_api::VERSION)
     {
-        LOGF("EmuBridge", "attach rejected: abi %u != %u", api->version, orion::emu_api::VERSION);
+        LOGF("EmuBridge", "attach rejected: abi %u != %u", api->version, Orion::emu_api::VERSION);
         return;
     }
     if (!api->flags || api->flag_count == 0 || !api->flag_get || !api->flag_set)
@@ -30,7 +30,7 @@ void Attach(const orion::emu_api::Api* api)
     LOGF("EmuBridge", "attached: build=%s flags=%u", api->build ? api->build : "?", api->flag_count);
 }
 
-const orion::emu_api::Api* Api()
+const Orion::emu_api::Api* Api()
 {
     return g_api.load(std::memory_order_acquire);
 }
