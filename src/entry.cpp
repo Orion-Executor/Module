@@ -10,6 +10,7 @@
 #include "core/module_info.hpp"
 #include "core/roblox/offsets/client.hpp"
 #include "core/updater/updater.hpp"
+#include "core/mcp/mcp_server.hpp"
 #include "handler/tp_handler.hpp"
 #include "renderer/graphics.hpp"
 #include "renderer/ui/ui.hpp"
@@ -139,6 +140,7 @@ void MainThread(HMODULE hModule)
 
     Communication::Initialize();
     Instances::Initialize();
+    Mcp::Initialize();
 
     TpHandler::Initialize();
 

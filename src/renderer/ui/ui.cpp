@@ -10,6 +10,7 @@
 #include "core/features/feature_gates.hpp"
 #include "core/globals.hpp"
 #include "core/instances/instance_manager.hpp"
+#include "core/mcp/mcp_server.hpp"
 #include "core/module_info.hpp"
 #include "core/saveinstance_config.hpp"
 #include "core/scheduler/scheduler.hpp"
@@ -6410,7 +6411,7 @@ void module::core::graphics::ui::c_ui::draw()
                             // INTERFACE
                             section_label("INTERFACE");
                             {
-                                const int rows = 5;
+                                const int rows = 7;
                                 const float top = y;
                                 card(rows * row_h + 8.0f * scale);
                                 float ry = top + 4.0f * scale;
@@ -6451,6 +6452,35 @@ void module::core::graphics::ui::c_ui::draw()
                                     SetCursorScreenPos(ImVec2(x + w - card_pad - kb_w, ry + (row_h - kb_h) * 0.5f));
                                     if (browser_button("##set_toggle_key", btn_label.c_str(), kb_w, kb_h, listening))
                                         c_graphics::capturing_toggle_key.store(!listening, std::memory_order_release);
+                                    sep(ry + row_h);
+                                }
+                                ry += row_h;
+
+                                bool mcp_enabled = FeatureGates::McpEnabled();
+                                const bool mcp_up = Mcp::IsRunning();
+                                const std::string mcp_desc = mcp_up ? "Listening on " + Mcp::Url()
+                                                                    : "Local MCP endpoint so AI tools can use this client";
+                                if (toggle_row("##set_mcp", "MCP server", mcp_desc.c_str(), &mcp_enabled, ry, false))
+                                    FeatureGates::SetMcpEnabled(mcp_enabled);
+                                ry += row_h;
+
+                                {
+                                    row_text("MCP connection",
+                                             mcp_up ? "Copy the 'claude mcp add' command (contains your access token)"
+                                                    : "Turn on the MCP server first",
+                                             ry);
+                                    const float mb_w = 120.0f * scale;
+                                    const float mb_h = 26.0f * scale;
+                                    SetCursorScreenPos(ImVec2(x + w - card_pad - mb_w, ry + (row_h - mb_h) * 0.5f));
+                                    if (browser_button("##set_mcp_copy", "Copy command", mb_w, mb_h, false, mcp_up))
+                                    {
+                                        const std::string command = Mcp::ClientCommand();
+                                        if (!command.empty())
+                                        {
+                                            SetClipboardText(command.c_str());
+                                            queue_toast("MCP", "Copied the MCP setup command to the clipboard");
+                                        }
+                                    }
                                     sep(ry + row_h);
                                 }
                                 ry += row_h;
