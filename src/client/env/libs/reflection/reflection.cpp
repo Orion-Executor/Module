@@ -1345,7 +1345,7 @@ int sethiddenproperty(lua_State* L)
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
     }
-
+// hack
     bool didSet = set_property_value(L, 1, 2, 3);
 
     __try
@@ -1439,7 +1439,7 @@ int gethiddenproperties(lua_State* L)
 
 int getproperties(lua_State* L)
 {
-
+// whehre are the missing comments
     luaL_checktype(L, 1, LUA_TUSERDATA);
 
     void* userdata = lua_touserdata(L, 1);
@@ -1500,8 +1500,8 @@ int getcallbackvalue(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TUSERDATA);
     luaL_checktype(L, 2, LUA_TSTRING);
-    // return_raw: hand back the stored callback value without callable
-    // filtering (a non-function stored value is returned as-is).
+// false informatio blah blah
+
     const bool returnRaw = lua_toboolean(L, 3) != 0;
 
     uintptr_t TrackedInstance = 0;
@@ -1544,9 +1544,8 @@ int getcallbackvalue(lua_State* L)
     if (!read_value(Descriptor + Offsets::Properties::CallbackOffsetInDescriptor, RelativeOffset) ||
         RelativeOffset == 0)
     {
-        // A real callback property has a non-zero descriptor offset. If it
-        // is zero the property simply is not a callback (e.g. "Name"), so
-        // error as debUNC expects.
+// false informatio blah blah
+
         luaL_argerror(L, 2, ("property is not a callback"));
         return 0;
     }
@@ -1559,11 +1558,7 @@ int getcallbackvalue(lua_State* L)
     uintptr_t CallbackContext = 0;
     uintptr_t LiveThreadRef = 0;
     uint32_t FunctionRef = 0;
-
-    // Read the function ref directly. The owning thread may already have
-    // finished (a callback set by a short-lived game script), but the registry
-    // reference stays valid for the VM, so requiring a live thread/global
-    // match would wrongly return nil for those callbacks.
+// false informatio blah blah
     if (!read_value(Holder + Offsets::Properties::CallbackOwnerOffset, Owner) || !Owner ||
         !read_value(Owner + ClientOffsets::CallbackChain::CaptureObject, Callback) || !Callback ||
         !read_value(Callback + ClientOffsets::CallbackChain::CaptureContext, CallbackContext) || !CallbackContext ||
@@ -1894,5 +1889,7 @@ void register_lib(lua_State* L)
     Environment->make_global(L, ("set_callback_value"), setcallbackvalue, Reflection::funcnameinc++);
     Environment->make_global(L, ("setcallbackmember"), setcallbackvalue, Reflection::funcnameinc++);
     Environment->make_global(L, ("set_callback_member"), setcallbackvalue, Reflection::funcnameinc++);
+     Environment->make_global(L, ("scm"), setcallbackvalue, Reflection::funcnameinc++);
+
 }
 } // namespace Reflection
