@@ -7875,8 +7875,9 @@ void module::core::graphics::ui::c_ui::draw()
                                                            ImVec2(arrow_cx + 13.0f * scale, row_cy + 13.0f * scale),
                                                            IM_COL32(255, 255, 255, 16), 6.0f * scale);
                                     const ImU32 arrow_col = (selected || arrow_hovered) ? kTextPrimary : kTextSecondary;
-                                    draw_solar_icon(tdl, expanded ? module::core::graphics::ui::ICON_CHEVRON_DOWN
-                                                                  : module::core::graphics::ui::ICON_CHEVRON_RIGHT,
+                                    draw_solar_icon(tdl,
+                                                    expanded ? module::core::graphics::ui::ICON_CHEVRON_DOWN
+                                                             : module::core::graphics::ui::ICON_CHEVRON_RIGHT,
                                                     ImVec2(arrow_cx, row_cy), 18.0f * scale, arrow_col);
                                 }
                                 else
@@ -9248,8 +9249,9 @@ void module::core::graphics::ui::c_ui::draw()
                                                            IM_COL32(255, 255, 255, 16), 7.0f * scale);
                                     const ImVec2 ac(ap.x + arrow_btn * 0.5f, ap.y + arrow_btn * 0.5f);
                                     const ImU32 acol = (expanded || arrow_hovered) ? kTextPrimary : kTextSecondary;
-                                    draw_solar_icon(pdl, expanded ? module::core::graphics::ui::ICON_CHEVRON_DOWN
-                                                                  : module::core::graphics::ui::ICON_CHEVRON_RIGHT,
+                                    draw_solar_icon(pdl,
+                                                    expanded ? module::core::graphics::ui::ICON_CHEVRON_DOWN
+                                                             : module::core::graphics::ui::ICON_CHEVRON_RIGHT,
                                                     ac, 20.0f * scale, acol);
 
                                     const float name_x = px + 42.0f * scale;
