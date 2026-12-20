@@ -8,13 +8,13 @@
 
 #define CPPHTTPLIB_MBEDTLS_SUPPORT
 #define CPPHTTPLIB_USE_NON_BLOCKING_GETADDRINFO
-#include <cpp-httplib/httplib.h>
-#include <nlohmann/json.hpp>
-
 #include "core/diagnostics/log.hpp"
 #include "core/features/feature_gates.hpp"
 #include "core/module_info.hpp"
 #include "renderer/ui/ui.hpp"
+
+#include <cpp-httplib/httplib.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -522,8 +522,7 @@ const ToolDef kTools[] = {
      "default is Name, ClassName, Parent.",
      R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"properties":{"type":"array","items":{"type":"string"}}},"required":["path"]})J",
      kBodyProps, true, 15000},
-    {"decompile_script",
-     "Decompile a LocalScript, ModuleScript or Script by path using the module's decompiler.",
+    {"decompile_script", "Decompile a LocalScript, ModuleScript or Script by path using the module's decompiler.",
      R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"max_chars":{"type":"integer","description":"Truncate source, default 200000"}},"required":["path"]})J",
      kBodyDecompile, true, 60000},
     {"get_game_info", "PlaceId, GameId, JobId and the local player of the current game.",
@@ -550,9 +549,9 @@ bool RunTool(const ToolDef& tool, const json& arguments, std::string& text)
         waitMs = std::clamp(argsObj["wait_ms"].get<int>(), 100, 60000);
 
     std::string out;
-    if (!CallLua(kJobStart, {LuaArg::Int(id), LuaArg::Str(kPreamble), LuaArg::Str(tool.body),
-                             LuaArg::Str(argsObj.dump())},
-                 out, 10000))
+    if (!CallLua(kJobStart,
+                 {LuaArg::Int(id), LuaArg::Str(kPreamble), LuaArg::Str(tool.body), LuaArg::Str(argsObj.dump())}, out,
+                 10000))
     {
         text = out;
         return false;
@@ -661,10 +660,8 @@ json ToolsList()
 // Returns a response, or null json for a notification (no reply body).
 json HandleMessage(const json& msg)
 {
-    if (!msg.is_object() || msg.value("jsonrpc", "") != "2.0" || !msg.contains("method") ||
-        !msg["method"].is_string())
-        return RpcError(msg.is_object() && msg.contains("id") ? msg["id"] : json(nullptr), -32600,
-                        "Invalid Request");
+    if (!msg.is_object() || msg.value("jsonrpc", "") != "2.0" || !msg.contains("method") || !msg["method"].is_string())
+        return RpcError(msg.is_object() && msg.contains("id") ? msg["id"] : json(nullptr), -32600, "Invalid Request");
 
     const std::string method = msg["method"].get<std::string>();
     const bool hasId = msg.contains("id");
@@ -800,8 +797,8 @@ void WriteInfoFile(uint16_t port)
     if (folder.empty())
         return;
     std::ofstream out(folder / L"mcp.json", std::ios::binary | std::ios::trunc);
-    json info = {{"url", "http://127.0.0.1:" + std::to_string(port) + "/mcp"}, {"port", port},
-                 {"pid", GetCurrentProcessId()}};
+    json info = {
+        {"url", "http://127.0.0.1:" + std::to_string(port) + "/mcp"}, {"port", port}, {"pid", GetCurrentProcessId()}};
     out << info.dump(2);
 }
 
@@ -939,7 +936,6 @@ std::string ClientCommand()
         std::lock_guard<std::mutex> lock(g_stateMutex);
         token = g_token;
     }
-    return "claude mcp add --transport http shersploitt " + Url() + " --header \"Authorization: Bearer " + token +
-           "\"";
+    return "claude mcp add --transport http shersploitt " + Url() + " --header \"Authorization: Bearer " + token + "\"";
 }
 } // namespace Mcp
