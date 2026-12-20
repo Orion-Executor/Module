@@ -5182,39 +5182,21 @@ void draw_tree_icon(ImDrawList* dl, ImVec2 center, float size, const std::string
     dl->AddRect(a, b, with_alpha(color, 0.42f), 5.0f * scale, 0, 1.0f * scale);
 
     auto has = [&](const char* needle) { return cls.find(needle) != std::string::npos; };
-    const float h = size * 0.22f;
-    if (has("Script"))
     {
-        dl->AddLine(ImVec2(center.x - h * 0.45f, center.y - h * 0.65f), ImVec2(center.x - h * 1.05f, center.y), color,
-                    1.35f * scale);
-        dl->AddLine(ImVec2(center.x - h * 1.05f, center.y), ImVec2(center.x - h * 0.45f, center.y + h * 0.65f), color,
-                    1.35f * scale);
-        dl->AddLine(ImVec2(center.x + h * 0.45f, center.y - h * 0.65f), ImVec2(center.x + h * 1.05f, center.y), color,
-                    1.35f * scale);
-        dl->AddLine(ImVec2(center.x + h * 1.05f, center.y), ImVec2(center.x + h * 0.45f, center.y + h * 0.65f), color,
-                    1.35f * scale);
-    }
-    else if (has("Texture") || has("Image") || has("Decal"))
-    {
-        dl->AddRect(ImVec2(center.x - h * 0.95f, center.y - h * 0.8f),
-                    ImVec2(center.x + h * 0.95f, center.y + h * 0.8f), color, 1.5f * scale, 0, 1.3f * scale);
-        dl->AddCircleFilled(ImVec2(center.x - h * 0.35f, center.y - h * 0.3f), h * 0.25f, color);
-    }
-    else if (has("Part") || has("Mesh") || has("Wedge") || has("Union") || has("Spawn"))
-    {
-        dl->AddRect(ImVec2(center.x - h * 0.8f, center.y - h * 0.8f), ImVec2(center.x + h * 0.8f, center.y + h * 0.8f),
-                    color, 1.5f * scale, 0, 1.3f * scale);
-        dl->AddLine(ImVec2(center.x - h * 0.8f, center.y), ImVec2(center.x + h * 0.8f, center.y), color, 1.1f * scale);
-    }
-    else if (has("Service") || has("Storage") || has("Provider") || cls == "Workspace" || cls == "Players" ||
-             cls == "Teams" || cls == "Lighting" || cls == "Camera" || cls == "Folder" || cls == "Model" ||
-             cls == "Terrain" || cls == "DataModel")
-    {
-        draw_vec_icon(dl, vec_icon::folder, center, size * 0.56f, color);
-    }
-    else
-    {
-        dl->AddCircleFilled(center, h * 0.78f, color);
+        namespace ui_ns = module::core::graphics::ui;
+        int glyph = ui_ns::ICON_CIRCLE;
+        if (has("Script"))
+            glyph = ui_ns::ICON_FILE_CODE;
+        else if (has("Texture") || has("Image") || has("Decal"))
+            glyph = ui_ns::ICON_IMAGE;
+        else if (has("Part") || has("Mesh") || has("Wedge") || has("Union") || has("Spawn"))
+            glyph = ui_ns::ICON_BOX;
+        else if (has("Service") || has("Storage") || has("Provider") || cls == "Workspace" || cls == "Players" ||
+                 cls == "Teams" || cls == "Lighting" || cls == "Camera" || cls == "Folder" || cls == "Model" ||
+                 cls == "Terrain" || cls == "DataModel")
+            glyph = ui_ns::ICON_FOLDER_CLOSED;
+        draw_solar_icon(dl, glyph, center, size * (glyph == ui_ns::ICON_CIRCLE ? 0.4f : 0.62f), color);
+        return;
     }
 }
 
@@ -7893,22 +7875,9 @@ void module::core::graphics::ui::c_ui::draw()
                                                            ImVec2(arrow_cx + 13.0f * scale, row_cy + 13.0f * scale),
                                                            IM_COL32(255, 255, 255, 16), 6.0f * scale);
                                     const ImU32 arrow_col = (selected || arrow_hovered) ? kTextPrimary : kTextSecondary;
-                                    const float as = 5.5f * scale;
-                                    const float stroke = 2.0f * scale;
-                                    if (expanded)
-                                    {
-                                        tdl->AddLine(ImVec2(arrow_cx - as, row_cy - as * 0.50f),
-                                                     ImVec2(arrow_cx, row_cy + as * 0.55f), arrow_col, stroke);
-                                        tdl->AddLine(ImVec2(arrow_cx, row_cy + as * 0.55f),
-                                                     ImVec2(arrow_cx + as, row_cy - as * 0.50f), arrow_col, stroke);
-                                    }
-                                    else
-                                    {
-                                        tdl->AddLine(ImVec2(arrow_cx - as * 0.55f, row_cy - as),
-                                                     ImVec2(arrow_cx + as * 0.50f, row_cy), arrow_col, stroke);
-                                        tdl->AddLine(ImVec2(arrow_cx + as * 0.50f, row_cy),
-                                                     ImVec2(arrow_cx - as * 0.55f, row_cy + as), arrow_col, stroke);
-                                    }
+                                    draw_solar_icon(tdl, expanded ? module::core::graphics::ui::ICON_CHEVRON_DOWN
+                                                                  : module::core::graphics::ui::ICON_CHEVRON_RIGHT,
+                                                    ImVec2(arrow_cx, row_cy), 18.0f * scale, arrow_col);
                                 }
                                 else
                                 {
@@ -9278,22 +9247,10 @@ void module::core::graphics::ui::c_ui::draw()
                                         pdl->AddRectFilled(ap, ImVec2(ap.x + arrow_btn, ap.y + arrow_btn),
                                                            IM_COL32(255, 255, 255, 16), 7.0f * scale);
                                     const ImVec2 ac(ap.x + arrow_btn * 0.5f, ap.y + arrow_btn * 0.5f);
-                                    const float as = 6.5f * scale;
                                     const ImU32 acol = (expanded || arrow_hovered) ? kTextPrimary : kTextSecondary;
-                                    if (expanded)
-                                    {
-                                        pdl->AddLine(ImVec2(ac.x - as, ac.y - as * 0.50f),
-                                                     ImVec2(ac.x, ac.y + as * 0.55f), acol, 2.2f * scale);
-                                        pdl->AddLine(ImVec2(ac.x, ac.y + as * 0.55f),
-                                                     ImVec2(ac.x + as, ac.y - as * 0.50f), acol, 2.2f * scale);
-                                    }
-                                    else
-                                    {
-                                        pdl->AddLine(ImVec2(ac.x - as * 0.55f, ac.y - as),
-                                                     ImVec2(ac.x + as * 0.50f, ac.y), acol, 2.2f * scale);
-                                        pdl->AddLine(ImVec2(ac.x + as * 0.50f, ac.y),
-                                                     ImVec2(ac.x - as * 0.55f, ac.y + as), acol, 2.2f * scale);
-                                    }
+                                    draw_solar_icon(pdl, expanded ? module::core::graphics::ui::ICON_CHEVRON_DOWN
+                                                                  : module::core::graphics::ui::ICON_CHEVRON_RIGHT,
+                                                    ac, 20.0f * scale, acol);
 
                                     const float name_x = px + 42.0f * scale;
                                     const float header_text_y = row_y + (38.0f * scale - font_h) * 0.5f;
