@@ -2,7 +2,7 @@
 
 version-c1f9d027352b4852 supported (thanks again again to angek0870 :3)
 
-credit : nil(nildadev), 27km(32mms), vinyx(rqxcq), angek(angek0870), Liveplayer19(liveplayer19_yt) and skidding hq server and etc and more and more
+credits : nil(nildadev), 27km(32mms), vinyx(rqxcq), angek(angek0870), Liveplayer19(liveplayer19_yt), emm (EmmMoreno) and skidding hq server etc
 
 ## Requirements
 
@@ -40,4 +40,4 @@ A local [Model Context Protocol](https://modelcontextprotocol.io) server lets AI
 
 - Streamable HTTP on `127.0.0.1:38210/mcp` (next free port up to 38229), loopback only, bearer-token auth. The token lives in `%LOCALAPPDATA%\Orion\mcp.token`.
 - "Copy command" in the same settings card copies a ready-made `claude mcp add --transport http ...` command.
-- Tools: `execute_luau`, `get_console`, `explorer_get_children`, `explorer_find`, `explorer_get_properties`, `decompile_script`, `get_game_info`. They run on the game thread and only answer while a game is loaded.
+- Tools: `execute_luau`, `get_console`, `explorer_get_children`, `explorer_find`, `explorer_get_properties`, `decompile_script`, `get_game_info`.
