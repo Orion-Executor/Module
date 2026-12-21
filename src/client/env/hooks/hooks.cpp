@@ -204,33 +204,74 @@ std::shared_mutex g_blockListMutex;
 std::set<std::string, std::less<>> g_disabled_funcs;
 std::set<std::string, std::less<>> g_disabled_services;
 
-// Only purchase-spending calls start blocked by default (Disable Robux Mode:
-// executor scripts must not silently buy gamepasses/developer products via
-// MarketplaceService prompts such as PromptBulkPurchase). Every other entry in
-// Settings > Blocklist stays listed and toggleable, but starts allowed so
-// hubs resolving services/functions at load time do not abort. No service is
-// blocked by default.
-const char* const kDefaultBlockedFuncNames[] = {
-    "PerformPurchase",
-    "PerformPurchaseV2",
-    "PerformBulkPurchase",
-    "PerformSubscriptionPurchase",
-    "PerformSubscriptionPurchaseV2",
-    "PromptPurchase",
-    "PromptProductPurchase",
-    "PromptGamePassPurchase",
-    "PromptBundlePurchase",
-    "PromptBulkPurchase",
-    "PromptRobloxPurchase",
-    "PromptThirdPartyPurchase",
-    "PromptPremiumPurchase",
-    "PromptSubscriptionPurchase",
-    "PromptNativePurchase",
-    "PromptNativePurchaseWithLocalPlayer",
-    "PromptNativePurchaseWithLocalPlayerWithPaymentSessionId",
-    "PromptNativePurchaseWithPaymentSessionId",
-    "PromptCollectiblesPurchase",
-    "PrepareCollectiblesPurchase",
+// Only entries that can hurt the user start blocked: sandbox escapes, purchases,
+// credential and token access, local file reads/writes, screen capture, browser
+// and webview windows, silent account changes, abuse reports and authenticated
+// Roblox API calls. Everything else stays visible in Settings > Blocklist but
+// starts unblocked.
+const char* const kDefaultDisabledFuncNames[] = {
+    // folder and shell helpers
+    "OpenScreenshotsFolder",
+    "OpenVideosFolder",
+    "ListFilesInFolderAsync",
+    "OpenFileInWebBrowser",
+    "OpenFolder",
+    "RevealFileInFolder",
+    // chat and join prompts
+    "SendInternalAsync",
+    "SendAsync",
+    "PromptJoinAsync",
+    // read-only URL and capture queries
+    "DetectUrl",
+    "GetLastLuaUrl",
+    "GetAndClearLastPendingUrl",
+    "IsUrlRegistered",
+    "SupportsSwitchToSettingsApp",
+    "SwitchToSettingsApp",
+    "GetCaptureUploadDataAsync",
+    "GetCaptureSizeAsync",
+    "GetCaptureStorageSizeAsync",
+    "RetrieveCaptures",
+    // prompts the user still has to confirm
+    "PromptAgeCheck",
+    "PromptCreateOutfit",
+    "PromptDeleteOutfit",
+    "PromptRenameOutfit",
+    "PromptSaveAvatar",
+    "PromptSetFavorite",
+    "PromptUpdateOutfit",
+    "PromptAllowInventoryReadAccess",
+    // avatar service failure signals
+    "SignalCreateOutfitFailed",
+    "SignalCreateOutfitPermissionDenied",
+    "SignalDeleteOutfitFailed",
+    "SignalDeleteOutfitPermissionDenied",
+    "SignalRenameOutfitFailed",
+    "SignalRenameOutfitPermissionDenied",
+    "SignalSaveAvatarPermissionDenied",
+    "SignalSetFavoriteFailed",
+    "SignalSetFavoritePermissionDenied",
+    "SignalUpdateOutfitFailed",
+    "SignalUpdateOutfitPermissionDenied",
+};
+const char* const kDefaultDisabledServiceNames[] = {
+    "FileManagerService",
+    "TextChatService",
+    "CaptureService",
+    // Popular hubs (Infinite Yield and friends) resolve game:GetService for a
+    // fixed list of services at load time; when one of them throws, the whole
+    // script aborts with "Invalid Service: <name>" before the UI ever opens.
+    // Keep these available by default - users can still turn them back on in
+    // Settings > Blocklist.
+    "AvatarEditorService",
+    "LinkingService",
+    "BrowserService",
+    "FileManagerService",
+    "TextChatService",
+    "CaptureService",
+    "StudioService",
+    "MicroProfilerService",
+    "TestService",
 };
 
 std::filesystem::path BlockListConfigPath()
@@ -248,7 +289,7 @@ void SaveBlockListConfigLocked()
     try
     {
         nlohmann::json root;
-        root["schema"] = 5;
+        root["schema"] = 4;
         root["disabled_functions"] = nlohmann::json::array();
         for (const auto& name : g_disabled_funcs)
             root["disabled_functions"].push_back(name);
@@ -303,26 +344,35 @@ void LoadBlockListConfig()
         }
     }
 
-    // Schemas before 5 blocked every listed entry by default. Migrate them to
-    // the purchase-only defaults above: g_disabled_funcs/g_disabled_services
-    // hold entries whose block is disabled (allowed), so seed them with every
-    // entry except the default-blocked purchase calls. Schema >= 5 configs
-    // keep the user's explicit Settings > Blocklist choices as saved.
-    if (schema_version < 5)
+    // Configs older than schema 4 predate the "only dangerous entries start
+    // blocked" policy. g_disabled_funcs / g_disabled_services hold entries whose
+    // block is disabled (allowed), so make sure every default-dangerous entry
+    // is NOT in those sets and therefore starts blocked. This also migrates
+    // old configs where dangerous functions like RetrieveCaptures were
+    // accidentally left unblocked.
+    if (schema_version < 4)
     {
-        g_disabled_funcs.clear();
-        for (const char* name : blocked_func_names)
-        {
-            bool default_blocked = false;
-            for (const char* blocked_name : kDefaultBlockedFuncNames)
-                if (std::string_view(name) == blocked_name)
-                    default_blocked = true;
-            if (!default_blocked)
-                g_disabled_funcs.emplace(name);
-        }
-        g_disabled_services.clear();
-        for (const char* name : blocked_service_names)
-            g_disabled_services.emplace(name);
+        for (const char* name : kDefaultDisabledFuncNames)
+            g_disabled_funcs.erase(name);
+        for (const char* name : kDefaultDisabledServiceNames)
+            g_disabled_services.insert(name);
+    }
+    else if (schema_version == 2)
+    {
+        // Schema 2 predates CaptureService being default-off; keep the rest of
+        // the user's explicit service choices intact.
+        g_disabled_services.erase("CaptureService");
+    }
+
+    // Schemas before 4 were written while AvatarEditorService and friends were
+    // hard-blocked, so existing configs carry them as "blocked" even though
+    // they are default-off now. Make sure the default-dangerous services stay
+    // blocked unless the user explicitly re-enabled the block in a schema >= 4
+    // config (Settings > Blocklist).
+    if (schema_version < 4)
+    {
+        for (const char* name : kDefaultDisabledServiceNames)
+            g_disabled_services.erase(name);
     }
 }
 

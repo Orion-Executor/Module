@@ -1109,29 +1109,122 @@ static bool is_property_readable(lua_State* L, int idx, const char* name)
     return readable;
 }
 
+// Reads the ClassDescriptor name of a Roblox Object (Instance or non-Instance
+// Object such as EditableImage). Used to tell real Objects apart from other
+// userdata (signals, connections, EnumItems, executor objects, ...).
+static bool read_object_class_name(uintptr_t instance, char* out, size_t outSize) noexcept
+{
+    if (!instance || !out || outSize < 2 || !can_read(instance + Offsets::Instance::ClassDescriptor, sizeof(uintptr_t)))
+        return false;
+
+    const uintptr_t classDescriptor = seh_read_ptr(instance + Offsets::Instance::ClassDescriptor);
+    if (!classDescriptor || !can_read(classDescriptor + Offsets::Instance::ClassName, sizeof(uintptr_t)))
+        return false;
+
+    auto tryReadStdString = [&](uintptr_t strAddr) -> bool
+    {
+        if (!strAddr || !can_read(strAddr + 0x10, sizeof(size_t) * 2))
+            return false;
+        __try
+        {
+            const size_t length = *reinterpret_cast<const size_t*>(strAddr + 0x10);
+            const size_t capacity = *reinterpret_cast<const size_t*>(strAddr + 0x18);
+            if (length == 0 || length >= outSize || capacity < length || capacity > 0x100000)
+                return false;
+            const uintptr_t dataAddr = (capacity >= 16) ? *reinterpret_cast<const uintptr_t*>(strAddr) : strAddr;
+            if (!can_read(dataAddr, length))
+                return false;
+            memcpy(out, reinterpret_cast<const void*>(dataAddr), length);
+            out[length] = '\0';
+            return out[0] != '\0';
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+        }
+        return false;
+    };
+
+    const uintptr_t namePtr = seh_read_ptr(classDescriptor + Offsets::Instance::ClassName);
+    if (tryReadStdString(namePtr) || tryReadStdString(classDescriptor + Offsets::Instance::ClassName))
+        return true;
+
+    // Fallback to the interned-name reader used for property descriptors.
+    if (const char* name = decode_interned_name(namePtr))
+    {
+        const size_t len = std::strlen(name);
+        if (len > 0 && len < outSize)
+        {
+            std::memcpy(out, name, len + 1);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_roblox_object(lua_State* L, int idx, uintptr_t& outInstance)
+{
+    outInstance = 0;
+    if (!lua_isuserdata(L, idx) || lua_objlen(L, idx) < sizeof(uintptr_t))
+        return false;
+
+    void* userdata = lua_touserdata(L, idx);
+    if (!userdata || !can_read(reinterpret_cast<uintptr_t>(userdata), sizeof(uintptr_t)))
+        return false;
+
+    uintptr_t instance = 0;
+    if (!read_value(reinterpret_cast<uintptr_t>(userdata), instance) || !instance)
+        return false;
+
+    char className[128]{};
+    if (!read_object_class_name(instance, className, sizeof(className)))
+        return false;
+
+    if (className[0] < 'A' || className[0] > 'Z')
+        return false;
+    for (size_t i = 1; className[i]; ++i)
+    {
+        const char c = className[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'))
+            return false;
+    }
+
+    // Instances report the generic "Instance" metatable type; non-Instance
+    // Roblox Objects (e.g. EditableImage) report "Object".
+    const char* typeName = luaL_typename(L, idx);
+    if (typeName && std::strcmp(typeName, ("Instance")) != 0 && std::strcmp(typeName, ("Object")) != 0 &&
+        std::strcmp(typeName, className) != 0)
+        return false;
+
+    outInstance = instance;
+    return true;
+}
+
 int isscriptable(lua_State* L)
 {
-
-    luaL_checktype(L, 1, LUA_TUSERDATA);
     const char* prop_name = luaL_checkstring(L, 2);
 
-    bool overridden = false;
-    if (fetch_scriptable_override(L, 1, prop_name, overridden))
+    uintptr_t inst = 0;
+    if (!is_roblox_object(L, 1, inst))
     {
-        lua_pushboolean(L, overridden ? 1 : 0);
+        // Never report a non-Object as readable.
+        lua_pushboolean(L, false);
         return 1;
     }
 
+    // Reading through the normal path also respects setscriptable overrides
+    // installed on the extra-index hook.
     if (is_property_readable(L, 1, prop_name))
     {
         lua_pushboolean(L, true);
         return 1;
     }
 
-    uintptr_t inst = 0, prop = 0;
-    if (!resolve_property(L, inst, prop) || !prop)
+    uintptr_t resolvedInstance = 0, prop = 0;
+    if (!resolve_property(L, resolvedInstance, prop) || !prop)
     {
-        lua_pushboolean(L, false);
+        // Property does not exist on this object's class. Return nil instead
+        // of false, which means the property exists but is hidden.
+        lua_pushnil(L);
         return 1;
     }
 
@@ -1141,28 +1234,34 @@ int isscriptable(lua_State* L)
 
 int setscriptable(lua_State* L)
 {
+    uintptr_t inst = 0;
+    if (!is_roblox_object(L, 1, inst))
+        luaL_argerror(L, 1, ("Expected an Object"));
 
-    luaL_checktype(L, 1, LUA_TUSERDATA);
     const char* prop_name = luaL_checkstring(L, 2);
     luaL_checktype(L, 3, LUA_TBOOLEAN);
 
-    bool wasScriptable = false;
-    if (!fetch_scriptable_override(L, 1, prop_name, wasScriptable))
+    uintptr_t resolvedInstance = 0, prop = 0;
+    if (!resolve_property(L, resolvedInstance, prop) || !resolvedInstance || !prop)
     {
-        if (is_property_readable(L, 1, prop_name))
-        {
-            wasScriptable = true;
-        }
-        else
-        {
-            uintptr_t inst = 0, prop = 0;
-            if (resolve_property(L, inst, prop) && prop)
-                wasScriptable = read_scriptable_flag(prop);
-        }
+        // Nonexistent or another class's property: leave it hidden and stay a
+        // no-op instead of erroring (sUNC treats invalid names as no-ops).
+        lua_pushboolean(L, false);
+        return 1;
     }
 
-    bool state = lua_toboolean(L, 3) != 0;
-    store_scriptable_override(L, 1, prop_name, state);
+    const bool state = lua_toboolean(L, 3) != 0;
+
+    bool wasScriptable = false;
+    const bool hasOverride = fetch_scriptable_override(L, 1, prop_name, wasScriptable);
+    const bool readable = is_property_readable(L, 1, prop_name);
+    if (!hasOverride)
+        wasScriptable = readable || read_scriptable_flag(prop);
+
+    // Properties that are already readable normally stay readable; only
+    // hidden properties (or ones with an existing override) are tracked.
+    if (!readable || hasOverride)
+        store_scriptable_override(L, 1, prop_name, state);
 
     const char* tn = luaL_typename(L, 1);
     if (tn && std::strcmp(tn, ("Instance")) != 0)
