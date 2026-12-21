@@ -840,35 +840,38 @@ void save_editor_tabs_async()
     const int active = module::core::graphics::ui::c_ui::active_tab;
     g_tabs_dirty = false;
 
-    std::thread([path, active, snap = std::move(snapshot)]() {
-        try
+    std::thread(
+        [path, active, snap = std::move(snapshot)]()
         {
-            nlohmann::json root;
-            root["active_tab"] = active;
-            nlohmann::json arr = nlohmann::json::array();
-            for (const auto& tab : snap)
+            try
             {
-                nlohmann::json item;
-                item["name"] = tab.name;
-                item["content"] = tab.content;
-                arr.push_back(std::move(item));
-            }
-            root["tabs"] = std::move(arr);
+                nlohmann::json root;
+                root["active_tab"] = active;
+                nlohmann::json arr = nlohmann::json::array();
+                for (const auto& tab : snap)
+                {
+                    nlohmann::json item;
+                    item["name"] = tab.name;
+                    item["content"] = tab.content;
+                    arr.push_back(std::move(item));
+                }
+                root["tabs"] = std::move(arr);
 
-            std::error_code ec;
-            std::filesystem::create_directories(path.parent_path(), ec);
-            std::ofstream out(path, std::ios::binary | std::ios::trunc);
-            if (out)
-            {
-                const std::string dumped = root.dump();
-                out.write(dumped.data(), static_cast<std::streamsize>(dumped.size()));
+                std::error_code ec;
+                std::filesystem::create_directories(path.parent_path(), ec);
+                std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                if (out)
+                {
+                    const std::string dumped = root.dump();
+                    out.write(dumped.data(), static_cast<std::streamsize>(dumped.size()));
+                }
             }
-        }
-        catch (...)
-        {
-        }
-        g_tabs_save_in_flight.store(false);
-    }).detach();
+            catch (...)
+            {
+            }
+            g_tabs_save_in_flight.store(false);
+        })
+        .detach();
 }
 
 void save_editor_tabs_now()
@@ -6330,10 +6333,8 @@ void module::core::graphics::ui::c_ui::draw()
                                 s_last_synced_tab_count = editor_tabs.size();
                                 s_needs_monaco_push = false;
                             }
-                            if (s_last_synced_tab != active_tab ||
-                                s_last_synced_tab_count != editor_tabs.size() ||
-                                s_needs_monaco_push ||
-                                editor_tabs[active_tab].editor.IsTextChanged())
+                            if (s_last_synced_tab != active_tab || s_last_synced_tab_count != editor_tabs.size() ||
+                                s_needs_monaco_push || editor_tabs[active_tab].editor.IsTextChanged())
                             {
                                 // TextEditor::GetText() returns the lines joined
                                 // by '\n' plus one extra trailing '\n' (its end

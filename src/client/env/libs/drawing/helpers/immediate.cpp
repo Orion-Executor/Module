@@ -749,7 +749,7 @@ void Render(lua_State* L)
         {
             std::lock_guard<std::mutex> clk(g_CmdMutex);
             g_SubmittedCmds.clear();
-        g_HasSubmittedCmds.store(false, std::memory_order_release);
+            g_HasSubmittedCmds.store(false, std::memory_order_release);
             return;
         }
         snapshot = g_PaintCallbacks;
