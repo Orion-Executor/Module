@@ -1,10 +1,9 @@
 #include "core/execution/execution.hpp"
 
-#include "core/trust/build_identity.hpp"
-
 #include "core/diagnostics/log.hpp"
 #include "core/globals.hpp"
 #include "core/scheduler/scheduler.hpp"
+#include "core/trust/build_identity.hpp"
 
 #include <lgc.h>
 #include <lua.h>
