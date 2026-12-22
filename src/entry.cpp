@@ -153,8 +153,7 @@ void MainThread(HMODULE hModule)
     Health::SetComponent("Scheduler", true, "teleport handler started");
 
     module::core::graphics::graphics->initialize();
-    Health::SetComponent("Graphics",
-                         module::core::graphics::graphics->is_initialized,
+    Health::SetComponent("Graphics", module::core::graphics::graphics->is_initialized,
                          module::core::graphics::graphics->is_initialized ? "initialized" : "swapchain not ready");
     Health::SetComponent("Updater", true, "background check started");
     module::core::graphics::ui::c_ui::queue_toast("Orion", "Welcome to Orion");

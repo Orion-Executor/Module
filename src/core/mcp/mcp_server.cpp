@@ -558,9 +558,8 @@ json HealthSnapshotJson()
     json components = json::array();
     for (const auto& component : snapshot.components)
     {
-        const uint64_t age = (component.lastBeatMs != 0 && now >= component.lastBeatMs)
-                                 ? now - component.lastBeatMs
-                                 : 0;
+        const uint64_t age =
+            (component.lastBeatMs != 0 && now >= component.lastBeatMs) ? now - component.lastBeatMs : 0;
         components.push_back({{"name", component.name},
                               {"ok", component.ok},
                               {"heartbeat", component.heartbeat},
@@ -635,14 +634,10 @@ json BatchJson(const Instances::DispatchBatch& batch)
                         {"started_ms", run.startedMs},
                         {"finished_ms", run.finishedMs}});
     }
-    return {{"batch_id", batch.batchId},
-            {"mode", ModeToString(batch.mode)},
-            {"target_count", batch.targetCount},
-            {"payload_bytes", batch.payloadBytes},
-            {"started_ms", batch.startedMs},
-            {"finished_ms", batch.finishedMs},
-            {"finished", batch.finished()},
-            {"instances", runs}};
+    return {{"batch_id", batch.batchId},         {"mode", ModeToString(batch.mode)},
+            {"target_count", batch.targetCount}, {"payload_bytes", batch.payloadBytes},
+            {"started_ms", batch.startedMs},     {"finished_ms", batch.finishedMs},
+            {"finished", batch.finished()},      {"instances", runs}};
 }
 
 bool FindBatch(uint64_t batchId, Instances::DispatchBatch& out)
