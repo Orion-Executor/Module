@@ -398,7 +398,8 @@ void RunUpdateCheck()
         {
             LOGF("Updater", "Up to date (local=%s latest=%s sha=%s)", ModuleInfo::Version, tagName.c_str(),
                  currentDllSha.c_str());
-            EventLog::Emit("Update", std::string("status=up_to_date local=") + ModuleInfo::Version + " latest=" + tagName);
+            EventLog::Emit("Update",
+                           std::string("status=up_to_date local=") + ModuleInfo::Version + " latest=" + tagName);
             return;
         }
         LOGF("Updater", "Newer build detected for %s (local_sha=%s remote_sha=%s)", tagName.c_str(),

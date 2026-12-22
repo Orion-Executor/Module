@@ -6393,9 +6393,10 @@ void module::core::graphics::ui::c_ui::draw()
                 {
                     // ── Output ──
                     const auto log_snapshot = log_mgr.snapshot();
-                    static const char* kLogLevelLabels[] = {"All levels", "Debug+", "Info+", "Warn+", "Error+", "Fatal"};
+                    static const char* kLogLevelLabels[] = {"All levels", "Debug+", "Info+",
+                                                            "Warn+",      "Error+", "Fatal"};
                     static const LogLevel kLogLevelThresholds[] = {LogLevel::Trace, LogLevel::Debug, LogLevel::Info,
-                                                                  LogLevel::Warn,  LogLevel::Error, LogLevel::Fatal};
+                                                                   LogLevel::Warn,  LogLevel::Error, LogLevel::Fatal};
                     static constexpr int kLogLevelCount = 6;
 
                     std::vector<std::string> log_sources;
@@ -6415,8 +6416,7 @@ void module::core::graphics::ui::c_ui::draw()
                         if (log_filter[0] != '\0' && !contains_icase(l.content, log_filter))
                             return false;
                         if (log_min_level > 0 &&
-                            static_cast<uint8_t>(l.level) <
-                                static_cast<uint8_t>(kLogLevelThresholds[log_min_level]))
+                            static_cast<uint8_t>(l.level) < static_cast<uint8_t>(kLogLevelThresholds[log_min_level]))
                             return false;
                         if (!log_source_filter.empty() && l.source != log_source_filter)
                             return false;
