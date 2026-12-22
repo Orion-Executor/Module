@@ -356,6 +356,9 @@ def static_checks() -> None:
         and "ORION_BUILD_ID_STR" in generator_text
         and "kOrionSectionMarker" in pe_marker_text
         and "orion_pubkey.hpp" in verify_tool_text
+        and "--expect-build" in verify_tool_text
+        and "--expect-brand" in verify_tool_text
+        and "orion-signature-v1" in sign_tool_text
         and "attest-build-provenance" in workflow_text
         and "id-token: write" in workflow_text,
         "binary should carry .orion marker section and attestation step",
