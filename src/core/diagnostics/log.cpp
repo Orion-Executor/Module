@@ -4,9 +4,11 @@
 
 #include <Windows.h>
 
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace
 {
@@ -130,10 +132,18 @@ void RotateIfNeededLocked(LogFileState& state)
 
 LogManager log_mgr;
 
-void LogManager::add_log(const std::string& msg, uint32_t color)
+void LogManager::add_log(const std::string& msg, uint32_t color, LogLevel level, const char* source,
+                         const char* message)
 {
     std::lock_guard<std::mutex> lk(mtx);
-    entries.push_back({msg, color, true});
+    LogEntry entry;
+    entry.content = msg;
+    entry.color = color;
+    entry.visible = true;
+    entry.level = level;
+    entry.source = source ? source : "";
+    entry.message = message ? message : msg;
+    entries.push_back(std::move(entry));
     while (entries.size() > kMaxEntries)
         entries.pop_front();
     version.fetch_add(1, std::memory_order_release);
@@ -345,9 +355,78 @@ void Log_Level(LogLevel level, const char* source, const char* fmt, ...)
 
     if (IsDebuggerPresent())
         OutputDebugStringA(full);
-    log_mgr.add_log(full, LogLevelColor(level));
+    log_mgr.add_log(full, LogLevelColor(level), level, src, msg);
     LogFile::Write(full, len);
 }
+
+namespace
+{
+std::string JsonEscape(const char* text)
+{
+    std::string out;
+    if (!text)
+        return out;
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text); *p; ++p)
+    {
+        switch (*p)
+        {
+        case '"':
+            out += "\\\"";
+            break;
+        case '\\':
+            out += "\\\\";
+            break;
+        case '\b':
+            out += "\\b";
+            break;
+        case '\f':
+            out += "\\f";
+            break;
+        case '\n':
+            out += "\\n";
+            break;
+        case '\r':
+            out += "\\r";
+            break;
+        case '\t':
+            out += "\\t";
+            break;
+        default:
+            if (*p < 0x20)
+            {
+                char escaped[8]{};
+                snprintf(escaped, sizeof(escaped), "\\u%04X", static_cast<unsigned>(*p));
+                out += escaped;
+            }
+            else
+            {
+                out += static_cast<char>(*p);
+            }
+            break;
+        }
+    }
+    return out;
+}
+} // namespace
+
+namespace EventLog
+{
+void Emit(const char* event, const std::string& detail)
+{
+    if (!event || event[0] == '\0')
+        return;
+
+    const uint64_t nowMs = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+            .count());
+    std::string payload = "{\"ts_ms\":" + std::to_string(nowMs) + ",\"pid\":" + std::to_string(GetCurrentProcessId()) +
+                          ",\"event\":\"" + JsonEscape(event) + "\"";
+    if (!detail.empty())
+        payload += ",\"detail\":\"" + JsonEscape(detail.c_str()) + "\"";
+    payload += "}";
+    Log_Level(LogLevel::Info, "Event", "%s", payload.c_str());
+}
+} // namespace EventLog
 
 void Log_Internal(const char* source, const char* fmt, ...)
 {

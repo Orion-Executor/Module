@@ -2,9 +2,11 @@
 
 #include "core/globals.hpp"
 #include "core/module_info.hpp"
+#include "core/roblox/offsets/client.hpp"
 
 #include <Windows.h>
 
+#include <TlHelp32.h>
 #include <intrin.h>
 
 #include <csignal>
@@ -39,6 +41,106 @@ bool SafeRead(uintptr_t address, uintptr_t& result)
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
         return false;
+    }
+}
+
+uintptr_t ProcessBase()
+{
+    return reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
+}
+
+unsigned long long OffsetFromBase(uintptr_t absolute, uintptr_t base)
+{
+    if (base != 0 && absolute >= base)
+        return static_cast<unsigned long long>(absolute - base);
+    return static_cast<unsigned long long>(absolute);
+}
+
+void WriteCrashHeader(FILE* file, const char* title)
+{
+    if (!file)
+        return;
+
+    SYSTEMTIME time{};
+    GetLocalTime(&time);
+    const uintptr_t base = ProcessBase();
+    fprintf(file,
+            "========================================\n"
+            "%s\n"
+            "========================================\n\n"
+            "time:          %04u-%02u-%02u %02u:%02u:%02u\n"
+            "pid:           %lu\n"
+            "tid:           %lu\n"
+            "orion_version: %s\n"
+            "target_client: %s (%s)\n"
+            "process_base:  0x%016llX\n"
+            "\nactive_offsets_rva:\n"
+            "  RawScheduler         = 0x%llX\n"
+            "  FakeDataModelPointer = 0x%llX\n"
+            "  OpcodeLookupTable    = 0x%llX\n"
+            "  LuaVMLoad            = 0x%llX\n"
+            "  Luau_Execute         = 0x%llX\n"
+            "  TaskDefer            = 0x%llX\n"
+            "  ScriptContextResume  = 0x%llX\n"
+            "  CastArgs             = 0x%llX\n"
+            "  LuauLoadDtcPatch     = 0x%llX\n",
+            title ? title : "Orion Crash Log", time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute,
+            time.wSecond, GetCurrentProcessId(), GetCurrentThreadId(), ModuleInfo::Version,
+            ModuleInfo::SupportedClientVersion, ModuleInfo::SupportedClientTag,
+            static_cast<unsigned long long>(base), OffsetFromBase(ClientOffsets::RawScheduler, base),
+            OffsetFromBase(ClientOffsets::DataModel::FakeDataModelPointer, base),
+            OffsetFromBase(ClientOffsets::OpcodeLookupTable, base), OffsetFromBase(ClientOffsets::LuaVMLoad, base),
+            OffsetFromBase(ClientOffsets::Luau::Luau_Execute, base), OffsetFromBase(ClientOffsets::TaskDefer, base),
+            OffsetFromBase(ClientOffsets::ScriptContextResume, base), OffsetFromBase(ClientOffsets::CastArgs, base),
+            static_cast<unsigned long long>(ClientOffsets::Security::LuauLoadDtcPatch));
+}
+
+void WriteModuleList(FILE* file)
+{
+    if (!file)
+        return;
+
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
+    if (snapshot == INVALID_HANDLE_VALUE)
+    {
+        fprintf(file, "\nloaded_modules: unavailable (error=%lu)\n", GetLastError());
+        return;
+    }
+
+    MODULEENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    fprintf(file, "\nloaded_modules:\n");
+    size_t listed = 0;
+    if (Module32FirstW(snapshot, &entry))
+    {
+        do
+        {
+            if (listed >= 256)
+            {
+                fprintf(file, "  ... (truncated at 256 modules)\n");
+                break;
+            }
+            fprintf(file, "  0x%016llX  %7llu KB  %ls\n",
+                    static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(entry.modBaseAddr)),
+                    static_cast<unsigned long long>(entry.modBaseSize / 1024), entry.szModule);
+            ++listed;
+        } while (Module32NextW(snapshot, &entry));
+    }
+    fprintf(file, "  listed=%llu\n", static_cast<unsigned long long>(listed));
+    CloseHandle(snapshot);
+}
+
+void WriteCrashHeaderIfEmpty(FILE* file, const char* title)
+{
+    if (!file)
+        return;
+    fseek(file, 0, SEEK_END);
+    const long size = ftell(file);
+    if (size <= 0)
+    {
+        WriteCrashHeader(file, title);
+        WriteModuleList(file);
+        fprintf(file, "\n");
     }
 }
 
@@ -205,18 +307,9 @@ LONG WINAPI Handler(EXCEPTION_POINTERS* ep)
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
-    SYSTEMTIME time{};
-    GetLocalTime(&time);
-
-    fprintf(file,
-            "========================================\n"
-            "Orion Crash Log\n"
-            "========================================\n\n"
-            "time: %04u-%02u-%02u %02u:%02u:%02u\n"
-            "pid:  %lu\n"
-            "tid:  %lu\n\n",
-            time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond, GetCurrentProcessId(),
-            GetCurrentThreadId());
+    WriteCrashHeader(file, "Orion Crash Log");
+    WriteModuleList(file);
+    fprintf(file, "\n");
 
     __try
     {
@@ -280,17 +373,9 @@ LONG WINAPI ContinueHandler(EXCEPTION_POINTERS* ep)
         FILE* file = nullptr;
         if (_wfopen_s(&file, path, L"w") == 0 && file)
         {
-            SYSTEMTIME time{};
-            GetLocalTime(&time);
-            fprintf(file,
-                    "========================================\n"
-                    "Orion Crash Log (VCH)\n"
-                    "========================================\n\n"
-                    "time: %04u-%02u-%02u %02u:%02u:%02u\n"
-                    "pid:  %lu\n"
-                    "tid:  %lu\n\n",
-                    time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond, GetCurrentProcessId(),
-                    GetCurrentThreadId());
+            WriteCrashHeader(file, "Orion Crash Log (VCH)");
+            WriteModuleList(file);
+            fprintf(file, "\n");
             __try
             {
                 WriteException(file, ep);
@@ -342,6 +427,7 @@ LONG WINAPI VehLogger(EXCEPTION_POINTERS* ep)
         FILE* file = nullptr;
         if (_wfopen_s(&file, path, L"a") == 0 && file)
         {
+            WriteCrashHeaderIfEmpty(file, "Orion VEH Log");
             static char addr[512]{};
             GetModuleName(excAddr, addr, sizeof(addr));
             fprintf(file, "\n==== exception tid=%lu code=0x%08lX flags=0x%08lX addr=%s ====\n", GetCurrentThreadId(),
@@ -370,6 +456,7 @@ void WriteCrashNote(const char* reason)
     FILE* file = nullptr;
     if (_wfopen_s(&file, path, L"a") == 0 && file)
     {
+        WriteCrashHeaderIfEmpty(file, "Orion VEH Log");
         SYSTEMTIME t{};
         GetLocalTime(&t);
         fprintf(file, "\n==== %s at %02u:%02u:%02u.%03u tid=%lu ====\n", reason ? reason : "abort/terminate", t.wHour,

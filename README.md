@@ -62,6 +62,12 @@ python tools/ci_smoke.py --live
 
 Live mode writes `orion_smoke_result.json` into the Orion workspace and prints the JSON report.
 
+## Diagnostics & logs
+
+- The Output tab supports text search, minimum level filtering (`Debug+`, `Info+`, `Warn+`, `Error+`, `Fatal`), source filtering, copy, and **Export** to a timestamped `.log` file.
+- `Logs.log` / `Logs.prev.log` live next to `Module.dll` (or fall back to `%LOCALAPPDATA%\Orion`) when diagnostic logs are enabled. Lifecycle events are written as parseable JSON lines prefixed with `[Event] ` (`Loaded`, `GameInit`, `Reset`, `MCP start`, `MCP stop`, `Update`) with `ts_ms`, `pid`, `event` and `detail`.
+- Crash logs under `%LOCALAPPDATA%\Orion\Crashlogs` include the Orion version, target client version/tag, active offset RVAs, a concise loaded-module map, registers, exception details and a module-symbolized stack.
+
 ## MCP server (optional)
 
 A local [Model Context Protocol](https://modelcontextprotocol.io) server lets AI tools such as Claude Code use the running client. It is **off by default**; turn it on in Settings → General → "MCP server".

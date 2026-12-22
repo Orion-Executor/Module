@@ -99,7 +99,8 @@ static int PushOutput(lua_State* L)
         Level = LogLevel::Warn;
     else if (Kind && strcmp(Kind, "error") == 0)
         Level = LogLevel::Error;
-    log_mgr.add_log(std::string(Message ? Message : "", Length), LogLevelColor(Level));
+    const std::string text(Message ? Message : "", Length);
+    log_mgr.add_log(text, LogLevelColor(Level), Level, "Lua", text.c_str());
     return 0;
 }
 void EnvironmentAPI::make_aliases(lua_State* L, lua_CFunction func, int id, std::initializer_list<const char*> aliases)

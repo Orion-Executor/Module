@@ -810,7 +810,14 @@ static std::vector<std::string> g_ArmedTpScripts;
 
 void Reset(const char* Reason = "unknown")
 {
-    Health::RecordReset(Reason ? Reason : "unknown");
+    const char* resetReason = Reason ? Reason : "unknown";
+    Health::RecordReset(resetReason);
+    {
+        char resetDetail[192]{};
+        snprintf(resetDetail, sizeof(resetDetail), "generation=%llu reason=%s",
+                 static_cast<unsigned long long>(Health::Get().generation), resetReason);
+        EventLog::Emit("Reset", resetDetail);
+    }
     Shared::JobStepLocked = true;
     Shared::IsInitializedOnGame = false;
     g_InitExceptionCount = 0;
@@ -1038,6 +1045,13 @@ static void MarkInitFailed(const char* message)
     Health::SetComponent("Scheduler", false, message ? message : "initialization failed");
 }
 
+static void EmitGameInitEvent(uint64_t placeId)
+{
+    const Health::Snapshot snapshot = Health::Get();
+    std::string detail = "place_id=" + std::to_string(placeId) + " client=" + snapshot.clientVersion;
+    EventLog::Emit("GameInit", detail);
+}
+
 static bool InitializeGameImpl()
 {
     if (Shared::IsInitializedOnGame)
@@ -1117,6 +1131,7 @@ static bool InitializeGameImpl()
 
     uint64_t currentPlaceId = 0;
     RefreshInstanceSessionInfo(Shared::ExploitThread, &currentPlaceId);
+    EmitGameInitEvent(currentPlaceId);
 
     // Run auto-exec files only after the environment and any queued init
     // scripts are in place. This happens once per game/DataModel.

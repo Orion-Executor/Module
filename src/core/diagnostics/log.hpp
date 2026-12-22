@@ -15,17 +15,32 @@
 #define LOG_ENABLED 1
 #endif
 
+enum class LogLevel : uint8_t
+{
+    Trace = 0,
+    Debug = 1,
+    Info = 2,
+    Warn = 3,
+    Error = 4,
+    Fatal = 5,
+    Off = 6
+};
+
 struct LogEntry
 {
     std::string content;
     uint32_t color;
     bool visible;
+    LogLevel level = LogLevel::Info;
+    std::string source;
+    std::string message;
 };
 
 class LogManager
 {
   public:
-    void add_log(const std::string& msg, uint32_t color = 0xFFFFFFFFu);
+    void add_log(const std::string& msg, uint32_t color = 0xFFFFFFFFu, LogLevel level = LogLevel::Info,
+                 const char* source = nullptr, const char* message = nullptr);
     void clear_log_info();
     // Returns an immutable snapshot; callers may keep iterating it while new
     // log entries arrive from other threads.
@@ -42,16 +57,14 @@ class LogManager
 
 extern LogManager log_mgr;
 
-enum class LogLevel : uint8_t
+// Structured lifecycle event stream. Each entry is written as
+// `[Event] {"ts_ms":...,"pid":...,"event":"...","detail":"..."}` so CI and
+// scripts can parse lifecycle events from Logs.log without touching the
+// human-readable messages.
+namespace EventLog
 {
-    Trace = 0,
-    Debug = 1,
-    Info = 2,
-    Warn = 3,
-    Error = 4,
-    Fatal = 5,
-    Off = 6
-};
+void Emit(const char* event, const std::string& detail = {});
+} // namespace EventLog
 
 const char* LogLevelToString(LogLevel level);
 uint32_t LogLevelColor(LogLevel level);

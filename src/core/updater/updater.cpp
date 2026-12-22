@@ -291,10 +291,12 @@ bool ApplyPendingUpdate()
         }
         LOGF("Updater", "Updated Orion to %s; restart Roblox to apply", pending.tagName.c_str());
         SetStatusMessage("Update " + pending.tagName + " ready (restart)");
+        EventLog::Emit("Update", "status=applied tag=" + pending.tagName);
     }
     else
     {
         SetStatusMessage("Update " + pending.tagName + " failed");
+        EventLog::Emit("Update", "status=apply_failed tag=" + pending.tagName);
     }
 
     g_Updating.store(false);
@@ -307,6 +309,7 @@ void RunUpdateCheck()
     if (dllPath.empty())
     {
         LOGF("Updater", "Skipping auto-update: module path unavailable on disk");
+        EventLog::Emit("Update", "status=skipped reason=module_path_unavailable");
         return;
     }
 
@@ -322,6 +325,7 @@ void RunUpdateCheck()
     if (apiRes.status_code != 200 || apiRes.text.empty())
     {
         LOGF("Updater", "Release check failed (status=%ld)", apiRes.status_code);
+        EventLog::Emit("Update", "status=check_failed http_status=" + std::to_string(apiRes.status_code));
         return;
     }
 
@@ -333,6 +337,7 @@ void RunUpdateCheck()
     catch (...)
     {
         LOGF("Updater", "Failed to parse GitHub release JSON");
+        EventLog::Emit("Update", "status=parse_failed");
         return;
     }
 
@@ -343,6 +348,7 @@ void RunUpdateCheck()
     if (!newerVersion && !sameVersion)
     {
         LOGF("Updater", "Up to date (local=%s latest=%s)", ModuleInfo::Version, tagName.c_str());
+        EventLog::Emit("Update", std::string("status=up_to_date local=") + ModuleInfo::Version + " latest=" + tagName);
         return;
     }
 
@@ -367,6 +373,7 @@ void RunUpdateCheck()
     if (dllUrl.empty())
     {
         LOGF("Updater", "Release %s has no %s asset", tagName.c_str(), ModuleInfo::ModuleAssetName);
+        EventLog::Emit("Update", "status=missing_asset tag=" + tagName);
         return;
     }
 
@@ -391,6 +398,7 @@ void RunUpdateCheck()
         {
             LOGF("Updater", "Up to date (local=%s latest=%s sha=%s)", ModuleInfo::Version, tagName.c_str(),
                  currentDllSha.c_str());
+            EventLog::Emit("Update", std::string("status=up_to_date local=") + ModuleInfo::Version + " latest=" + tagName);
             return;
         }
         LOGF("Updater", "Newer build detected for %s (local_sha=%s remote_sha=%s)", tagName.c_str(),
@@ -410,12 +418,14 @@ void RunUpdateCheck()
 
     if (FeatureGates::AutoUpdateEnabled())
     {
+        EventLog::Emit("Update", "status=available tag=" + tagName + " auto_update=true");
         ApplyPendingUpdate();
     }
     else
     {
         LOGF("Updater", "Update %s available (auto-update disabled)", tagName.c_str());
         SetStatusMessage("Update " + tagName + " available");
+        EventLog::Emit("Update", "status=available tag=" + tagName + " auto_update=false");
     }
 }
 } // namespace
@@ -435,6 +445,7 @@ void StartBackgroundCheck()
             catch (...)
             {
                 LOGF("Updater", "Unhandled exception during update check");
+                EventLog::Emit("Update", "status=exception");
             }
         })
         .detach();

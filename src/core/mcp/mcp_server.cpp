@@ -1511,6 +1511,7 @@ void StartServer()
             LOGF("Mcp", "MCP listen loop returned");
         });
     LOGF("Mcp", "MCP server listening on 127.0.0.1:%u", bound);
+    EventLog::Emit("MCP start", "port=" + std::to_string(bound));
 }
 
 void StopServer()
@@ -1528,11 +1529,14 @@ void StopServer()
         std::lock_guard<std::mutex> lock(g_stateMutex);
         g_server.reset();
     }
+    const uint16_t stoppedPort = g_port.load();
     g_listenAlive.store(false);
     g_running.store(false);
     g_port.store(0);
     DeleteInfoFile();
     LOGF("Mcp", "MCP server stopped");
+    if (stoppedPort != 0)
+        EventLog::Emit("MCP stop", "port=" + std::to_string(stoppedPort));
 }
 
 void WatcherLoop()

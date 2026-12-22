@@ -209,6 +209,51 @@ def static_checks() -> None:
         "missing: " + ", ".join(missing_tools),
     )
 
+    diagnostics_dir = SRC / "core" / "diagnostics"
+    crash_text = read_text(diagnostics_dir / "crash_handler.cpp")
+    check(
+        "crash handler writes version and active offset header",
+        "ModuleInfo::Version" in crash_text
+        and "SupportedClientVersion" in crash_text
+        and "active_offsets_rva" in crash_text,
+        "crash_handler.cpp should log version, target client and active offsets",
+    )
+    check(
+        "crash handler lists loaded modules",
+        "CreateToolhelp32Snapshot" in crash_text and "Module32FirstW" in crash_text,
+        "crash_handler.cpp should include a concise module map / DLL list",
+    )
+    log_text = read_text(diagnostics_dir / "log.cpp")
+    check(
+        "structured EventLog emitter exists",
+        "namespace EventLog" in log_text and "void Emit(" in log_text and "ts_ms" in log_text,
+        "log.cpp should emit JSON lifecycle events",
+    )
+    event_sources = {
+        "Loaded": read_text(SRC / "entry.cpp"),
+        "GameInit": read_text(SRC / "core" / "scheduler" / "scheduler.cpp"),
+        "Reset": read_text(SRC / "core" / "scheduler" / "scheduler.cpp"),
+        "MCP start": read_text(MCP_SERVER),
+        "Update": read_text(SRC / "core" / "updater" / "updater.cpp"),
+    }
+    missing_events = [name for name, text in event_sources.items() if f'EventLog::Emit("{name}"' not in text]
+    check(
+        "lifecycle events emit for Loaded/GameInit/Reset/MCP start/Update",
+        not missing_events,
+        "missing EventLog::Emit: " + ", ".join(missing_events),
+    )
+    ui_text = read_text(SRC / "renderer" / "ui" / "ui.cpp")
+    check(
+        "Output viewer filters by level and source",
+        "##log_level" in ui_text and "##log_source" in ui_text and "matches_log_filter" in ui_text,
+        "ui.cpp should filter log entries by level and source",
+    )
+    check(
+        "Output viewer exports .log files",
+        "##log_export" in ui_text and "orion_log_" in ui_text and "Log Files (*.log)" in ui_text,
+        "ui.cpp should export filtered output to a .log file",
+    )
+
     check("local smoke Lua test exists", LOCAL_SMOKE.is_file(), str(LOCAL_SMOKE))
     if LOCAL_SMOKE.is_file():
         smoke_text = read_text(LOCAL_SMOKE)

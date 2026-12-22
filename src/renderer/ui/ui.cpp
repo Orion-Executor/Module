@@ -2386,10 +2386,10 @@ void launch_open_file_dialog()
         .detach();
 }
 
-void launch_save_file_dialog(std::string default_name, std::string content)
+void launch_save_file_dialog(std::string default_name, std::string content, bool log_file = false)
 {
     std::thread(
-        [name = std::move(default_name), data = std::move(content)]()
+        [name = std::move(default_name), data = std::move(content), log_file]()
         {
             wchar_t path[MAX_PATH] = {};
             std::wstring wname(name.begin(), name.end());
@@ -2397,8 +2397,9 @@ void launch_save_file_dialog(std::string default_name, std::string content)
 
             OPENFILENAMEW ofn{};
             ofn.lStructSize = sizeof(ofn);
-            ofn.lpstrFilter = L"Lua Scripts (*.lua)\0*.lua\0All Files (*.*)\0*.*\0";
-            ofn.lpstrDefExt = L"lua";
+            ofn.lpstrFilter = log_file ? L"Log Files (*.log)\0*.log\0All Files (*.*)\0*.*\0"
+                                       : L"Lua Scripts (*.lua)\0*.lua\0All Files (*.*)\0*.*\0";
+            ofn.lpstrDefExt = log_file ? L"log" : L"lua";
             ofn.lpstrFile = path;
             ofn.nMaxFile = MAX_PATH;
             ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
@@ -5798,6 +5799,8 @@ void module::core::graphics::ui::c_ui::draw()
     static size_t instances_batch_offset = 0; // 0 = latest dispatch batch
     static bool auto_scroll = true;
     static char log_filter[64] = "";
+    static int log_min_level = 0;
+    static std::string log_source_filter;
     static char explorer_filter[64] = "";
     static char browser_query[128] = "";
     static bool browser_loaded = false;
@@ -6389,12 +6392,44 @@ void module::core::graphics::ui::c_ui::draw()
                 else if (active_view == 1)
                 {
                     // ── Output ──
-                    const float bar_h = 46.0f * scale;
-                    const float ctrl_h = 28.0f * scale;
-                    const float cy = m_org.y + (bar_h - ctrl_h) * 0.5f;
+                    const auto log_snapshot = log_mgr.snapshot();
+                    static const char* kLogLevelLabels[] = {"All levels", "Debug+", "Info+", "Warn+", "Error+", "Fatal"};
+                    static const LogLevel kLogLevelThresholds[] = {LogLevel::Trace, LogLevel::Debug, LogLevel::Info,
+                                                                  LogLevel::Warn,  LogLevel::Error, LogLevel::Fatal};
+                    static constexpr int kLogLevelCount = 6;
 
-                    const float field_w = ImMin(280.0f * scale, main_w * 0.45f);
-                    SetCursorScreenPos(ImVec2(m_org.x + 14.0f * scale, cy));
+                    std::vector<std::string> log_sources;
+                    log_sources.reserve(16);
+                    for (const auto& l : *log_snapshot)
+                    {
+                        if (!l.source.empty())
+                            log_sources.push_back(l.source);
+                    }
+                    std::sort(log_sources.begin(), log_sources.end());
+                    log_sources.erase(std::unique(log_sources.begin(), log_sources.end()), log_sources.end());
+
+                    const auto matches_log_filter = [&](const LogEntry& l) -> bool
+                    {
+                        if (!l.visible)
+                            return false;
+                        if (log_filter[0] != '\0' && !contains_icase(l.content, log_filter))
+                            return false;
+                        if (log_min_level > 0 &&
+                            static_cast<uint8_t>(l.level) <
+                                static_cast<uint8_t>(kLogLevelThresholds[log_min_level]))
+                            return false;
+                        if (!log_source_filter.empty() && l.source != log_source_filter)
+                            return false;
+                        return true;
+                    };
+
+                    const float bar_h = 84.0f * scale;
+                    const float ctrl_h = 28.0f * scale;
+                    const float row1_y = m_org.y + 8.0f * scale;
+                    const float row2_y = m_org.y + 48.0f * scale;
+
+                    const float field_w = ImMin(340.0f * scale, main_w * 0.42f);
+                    SetCursorScreenPos(ImVec2(m_org.x + 14.0f * scale, row1_y));
                     PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * scale);
                     PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * scale, 6.0f * scale));
                     PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.082f, 0.090f, 0.110f, 1.0f));
@@ -6407,34 +6442,94 @@ void module::core::graphics::ui::c_ui::draw()
 
                     const float clear_w = chip_btn_width("Clear", scale);
                     const float copy_w = chip_btn_width("Copy", scale);
+                    const float export_w = chip_btn_width("Export", scale);
                     float rx = m_org.x + main_w - 14.0f * scale - clear_w;
-                    SetCursorScreenPos(ImVec2(rx, cy));
+                    SetCursorScreenPos(ImVec2(rx, row1_y));
                     if (chip_btn("##log_clear", "Clear", scale))
                         log_mgr.clear_log_info();
                     rx -= copy_w + 8.0f * scale;
-                    SetCursorScreenPos(ImVec2(rx, cy));
+                    SetCursorScreenPos(ImVec2(rx, row1_y));
                     if (chip_btn("##log_copy", "Copy", scale))
                     {
-                        const auto logs = log_mgr.snapshot();
                         std::string out;
-                        for (const auto& l : *logs)
+                        for (const auto& l : *log_snapshot)
                         {
+                            if (!matches_log_filter(l))
+                                continue;
                             out += l.content;
-                            out += '\n';
+                            if (out.empty() || out.back() != '\n')
+                                out += '\n';
                         }
                         SetClipboardText(out.c_str());
                     }
+                    rx -= export_w + 8.0f * scale;
+                    SetCursorScreenPos(ImVec2(rx, row1_y));
+                    if (chip_btn("##log_export", "Export", scale))
+                    {
+                        std::string out;
+                        for (const auto& l : *log_snapshot)
+                        {
+                            if (!matches_log_filter(l))
+                                continue;
+                            out += l.content;
+                            if (out.empty() || out.back() != '\n')
+                                out += '\n';
+                        }
+                        SYSTEMTIME st{};
+                        GetLocalTime(&st);
+                        char name[64]{};
+                        snprintf(name, sizeof(name), "orion_log_%04u%02u%02u_%02u%02u%02u.log", st.wYear, st.wMonth,
+                                 st.wDay, st.wHour, st.wMinute, st.wSecond);
+                        launch_save_file_dialog(name, std::move(out), true);
+                    }
+
+                    const float level_w = 128.0f * scale;
+                    const float source_w = 170.0f * scale;
+                    SetCursorScreenPos(ImVec2(m_org.x + 14.0f * scale, row2_y));
+                    PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * scale);
+                    PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * scale, 5.0f * scale));
+                    PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.082f, 0.090f, 0.110f, 1.0f));
+                    PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.106f, 0.114f, 0.137f, 1.0f));
+                    PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.129f, 0.137f, 0.161f, 1.0f));
+                    SetNextItemWidth(level_w);
+                    if (BeginCombo("##log_level", kLogLevelLabels[log_min_level]))
+                    {
+                        for (int i = 0; i < kLogLevelCount; ++i)
+                        {
+                            if (Selectable(kLogLevelLabels[i], log_min_level == i))
+                                log_min_level = i;
+                        }
+                        EndCombo();
+                    }
+                    const float source_x = m_org.x + 14.0f * scale + level_w + 8.0f * scale;
+                    SetCursorScreenPos(ImVec2(source_x, row2_y));
+                    SetNextItemWidth(source_w);
+                    const char* source_preview = log_source_filter.empty() ? "All sources" : log_source_filter.c_str();
+                    if (BeginCombo("##log_source", source_preview))
+                    {
+                        if (Selectable("All sources", log_source_filter.empty()))
+                            log_source_filter.clear();
+                        for (const auto& source : log_sources)
+                        {
+                            if (Selectable(source.c_str(), log_source_filter == source))
+                                log_source_filter = source;
+                        }
+                        EndCombo();
+                    }
+                    PopStyleColor(3);
+                    PopStyleVar(2);
 
                     const char* auto_label = "Auto scroll";
                     const ImVec2 auto_sz = CalcTextSize(auto_label);
                     const float toggle_w = 38.0f * scale;
-                    const float toggle_x = rx - 18.0f * scale - toggle_w;
-                    if (toggle_x - 8.0f * scale - auto_sz.x > m_org.x + 14.0f * scale + field_w + 12.0f * scale)
+                    const float toggle_x = m_org.x + main_w - 14.0f * scale - toggle_w;
+                    const float auto_text_x = toggle_x - 8.0f * scale - auto_sz.x;
+                    if (auto_text_x > source_x + source_w + 12.0f * scale)
                     {
-                        mdl->AddText(ImVec2(toggle_x - 8.0f * scale - auto_sz.x, m_org.y + (bar_h - auto_sz.y) * 0.5f),
-                                     kTextSecondary, auto_label);
+                        mdl->AddText(ImVec2(auto_text_x, row2_y + (ctrl_h - auto_sz.y) * 0.5f), kTextSecondary,
+                                     auto_label);
                     }
-                    SetCursorScreenPos(ImVec2(toggle_x, m_org.y + (bar_h - 22.0f * scale) * 0.5f));
+                    SetCursorScreenPos(ImVec2(toggle_x, row2_y + (ctrl_h - 22.0f * scale) * 0.5f));
                     draw_toggle("##log_auto", &auto_scroll, scale);
 
                     mdl->AddLine(ImVec2(m_org.x + 1.0f, m_org.y + bar_h - 0.5f),
@@ -6449,13 +6544,9 @@ void module::core::graphics::ui::c_ui::draw()
                         ImFont* mono = GetIO().Fonts->Fonts.Size > 1 ? GetIO().Fonts->Fonts[1] : nullptr;
                         if (mono)
                             PushFont(mono);
-                        const auto logs = log_mgr.snapshot();
-                        const bool has_filter = log_filter[0] != '\0';
-                        for (const auto& l : *logs)
+                        for (const auto& l : *log_snapshot)
                         {
-                            if (!l.visible)
-                                continue;
-                            if (has_filter && !contains_icase(l.content, log_filter))
+                            if (!matches_log_filter(l))
                                 continue;
                             PushStyleColor(ImGuiCol_Text, l.color);
                             TextUnformatted(l.content.c_str());

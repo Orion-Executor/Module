@@ -20,6 +20,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cstdio>
 #include <filesystem>
 #include <thread>
 
@@ -91,6 +92,12 @@ void MainThread(HMODULE hModule)
     Health::RegisterComponent("MCP", true, 10000);
     Health::RegisterComponent("Scheduler", true, 30000);
     LOGF("Module", "Execution diagnostics build started; pid=%lu", GetCurrentProcessId());
+    {
+        char loadedDetail[192]{};
+        snprintf(loadedDetail, sizeof(loadedDetail), "version=%s client=%s pid=%lu", ModuleInfo::Version,
+                 ModuleInfo::SupportedClientVersion, GetCurrentProcessId());
+        EventLog::Emit("Loaded", loadedDetail);
+    }
 
     switch (g_luauPatchResult.load(std::memory_order_acquire))
     {
