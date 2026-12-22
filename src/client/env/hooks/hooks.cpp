@@ -355,14 +355,13 @@ void LoadBlockListConfig()
                             status.incompatible = true;
                             status.hadInvalid = true;
                             status.schemaVersion = loaded_schema;
-                            status.note = "unsupported schema " + std::to_string(loaded_schema) +
-                                          " (supported " + std::to_string(kBlockListSchemaVersion) +
-                                          "); file left untouched";
+                            status.note = "unsupported schema " + std::to_string(loaded_schema) + " (supported " +
+                                          std::to_string(kBlockListSchemaVersion) + "); file left untouched";
                         }
                         else
                         {
-                            const auto load = [&](const nlohmann::json& value,
-                                                  std::set<std::string, std::less<>>& target)
+                            const auto load =
+                                [&](const nlohmann::json& value, std::set<std::string, std::less<>>& target)
                             {
                                 if (!value.is_array())
                                 {

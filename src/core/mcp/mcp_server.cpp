@@ -1029,81 +1029,86 @@ struct ToolDef
     NativeFn native = nullptr;
 };
 
-const ToolDef kTools[] = {
-    {"execute_luau",
-     "Run Luau code in the current Roblox game with the executor environment. print/warn output of this code is "
-     "captured and returned together with the returned values. The call returns when the code finishes or "
-     "wait_ms elapses; code still running after that continues in the game but its later output is not captured "
-     "(use get_console for global output).",
-     R"J({"type":"object","properties":{"code":{"type":"string","description":"Luau source to run"},"wait_ms":{"type":"integer","description":"Max time to wait for completion, 100-60000, default 5000"}},"required":["code"]})J",
-     kBodyExecute, false, 5000},
-    {"get_console",
-     "Read the game's console output (LogService: print, warn, error from all scripts). Capture starts at the first "
-     "MCP call after joining a game and is backfilled from the log history. Use since=latest_seq from a previous "
-     "call to read only new lines.",
-     R"J({"type":"object","properties":{"since":{"type":"integer","description":"Only entries with seq greater than this"},"limit":{"type":"integer","description":"Max entries, 1-500, default 100 (newest kept)"},"contains":{"type":"string","description":"Case-insensitive substring filter"}}})J",
-     kBodyConsole, true, 15000},
-    {"explorer_get_children",
-     "List the DataModel tree under an instance. path is a dotted string like \"Workspace.Map\" or an array of "
-     "names (use the array when a name contains a dot). Omit path for the DataModel root.",
-     R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"depth":{"type":"integer","description":"1-6, default 1"},"max_children":{"type":"integer","description":"Per node, 1-500, default 100"}}})J",
-     kBodyChildren, true, 15000},
-    {"explorer_find",
-     "Search descendants by name substring and/or class (IsA). Returns full names and path arrays usable as path "
-     "in the other explorer tools.",
-     R"J({"type":"object","properties":{"query":{"type":"string","description":"Case-insensitive name substring"},"class_name":{"type":"string","description":"Class or base class, e.g. RemoteEvent, BasePart"},"root":{"description":"Search root, same format as path","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"limit":{"type":"integer","description":"1-200, default 50"}}})J",
-     kBodyFind, true, 30000},
-    {"explorer_get_properties",
-     "Read named properties of one instance (plus its attributes and tags). Pass the property names you want; "
-     "default is Name, ClassName, Parent.",
-     R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"properties":{"type":"array","items":{"type":"string"}}},"required":["path"]})J",
-     kBodyProps, true, 15000},
-    {"decompile_script", "Decompile a LocalScript, ModuleScript or Script by path using the module's decompiler.",
-     R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"max_chars":{"type":"integer","description":"Truncate source, default 200000"}},"required":["path"]})J",
-     kBodyDecompile, true, 60000},
-    {"get_game_info", "PlaceId, GameId, JobId and the local player of the current game.",
-     R"J({"type":"object","properties":{}})J", kBodyGameInfo, true, 15000},
-    {"get_api_manifest",
-     "List the executor Lua API available to scripts in this process: global functions and library tables with their "
-     "function members. Use filter to search by substring. Does not require a loaded game beyond module init.",
-     R"J({"type":"object","properties":{"filter":{"type":"string","description":"Case-insensitive substring filter on API or table name"},"include_tables":{"type":"boolean","description":"Include library tables and their members, default true"},"include_members":{"type":"boolean","description":"Include table function member names, default true"}}})J",
-     kBodyApiManifest, true, 15000},
-    {"set_property",
-     "Set one whitelisted writable property on an instance. Sensitive properties (Parent, Archivable, Disabled, "
-     "RunContext, Source, HttpEnabled, Team, etc.) require confirm=true. Roblox value types can be passed as "
-     "{__type='Vector3', x=..,y=..,z=..}, {__type='CFrame', position={x,y,z}, orientation={x,y,z}} (degrees), "
-     "{__type='Color3', rgb={r,g,b}} or {__type='Enum', enum='EasingStyle', item='Quad'}.",
-     R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"name":{"type":"string","description":"Property name to write"},"value":{"description":"New value (primitive or typed descriptor table)"},"confirm":{"type":"boolean","description":"Required for sensitive properties"}},"required":["path","name","value"]})J",
-     kBodySetProperty, false, 15000},
-    {"set_attributes",
-     "Set one or more attributes on an instance. Up to 32 attributes per call. Replacing an existing attribute or "
-     "using risky names (admin, owner, permission, role, script, internal) requires confirm=true.",
-     R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"attributes":{"type":"object","description":"Map of attribute name to value"},"confirm":{"type":"boolean","description":"Required when replacing existing attributes or using risky names"}},"required":["path","attributes"]})J",
-     kBodySetAttributes, false, 15000},
-    {"get_health",
-     "Read the module health state machine: lifecycle state (Starting/Initializing/Ready/Resetting/Degraded/Failed/"
-     "Unsupported), current phase, client version, reset generation/reason and per-component heartbeat status. Works "
-     "even before a game is loaded.",
-     R"J({"type":"object","properties":{}})J", nullptr, true, 0, &NativeGetHealth},
-    {"list_instances",
-     "List Orion-injected Roblox instances known from the shared instance registry, including this instance (is_self), "
-     "pids, loopback control ports, usernames and place/job ids.",
-     R"J({"type":"object","properties":{}})J", nullptr, true, 0, &NativeListInstances},
-    {"get_dispatch_status",
-     "Read recent cross-instance script dispatch batches (or one batch by batch_id) with per-instance status, "
-     "messages and run logs.",
-     R"J({"type":"object","properties":{"batch_id":{"type":"integer","description":"Specific batch to read"},"limit":{"type":"integer","description":"Number of newest batches, 1-50, default 5"}}})J",
-     nullptr, true, 0, &NativeGetDispatchStatus},
-    {"get_mcp_audit",
-     "Read the in-memory MCP audit ring buffer: recent HTTP/RPC requests with method, tool name, outcome, HTTP "
-     "status and duration. Does not expose tokens or arguments.",
-     R"J({"type":"object","properties":{"limit":{"type":"integer","description":"Number of newest entries, 1-256, default 50"}}})J",
-     nullptr, true, 0, &NativeGetMcpAudit},
-    {"execute_on_instances",
-     "Dispatch a Luau script through the instance manager to the current instance, all connected instances, or "
-     "selected instance ids. Returns the dispatch batch with per-instance status after waiting up to wait_ms.",
-     R"J({"type":"object","properties":{"code":{"type":"string","description":"Luau source to run"},"mode":{"type":"string","enum":["current","all","selected"],"description":"Execution target, default current"},"instance_ids":{"type":"array","items":{"type":"string"},"description":"Target ids for mode=selected (from list_instances)"},"wait_ms":{"type":"integer","description":"Max wait for batch completion, 100-60000, default 2000"}},"required":["code"]})J",
-     nullptr, false, 0, &NativeExecuteOnInstances},
+const ToolDef kTools[] =
+    {
+        {"execute_luau",
+         "Run Luau code in the current Roblox game with the executor environment. print/warn output of this code is "
+         "captured and returned together with the returned values. The call returns when the code finishes or "
+         "wait_ms elapses; code still running after that continues in the game but its later output is not captured "
+         "(use get_console for global output).",
+         R"J({"type":"object","properties":{"code":{"type":"string","description":"Luau source to run"},"wait_ms":{"type":"integer","description":"Max time to wait for completion, 100-60000, default 5000"}},"required":["code"]})J",
+         kBodyExecute, false, 5000},
+        {"get_console",
+         "Read the game's console output (LogService: print, warn, error from all scripts). Capture starts at the "
+         "first "
+         "MCP call after joining a game and is backfilled from the log history. Use since=latest_seq from a previous "
+         "call to read only new lines.",
+         R"J({"type":"object","properties":{"since":{"type":"integer","description":"Only entries with seq greater than this"},"limit":{"type":"integer","description":"Max entries, 1-500, default 100 (newest kept)"},"contains":{"type":"string","description":"Case-insensitive substring filter"}}})J",
+         kBodyConsole, true, 15000},
+        {"explorer_get_children",
+         "List the DataModel tree under an instance. path is a dotted string like \"Workspace.Map\" or an array of "
+         "names (use the array when a name contains a dot). Omit path for the DataModel root.",
+         R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"depth":{"type":"integer","description":"1-6, default 1"},"max_children":{"type":"integer","description":"Per node, 1-500, default 100"}}})J",
+         kBodyChildren, true, 15000},
+        {"explorer_find",
+         "Search descendants by name substring and/or class (IsA). Returns full names and path arrays usable as path "
+         "in the other explorer tools.",
+         R"J({"type":"object","properties":{"query":{"type":"string","description":"Case-insensitive name substring"},"class_name":{"type":"string","description":"Class or base class, e.g. RemoteEvent, BasePart"},"root":{"description":"Search root, same format as path","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"limit":{"type":"integer","description":"1-200, default 50"}}})J",
+         kBodyFind, true, 30000},
+        {"explorer_get_properties",
+         "Read named properties of one instance (plus its attributes and tags). Pass the property names you want; "
+         "default is Name, ClassName, Parent.",
+         R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"properties":{"type":"array","items":{"type":"string"}}},"required":["path"]})J",
+         kBodyProps, true, 15000},
+        {"decompile_script", "Decompile a LocalScript, ModuleScript or Script by path using the module's decompiler.",
+         R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"max_chars":{"type":"integer","description":"Truncate source, default 200000"}},"required":["path"]})J",
+         kBodyDecompile, true, 60000},
+        {"get_game_info", "PlaceId, GameId, JobId and the local player of the current game.",
+         R"J({"type":"object","properties":{}})J", kBodyGameInfo, true, 15000},
+        {"get_api_manifest",
+         "List the executor Lua API available to scripts in this process: global functions and library tables with "
+         "their "
+         "function members. Use filter to search by substring. Does not require a loaded game beyond module init.",
+         R"J({"type":"object","properties":{"filter":{"type":"string","description":"Case-insensitive substring filter on API or table name"},"include_tables":{"type":"boolean","description":"Include library tables and their members, default true"},"include_members":{"type":"boolean","description":"Include table function member names, default true"}}})J",
+         kBodyApiManifest, true, 15000},
+        {"set_property",
+         "Set one whitelisted writable property on an instance. Sensitive properties (Parent, Archivable, Disabled, "
+         "RunContext, Source, HttpEnabled, Team, etc.) require confirm=true. Roblox value types can be passed as "
+         "{__type='Vector3', x=..,y=..,z=..}, {__type='CFrame', position={x,y,z}, orientation={x,y,z}} (degrees), "
+         "{__type='Color3', rgb={r,g,b}} or {__type='Enum', enum='EasingStyle', item='Quad'}.",
+         R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"name":{"type":"string","description":"Property name to write"},"value":{"description":"New value (primitive or typed descriptor table)"},"confirm":{"type":"boolean","description":"Required for sensitive properties"}},"required":["path","name","value"]})J",
+         kBodySetProperty, false, 15000},
+        {"set_attributes",
+         "Set one or more attributes on an instance. Up to 32 attributes per call. Replacing an existing attribute or "
+         "using risky names (admin, owner, permission, role, script, internal) requires confirm=true.",
+         R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"attributes":{"type":"object","description":"Map of attribute name to value"},"confirm":{"type":"boolean","description":"Required when replacing existing attributes or using risky names"}},"required":["path","attributes"]})J",
+         kBodySetAttributes, false, 15000},
+        {"get_health",
+         "Read the module health state machine: lifecycle state (Starting/Initializing/Ready/Resetting/Degraded/Failed/"
+         "Unsupported), current phase, client version, reset generation/reason and per-component heartbeat status. "
+         "Works "
+         "even before a game is loaded.",
+         R"J({"type":"object","properties":{}})J", nullptr, true, 0, &NativeGetHealth},
+        {"list_instances",
+         "List Orion-injected Roblox instances known from the shared instance registry, including this instance "
+         "(is_self), "
+         "pids, loopback control ports, usernames and place/job ids.",
+         R"J({"type":"object","properties":{}})J", nullptr, true, 0, &NativeListInstances},
+        {"get_dispatch_status",
+         "Read recent cross-instance script dispatch batches (or one batch by batch_id) with per-instance status, "
+         "messages and run logs.",
+         R"J({"type":"object","properties":{"batch_id":{"type":"integer","description":"Specific batch to read"},"limit":{"type":"integer","description":"Number of newest batches, 1-50, default 5"}}})J",
+         nullptr, true, 0, &NativeGetDispatchStatus},
+        {"get_mcp_audit",
+         "Read the in-memory MCP audit ring buffer: recent HTTP/RPC requests with method, tool name, outcome, HTTP "
+         "status and duration. Does not expose tokens or arguments.",
+         R"J({"type":"object","properties":{"limit":{"type":"integer","description":"Number of newest entries, 1-256, default 50"}}})J",
+         nullptr, true, 0, &NativeGetMcpAudit},
+        {"execute_on_instances",
+         "Dispatch a Luau script through the instance manager to the current instance, all connected instances, or "
+         "selected instance ids. Returns the dispatch batch with per-instance status after waiting up to wait_ms.",
+         R"J({"type":"object","properties":{"code":{"type":"string","description":"Luau source to run"},"mode":{"type":"string","enum":["current","all","selected"],"description":"Execution target, default current"},"instance_ids":{"type":"array","items":{"type":"string"},"description":"Target ids for mode=selected (from list_instances)"},"wait_ms":{"type":"integer","description":"Max wait for batch completion, 100-60000, default 2000"}},"required":["code"]})J",
+         nullptr, false, 0, &NativeExecuteOnInstances},
 };
 
 // Lowercase product name used as the MCP server name ("orion", ...).
@@ -1338,8 +1343,7 @@ void AuditMessage(const json& msg, const json& reply, std::chrono::steady_clock:
         status = 200;
         if (reply.contains("error"))
             outcome = "rpc_error";
-        else if (reply.contains("result") && reply["result"].is_object() &&
-                 reply["result"].value("isError", false))
+        else if (reply.contains("result") && reply["result"].is_object() && reply["result"].value("isError", false))
             outcome = "tool_error";
         else
             outcome = "ok";

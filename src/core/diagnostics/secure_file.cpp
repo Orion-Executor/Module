@@ -65,9 +65,9 @@ bool ApplyDaclToPath(const std::filesystem::path& path)
     if (SetEntriesInAclW(1, &entry, nullptr, &acl) != ERROR_SUCCESS)
         return false;
 
-    const DWORD result = SetNamedSecurityInfoW(
-        const_cast<LPWSTR>(path.c_str()), SE_FILE_OBJECT,
-        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, nullptr, nullptr, acl, nullptr);
+    const DWORD result = SetNamedSecurityInfoW(const_cast<LPWSTR>(path.c_str()), SE_FILE_OBJECT,
+                                               DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, nullptr,
+                                               nullptr, acl, nullptr);
     LocalFree(acl);
     return result == ERROR_SUCCESS;
 }
