@@ -138,8 +138,7 @@ int PerfEnd(lua_State* L)
             record.active = false;
             const int memKb = lua_gc(L, LUA_GCCOUNT, 0);
             const int memRemainder = lua_gc(L, LUA_GCCOUNTB, 0);
-            record.memoryBytes =
-                static_cast<long long>(memKb) * 1024LL + static_cast<long long>(memRemainder);
+            record.memoryBytes = static_cast<long long>(memKb) * 1024LL + static_cast<long long>(memRemainder);
             const double execMs = record.endMs - record.startMs;
             if (execMs > g_peakExecuteMs)
                 g_peakExecuteMs = execMs;
@@ -539,8 +538,8 @@ int Execution::LuaGetPerf(lua_State* L)
 
 int Execution::LuaGetPerfHistory(lua_State* L)
 {
-    const int limit = std::clamp(static_cast<int>(luaL_optnumber(L, 1, kPerfHistoryMax)), 1,
-                                 static_cast<int>(kPerfHistoryMax));
+    const int limit =
+        std::clamp(static_cast<int>(luaL_optnumber(L, 1, kPerfHistoryMax)), 1, static_cast<int>(kPerfHistoryMax));
     std::vector<ThreadPerfRecord> records;
     {
         std::lock_guard<std::mutex> lock(g_perfMutex);
@@ -553,8 +552,7 @@ int Execution::LuaGetPerfHistory(lua_State* L)
     for (size_t i = 0; i < records.size(); ++i)
     {
         const ThreadPerfRecord& record = records[i];
-        const double executeMs =
-            record.startMs > 0.0 ? (record.endMs - record.startMs) : 0.0;
+        const double executeMs = record.startMs > 0.0 ? (record.endMs - record.startMs) : 0.0;
         lua_newtable(L);
         PushNumberField(L, "id", static_cast<double>(record.id));
         PushNumberField(L, "compile_ms", record.compile.compileMs);
