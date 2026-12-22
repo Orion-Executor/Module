@@ -1119,7 +1119,7 @@ int getbuildinfo(lua_State* L)
     lua_setfield(L, -2, "brand");
     lua_pushstring(L, trust);
     lua_setfield(L, -2, "trust");
-    lua_pushinteger(L, static_cast<int>(BuildIdentity::ProtocolSalt()));
+    lua_pushnumber(L, static_cast<double>(BuildIdentity::ProtocolSalt()));
     lua_setfield(L, -2, "protocol_salt");
     lua_pushboolean(L, BuildIdentity::Anchors::Lua() ? 1 : 0);
     lua_setfield(L, -2, "lua_anchor");
