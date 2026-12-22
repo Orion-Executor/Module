@@ -106,8 +106,8 @@ bool IsTrusted()
 
 void SetSignatureStatus(TrustStatus status)
 {
-    if (status != TrustStatus::Official && status != TrustStatus::Unsigned &&
-        status != TrustStatus::Tampered && status != TrustStatus::Degraded)
+    if (status != TrustStatus::Official && status != TrustStatus::Unsigned && status != TrustStatus::Tampered &&
+        status != TrustStatus::Degraded)
         return;
     if (!IsIntact())
     {

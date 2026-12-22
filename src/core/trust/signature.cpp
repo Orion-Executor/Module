@@ -129,8 +129,8 @@ std::filesystem::path CurrentModulePath()
 
 bool PublicKeyConfigured()
 {
-    return OrionTrust::PublicKeyPem[0] != '\0' && std::string(OrionTrust::PublicKeyPem).find("BEGIN PUBLIC KEY") !=
-                                                       std::string::npos;
+    return OrionTrust::PublicKeyPem[0] != '\0' &&
+           std::string(OrionTrust::PublicKeyPem).find("BEGIN PUBLIC KEY") != std::string::npos;
 }
 } // namespace
 
@@ -183,15 +183,14 @@ bool VerifyDigestHex(const std::string& sha256Hex, const std::string& signatureH
 
     mbedtls_pk_context pk;
     mbedtls_pk_init(&pk);
-    int parseResult = mbedtls_pk_parse_public_key(
-        &pk, reinterpret_cast<const unsigned char*>(OrionTrust::PublicKeyPem),
-        std::strlen(OrionTrust::PublicKeyPem) + 1);
+    int parseResult = mbedtls_pk_parse_public_key(&pk, reinterpret_cast<const unsigned char*>(OrionTrust::PublicKeyPem),
+                                                  std::strlen(OrionTrust::PublicKeyPem) + 1);
     bool ok = false;
     if (parseResult == 0)
     {
-        ok = mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256,
-                               reinterpret_cast<const unsigned char*>(hashBytes.data()), hashBytes.size(),
-                               reinterpret_cast<const unsigned char*>(sigBytes.data()), sigBytes.size()) == 0;
+        ok = mbedtls_pk_verify(&pk, MBEDTLS_MD_SHA256, reinterpret_cast<const unsigned char*>(hashBytes.data()),
+                               hashBytes.size(), reinterpret_cast<const unsigned char*>(sigBytes.data()),
+                               sigBytes.size()) == 0;
     }
     mbedtls_pk_free(&pk);
     return ok;
@@ -274,8 +273,7 @@ void StartBackgroundVerify()
                 const bool hasSidecar = ReadWholeFile(sidecarPath, sidecarText);
                 if (!hasSidecar)
                 {
-                    LOGF("Signature", "No sidecar signature at %s; running unsigned",
-                         sidecarPath.string().c_str());
+                    LOGF("Signature", "No sidecar signature at %s; running unsigned", sidecarPath.string().c_str());
                     return;
                 }
 
@@ -289,8 +287,8 @@ void StartBackgroundVerify()
                 }
                 if (!result.buildId.empty() && result.buildId != BuildIdentity::BuildId())
                 {
-                    LOG_ERROR("Signature", "Signature build_id mismatch (sidecar=%s local=%s)",
-                               result.buildId.c_str(), BuildIdentity::BuildId().c_str());
+                    LOG_ERROR("Signature", "Signature build_id mismatch (sidecar=%s local=%s)", result.buildId.c_str(),
+                              BuildIdentity::BuildId().c_str());
                     BuildIdentity::SetSignatureStatus(BuildIdentity::TrustStatus::Tampered);
                     Health::SetState(Health::State::Degraded, "signature build id mismatch");
                     return;
