@@ -771,7 +771,6 @@ void EnvironmentAPI::initalizeEnvironment(lua_State* L)
 
     // Embedded Lua source: EmbeddedScripts::Id::EnvJson
 
-
     // Embedded Lua source: EmbeddedScripts::Id::EnvActorEvents
 
     // Embedded Lua source: EmbeddedScripts::Id::EnvTimeFilter

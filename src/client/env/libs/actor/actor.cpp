@@ -489,9 +489,9 @@ int run_on_actor(lua_State* L)
         }
     };
 
-    const std::string WrappedCode =
-        "task = table.clone(task)\n" + EmbeddedScripts::Get(EmbeddedScripts::Id::ActorSignal) + "\n" +
-        EmbeddedScripts::Get(EmbeddedScripts::Id::ActorIsParallel) + "\n" + Code;
+    const std::string WrappedCode = "task = table.clone(task)\n" +
+                                    EmbeddedScripts::Get(EmbeddedScripts::Id::ActorSignal) + "\n" +
+                                    EmbeddedScripts::Get(EmbeddedScripts::Id::ActorIsParallel) + "\n" + Code;
     std::string Bytecode = Execution::CompileScript(WrappedCode);
     int LoadResult = luau_load(NL, "@Actor", Bytecode.c_str(), Bytecode.size(), 0);
     if (LoadResult == LUA_OK)
