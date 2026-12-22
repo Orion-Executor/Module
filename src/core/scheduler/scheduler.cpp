@@ -835,6 +835,7 @@ void Reset(const char* Reason = "unknown")
     Actor::ResetLibraryState();
     Miscellaneous::ResetLibraryState();
     Oth::ResetLibrary();
+    Execution::ResetPerfState();
 
     Shared::ExploitThread = nullptr;
     Shared::RobloxState = nullptr;

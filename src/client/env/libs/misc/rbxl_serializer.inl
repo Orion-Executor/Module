@@ -1449,7 +1449,9 @@ struct AsyncSaveTask
     int chunkCount = 0;
     std::string resultString;
     std::string relativePath;
+    std::string checkpointKey;
     std::wstring targetFullPath;
+    std::wstring checkpointBase;
     std::wstring partPath;
     std::wstring checkpointPath;
     size_t checkpointedRoots = 0;
@@ -1469,9 +1471,22 @@ static void rbxl_prepare_checkpoint_paths(AsyncSaveTask& task)
 {
     if (task.targetFullPath.empty())
         return;
-    task.partPath = task.targetFullPath + L".part";
-    task.checkpointPath = task.targetFullPath + L".checkpoint.json";
+    const std::wstring& base = task.checkpointBase.empty() ? task.targetFullPath : task.checkpointBase;
+    task.partPath = base + L".part";
+    task.checkpointPath = base + L".checkpoint.json";
     task.checkpointEnabled = task.options.resume;
+}
+
+static void rbxl_ensure_parent_directory(const std::wstring& filePath)
+{
+    wchar_t parentDir[MAX_PATH] = {};
+    wcscpy_s(parentDir, MAX_PATH, filePath.c_str());
+    if (wchar_t* slash = wcsrchr(parentDir, L'\\'))
+    {
+        *slash = L'\0';
+        if (parentDir[0])
+            SHCreateDirectoryExW(NULL, parentDir, nullptr);
+    }
 }
 
 static void rbxl_clear_checkpoint(AsyncSaveTask& task)
@@ -1486,6 +1501,7 @@ static void rbxl_write_checkpoint(AsyncSaveTask& task)
 {
     if (!task.checkpointEnabled || task.targetFullPath.empty())
         return;
+    rbxl_ensure_parent_directory(task.partPath);
     task.lastCheckpointMs = static_cast<double>(GetTickCount64());
 
     {
@@ -1496,6 +1512,7 @@ static void rbxl_write_checkpoint(AsyncSaveTask& task)
     nlohmann::json j;
     j["version"] = 1;
     j["relative_path"] = task.relativePath;
+    j["checkpoint_key"] = task.checkpointKey;
     j["format"] = task.options.outputFormat;
     j["roots"] = task.nextPending;
     j["saved_instances"] = task.options.savedInstances;
@@ -1520,7 +1537,10 @@ static bool rbxl_try_resume(AsyncSaveTask& task)
         const nlohmann::json j = nlohmann::json::parse(meta);
         if (!j.is_object() || j.value("version", 0) != 1)
             return false;
-        if (j.value("relative_path", std::string()) != task.relativePath)
+        const std::string expectedKey = task.checkpointKey.empty() ? task.relativePath : task.checkpointKey;
+        const std::string storedKey =
+            j.contains("checkpoint_key") ? j.value("checkpoint_key", std::string()) : j.value("relative_path", std::string());
+        if (storedKey != expectedKey)
             return false;
         if (j.value("format", std::string("rbxl")) != task.options.outputFormat)
             return false;

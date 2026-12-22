@@ -2119,6 +2119,7 @@ int saveinstance(lua_State* L)
 {
     const char* savePath = nullptr;
     std::string pathStorage;
+    std::string checkpointRelativePath;
     const SaveInstanceSettings::Config siCfg = SaveInstanceSettings::Get();
     g_save = SaveOptions{};
     apply_saveinstance_defaults(siCfg);
@@ -2137,7 +2138,10 @@ int saveinstance(lua_State* L)
     if (savePath && savePath[0])
         pathStorage = normalize_output_extension(savePath, g_save.outputFormat);
     if (!pathStorage.empty())
+    {
         savePath = pathStorage.c_str();
+        checkpointRelativePath = pathStorage;
+    }
 
     // Fast test/skip mode: do not walk or serialise the game at all. Just
     // write a tiny placeholder place XML at the resolved workspace target so
@@ -2358,6 +2362,9 @@ int saveinstance(lua_State* L)
         if (!sub.empty())
             finalName = sub + "/" + finalName;
         defaultFileName = finalName;
+        checkpointRelativePath = sanitized + "." + g_save.outputFormat;
+        if (!sub.empty())
+            checkpointRelativePath = sub + "/" + checkpointRelativePath;
     }
 
     bool yielded = false;
@@ -2367,8 +2374,14 @@ int saveinstance(lua_State* L)
         g_save = SaveOptions{};
         task->generation = Shared::StateGeneration.load();
         task->relativePath = (savePath && savePath[0]) ? savePath : defaultFileName;
+        task->checkpointKey = checkpointRelativePath.empty() ? task->relativePath : checkpointRelativePath;
         if (!task->options.copyToClipboard)
+        {
             rbxl_resolve_save_target(task->relativePath, task->targetFullPath, siCfg.uniqueFileNames);
+            std::string checkpointRelative = task->checkpointKey;
+            if (!rbxl_resolve_save_target(checkpointRelative, task->checkpointBase, false))
+                task->checkpointBase = task->targetFullPath;
+        }
 
         lua_pushvalue(L, gameIdx);
         task->gameRef = lua_ref(L, -1);

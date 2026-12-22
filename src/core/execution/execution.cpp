@@ -82,6 +82,21 @@ uint64_t RegisterPendingCompile(const Execution::CompileInfo& info)
     return id;
 }
 
+void DiscardPendingCompile(uint64_t id)
+{
+    if (id == 0)
+        return;
+    std::lock_guard<std::mutex> lock(g_perfMutex);
+    g_pendingCompile.erase(id);
+    for (auto it = g_threadPerf.begin(); it != g_threadPerf.end();)
+    {
+        if (it->second.id == id)
+            it = g_threadPerf.erase(it);
+        else
+            ++it;
+    }
+}
+
 int PerfBegin(lua_State* L)
 {
     const uint64_t id = static_cast<uint64_t>(luaL_checknumber(L, 1));
@@ -220,8 +235,17 @@ const char* const kPerfWrapperSource = R"LUA(
 local fn, id, beginFn, endFn = ...
 return function(...)
     beginFn(id)
-    fn(...)
+    local args = table.pack(...)
+    local results = table.pack(xpcall(function()
+        return fn(table.unpack(args, 1, args.n))
+    end, function(err)
+        return err
+    end))
     endFn(id)
+    if not results[1] then
+        error(results[2], 0)
+    end
+    return table.unpack(results, 2, results.n)
 end
 )LUA";
 
@@ -252,6 +276,8 @@ bool WrapWithPerf(lua_State* L, int closureIdx, const Execution::CompileInfo& co
     if (lua_pcall(L, 4, 1, 0) != LUA_OK)
     {
         lua_settop(L, before);
+        DiscardPendingCompile(outId);
+        outId = 0;
         return false;
     }
     lua_replace(L, closureIdx);
@@ -348,6 +374,8 @@ Execution::Result ExecuteBytecodeImpl(lua_State* L, const std::string& Bytecode,
             const std::string ErrorText = Error ? Error : "non-string error";
             LOGF("Execution", "task.defer failed (%d): %s", Status, ErrorText.c_str());
             lua_pop(ExecutionThread, 1);
+            DiscardPendingCompile(perfId);
+            perfId = 0;
             Result.code = Execution::ResultCode::RuntimeFailed;
             Result.error = ErrorText;
         }
@@ -429,6 +457,18 @@ void Execution::RecordYield(lua_State* L)
         ++g_lastPerf.yields;
     }
     ++g_totalYields;
+}
+
+void Execution::ResetPerfState()
+{
+    std::lock_guard<std::mutex> lock(g_perfMutex);
+    g_pendingCompile.clear();
+    g_threadPerf.clear();
+    g_lastPerf = ThreadPerfRecord{};
+    g_hasLastPerf = false;
+    g_totalRuns = 0;
+    g_totalYields = 0;
+    g_peakExecuteMs = 0.0;
 }
 
 int Execution::LuaGetPerf(lua_State* L)

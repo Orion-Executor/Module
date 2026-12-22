@@ -294,9 +294,21 @@ def static_checks() -> None:
         and "rbxl_try_resume" in serializer_text
         and "rbxl_write_checkpoint" in serializer_text
         and "checkpoint.json" in serializer_text
+        and "checkpoint_key" in serializer_text
+        and "checkpointKey" in serializer_text
+        and "checkpointRelativePath" in misc_text
         and "Resume checkpoint" in ui_text
         and "g_saveActive" in misc_text,
-        "serializer should persist and restore root-level checkpoints",
+        "serializer should persist and restore root-level checkpoints with a stable key",
+    )
+    execution_text = read_text(SRC / "core" / "execution" / "execution.cpp")
+    check(
+        "getperf cleans up completed and failed runs",
+        "xpcall" in execution_text
+        and "DiscardPendingCompile" in execution_text
+        and "ResetPerfState" in execution_text
+        and "ResetPerfState" in read_text(SRC / "core" / "scheduler" / "scheduler.cpp"),
+        "perf wrapper should end on error and reset state cleanly",
     )
 
     check("local smoke Lua test exists", LOCAL_SMOKE.is_file(), str(LOCAL_SMOKE))
