@@ -8,7 +8,8 @@ credit : nil(nildadev), 27km(32mms), vinyx(rqxcq), angek(angek0870), Liveplayer1
 
 - **OS:** Windows 10 / 11 (x64)
 - **IDE / Build Tools:** Visual Studio 2022 or 2026 (with **Desktop development with C++** workload)
-- **Platform Toolset:** `v145` (default in `Orion.vcxproj`) or `v143` (VS 2022)
+- **Platform Toolset:** Default: `v143` (Visual Studio 2022, or VS 2026 with the v143 toolset installed). Optional VS 2026 toolset: `v145` via `/p:PlatformToolset=v145`.
+- **Version:** `src/core/module_info.hpp` (`ORION_VERSION`) is the single source of truth; `Orion.vcxproj` and `.github/workflows/release.yml` read it from there. Override locally with `/p:OrionVersion=x.y.z`.
 - **Windows SDK:** `10.0`
 - **C++ Standard:** C++20 (`/std:c++20`)
 - **Dependencies:** All third-party libraries (`cpr`, `curl`, `imgui`, `ixwebsocket`, `luau`, `mbedtls`, `nlohmann`, `psa`, `tovek`, `zstd`) are already vendored under `third_party/` — no separate `vcpkg` install needed.
@@ -25,14 +26,41 @@ credit : nil(nildadev), 27km(32mms), vinyx(rqxcq), angek(angek0870), Liveplayer1
 msbuild Orion.sln /p:Configuration=Release /p:Platform=x64 /m /v:minimal
 ```
 
-If building with Visual Studio 2022 (`v143` toolset) or overriding the embedded version:
+Override the toolset or version when needed:
 ```powershell
-msbuild Orion.sln /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /p:OrionVersion=1.0.4 /m /v:minimal
+# VS 2026 toolset
+msbuild Orion.sln /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v145 /m /v:minimal
+
+# Custom version (default comes from module_info.hpp)
+msbuild Orion.sln /p:Configuration=Release /p:Platform=x64 /p:OrionVersion=1.0.4 /m /v:minimal
 ```
+
+### Toolset matrix
+
+| Environment | Toolset | Notes |
+|---|---|---|
+| Default (`Orion.vcxproj`) | `v143` | Visual Studio 2022 and 2026 Build Tools with v143 installed; CI uses this |
+| Optional | `v145` | Visual Studio 2026 Build Tools; pass `/p:PlatformToolset=v145` |
 
 ### Output
 - `build/bin/x64/Release/Module.dll`
 - `build/bin/x64/Release/decompiler.exe`
+
+## Local smoke tests
+
+Deterministic checks that need no Roblox process or network access (also run in CI before the build):
+
+```powershell
+python tools/ci_smoke.py
+```
+
+Optional live local suite against a running injected client (uses the legacy `127.0.0.1:6969` listener and `tests/local_smoke.lua`, no external downloads):
+
+```powershell
+python tools/ci_smoke.py --live
+```
+
+Live mode writes `orion_smoke_result.json` into the Orion workspace and prints the JSON report.
 
 ## MCP server (optional)
 

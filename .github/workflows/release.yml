@@ -80,18 +80,14 @@ jobs:
             $ver = $Matches[1]
           }
           else {
-            $proj = Get-Content "Orion.vcxproj" -Raw
-            if ($proj -match '<OrionVersion[^>]*>([^<]+)</OrionVersion>') {
+            # Single source of truth for the default version is module_info.hpp;
+            # Orion.vcxproj derives its OrionVersion default from the same header.
+            $header = Get-Content "src/core/module_info.hpp" -Raw
+            if ($header -match '#define\s+ORION_VERSION\s+"([^"]+)"') {
               $ver = $Matches[1].Trim()
             }
             else {
-              $lastTag = git tag --list "v[0-9]*.[0-9]*.[0-9]*" --sort=-v:refname | Select-Object -First 1
-              if (-not $lastTag) {
-                $ver = "1.0.0"
-              }
-              else {
-                $ver = $lastTag.TrimStart('v')
-              }
+              throw "Could not find ORION_VERSION in src/core/module_info.hpp"
             }
           }
 
@@ -99,6 +95,15 @@ jobs:
           Write-Host "Resolved version: $ver (tag: $tag)"
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run deterministic smoke checks
+        shell: pwsh
+        run: python tools/ci_smoke.py
 
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
@@ -110,7 +115,6 @@ jobs:
           msbuild "Orion.sln" `
             /p:Configuration=Release `
             /p:Platform=x64 `
-            /p:PlatformToolset=v143 `
             /p:OrionVersion="$ver" `
             /m /nologo /v:minimal
 
