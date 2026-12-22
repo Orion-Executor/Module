@@ -298,6 +298,34 @@ def static_checks() -> None:
         ),
         "metadata should cover crypt/cache/debug/Regex/http/oth/raknet/bit members",
     )
+    generator_text = read_text(ROOT / "tools" / "gen_build_watermark.py")
+    identity_text = read_text(SRC / "core" / "trust" / "build_identity.cpp")
+    entry_text = read_text(SRC / "entry.cpp")
+    check(
+        "build watermark generator and identity layer are wired",
+        "OrionWatermark" in generator_text
+        and "PartsChecksum" in generator_text
+        and "ORION_BUILD_SALT" in generator_text
+        and "build_watermark.generated.hpp" in read_text(ROOT / ".gitignore")
+        and "GenerateBuildWatermark" in read_text(ROOT / "Orion.vcxproj")
+        and "BuildIdentity::Initialize" in entry_text
+        and "build watermark invariant failed" in entry_text
+        and "VersionWithBuild" in identity_text
+        and "ProtocolSalt" in identity_text,
+        "generated watermark must feed BuildIdentity and startup entry",
+    )
+    check(
+        "Lua surface and MCP expose build identity",
+        "getbuildinfo" in misc_text
+        and "BuildIdentity::VersionWithBuild" in misc_text
+        and "BuildIdentity::StatusName" in misc_text
+        and "BuildIdentity::IsIntact" in manifest_text
+        and "BuildIdentity::VersionWithBuild" in manifest_text
+        and '"trust"' in manifest_text
+        and '"build"' in manifest_text
+        and "executor = build" in manifest_text,
+        "identifyexecutor/getexecutorversion/getbuildinfo, health and MCP metadata should carry build identity",
+    )
     serializer_text = read_text(SRC / "client" / "env" / "libs" / "misc" / "rbxl_serializer.inl")
     config_text = read_text(SRC / "core" / "saveinstance_config.hpp")
     check(

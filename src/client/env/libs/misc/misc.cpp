@@ -12,6 +12,7 @@
 #include "core/roblox/offsets/fflags.hpp"
 #include "core/saveinstance_config.hpp"
 #include "core/scheduler/scheduler.hpp"
+#include "core/trust/build_identity.hpp"
 #include "renderer/ui/ui.hpp"
 #include "utils/utils.hpp"
 
@@ -551,7 +552,8 @@ int getgenv(lua_State* L)
 int identifyexecutor(lua_State* L)
 {
     lua_pushstring(L, ModuleInfo::ExecutorName);
-    lua_pushstring(L, ModuleInfo::Version);
+    const std::string version = BuildIdentity::VersionWithBuild();
+    lua_pushlstring(L, version.data(), version.size());
     return 2;
 }
 int getexecutorname(lua_State* L)
@@ -1091,7 +1093,33 @@ int getfflagtype(lua_State* L)
 }
 int getexecutorversion(lua_State* L)
 {
-    lua_pushstring(L, ModuleInfo::Version);
+    const std::string version = BuildIdentity::VersionWithBuild();
+    lua_pushlstring(L, version.data(), version.size());
+    return 1;
+}
+int getbuildinfo(lua_State* L)
+{
+    lua_newtable(L);
+    const std::string version = ModuleInfo::Version;
+    const std::string versionFull = BuildIdentity::VersionWithBuild();
+    const std::string& build = BuildIdentity::BuildId();
+    const std::string& commit = BuildIdentity::Commit();
+    const std::string& brand = BuildIdentity::BrandId();
+    const char* trust = BuildIdentity::StatusName(BuildIdentity::Status());
+    lua_pushlstring(L, version.data(), version.size());
+    lua_setfield(L, -2, "version");
+    lua_pushlstring(L, versionFull.data(), versionFull.size());
+    lua_setfield(L, -2, "version_full");
+    lua_pushlstring(L, build.data(), build.size());
+    lua_setfield(L, -2, "build");
+    lua_pushlstring(L, commit.data(), commit.size());
+    lua_setfield(L, -2, "commit");
+    lua_pushlstring(L, brand.data(), brand.size());
+    lua_setfield(L, -2, "brand");
+    lua_pushstring(L, trust);
+    lua_setfield(L, -2, "trust");
+    lua_pushboolean(L, BuildIdentity::IsIntact() ? 1 : 0);
+    lua_setfield(L, -2, "intact");
     return 1;
 }
 int get_process_identifier(lua_State* L)
@@ -3177,9 +3205,13 @@ static const ApiMetaEntry kApiMeta[] = {
     {"saveinstance", "saveinstance(options?: table): string|boolean",
      "Serialise the DataModel to rbxl/rbxmx; supports checkpoint resume."},
     {"saveplace", "saveplace(options?: table): nil", "Alias of saveinstance using the same options table."},
-    {"identifyexecutor", "identifyexecutor(): string, string", "Returns executor name and version."},
+    {"identifyexecutor", "identifyexecutor(): string, string",
+     "Returns executor name and version with build watermark."},
     {"getexecutorname", "getexecutorname(): string", "Returns the executor name."},
-    {"getexecutorversion", "getexecutorversion(): string", "Returns the executor version."},
+    {"getexecutorversion", "getexecutorversion(): string",
+     "Returns the executor version with build watermark."},
+    {"getbuildinfo", "getbuildinfo(): table",
+     "Returns version, build id, commit, brand, trust state and watermark integrity."},
     {"get_process_identifier", "get_process_identifier(): number", "Returns the host process id."},
     {"setthreadidentity", "setthreadidentity(identity: number, cap?: number): nil",
      "Sets the current thread identity/capabilities."},
@@ -3388,6 +3420,7 @@ void register_lib(lua_State* L)
     Environment->make_global(L, ("identifyexecutor"), identifyexecutor, Miscellaneous::funcnameinc++);
     Environment->make_global(L, ("getexecutorname"), getexecutorname, Miscellaneous::funcnameinc++);
     Environment->make_global(L, ("getexecutorversion"), getexecutorversion, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getbuildinfo"), getbuildinfo, Miscellaneous::funcnameinc++);
     Environment->make_global(L, ("get_process_identifier"), get_process_identifier, Miscellaneous::funcnameinc++);
     Environment->make_aliases(L, setthreadidentity, Miscellaneous::funcnameinc,
                               {("setthreadidentity"), ("set_thread_identity"), ("setidentity"), ("setthreadcontext")});

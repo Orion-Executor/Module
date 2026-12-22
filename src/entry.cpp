@@ -11,6 +11,7 @@
 #include "core/mcp/mcp_server.hpp"
 #include "core/module_info.hpp"
 #include "core/roblox/offsets/client.hpp"
+#include "core/trust/build_identity.hpp"
 #include "core/updater/updater.hpp"
 #include "handler/tp_handler.hpp"
 #include "renderer/graphics.hpp"
@@ -86,16 +87,23 @@ LuauPatchResult LuauLoadDtc()
 void MainThread(HMODULE hModule)
 {
     LogFile::Init();
+    BuildIdentity::Initialize();
     Health::Initialize();
     Health::RegisterComponent("Communication", true, 15000);
     Health::RegisterComponent("Instances", true, 10000);
     Health::RegisterComponent("MCP", true, 10000);
     Health::RegisterComponent("Scheduler", true, 30000);
     LOGF("Module", "Execution diagnostics build started; pid=%lu", GetCurrentProcessId());
+    LOGF("Module", "Build identity: %s", BuildIdentity::Details().c_str());
+    if (!BuildIdentity::IsIntact())
     {
-        char loadedDetail[192]{};
-        snprintf(loadedDetail, sizeof(loadedDetail), "version=%s client=%s pid=%lu", ModuleInfo::Version,
-                 ModuleInfo::SupportedClientVersion, GetCurrentProcessId());
+        LOG_ERROR("Module", "Build watermark invariant failed; running degraded");
+        Health::SetState(Health::State::Degraded, "build watermark invariant failed");
+    }
+    {
+        char loadedDetail[256]{};
+        snprintf(loadedDetail, sizeof(loadedDetail), "version=%s client=%s pid=%lu %s", ModuleInfo::Version,
+                 ModuleInfo::SupportedClientVersion, GetCurrentProcessId(), BuildIdentity::Details().c_str());
         EventLog::Emit("Loaded", loadedDetail);
     }
 

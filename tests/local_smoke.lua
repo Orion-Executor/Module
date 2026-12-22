@@ -123,6 +123,22 @@ check("api manifest metadata table is populated", function()
     assertEqual(type(meta.getperf.description), "string", "description")
 end)
 
+check("build identity metadata is exposed", function()
+    assertEqual(type(getbuildinfo), "function", "getbuildinfo type")
+    local info = getbuildinfo()
+    assertEqual(type(info), "table", "build info table")
+    assertEqual(type(info.version), "string", "version")
+    assertEqual(type(info.version_full), "string", "version_full")
+    assertEqual(type(info.build), "string", "build")
+    assertEqual(type(info.commit), "string", "commit")
+    assertEqual(type(info.brand), "string", "brand")
+    assertEqual(info.trust, "unsigned", "local build trust")
+    assertEqual(info.intact, true, "watermark intact")
+    local version = getexecutorversion()
+    assertEqual(type(version), "string", "executor version")
+    assert(string.find(version, info.build, 1, true) ~= nil, "version includes build id")
+end)
+
 local passed, failed = 0, 0
 for _, result in ipairs(results) do
     if result.pass then

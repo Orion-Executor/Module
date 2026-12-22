@@ -14,6 +14,7 @@
 #include "core/features/feature_gates.hpp"
 #include "core/instances/instance_manager.hpp"
 #include "core/module_info.hpp"
+#include "core/trust/build_identity.hpp"
 #include "renderer/ui/ui.hpp"
 
 #include <cpp-httplib/httplib.h>
@@ -612,6 +613,11 @@ return {
 const char* const kBodyApiManifest = R"LUA(
 local args = ...
 local genv = (getgenv and getgenv()) or _G
+local build = nil
+if type(getbuildinfo) == "function" then
+    local ok, info = pcall(getbuildinfo)
+    if ok and type(info) == "table" then build = info end
+end
 local filter = args.filter and string.lower(tostring(args.filter)) or nil
 local includeTables = args.include_tables ~= false
 local includeMembers = args.include_members ~= false
@@ -680,6 +686,7 @@ for _, detail in ipairs(function_details) do
     if detail.description ~= "" then documented = documented + 1 end
 end
 return {
+    executor = build,
     functions = functions,
     tables = ordered,
     function_details = function_details,
@@ -836,7 +843,15 @@ json HealthSnapshotJson()
             {"ready_at_ms", snapshot.readyAtMs},
             {"last_reset_at_ms", snapshot.lastResetAtMs},
             {"components", components},
-            {"module", {{"name", ModuleInfo::ExecutorName}, {"version", ModuleInfo::Version}}},
+            {"module",
+             {{"name", ModuleInfo::ExecutorName},
+              {"version", ModuleInfo::Version},
+              {"version_full", BuildIdentity::VersionWithBuild()},
+              {"build", BuildIdentity::BuildId()},
+              {"commit", BuildIdentity::Commit()},
+              {"brand", BuildIdentity::BrandId()},
+              {"trust", BuildIdentity::StatusName(BuildIdentity::Status())},
+              {"intact", BuildIdentity::IsIntact()}}},
             {"pid", GetCurrentProcessId()}};
 }
 
@@ -1313,7 +1328,12 @@ json HandleMessage(const json& msg)
         return RpcResult(
             id, {{"protocolVersion", version},
                  {"capabilities", {{"tools", {{"listChanged", false}}}}},
-                 {"serverInfo", {{"name", ServerName()}, {"version", ModuleInfo::Version}}},
+                 {"serverInfo",
+                  {{"name", ServerName()},
+                   {"version", ModuleInfo::Version},
+                   {"build", BuildIdentity::BuildId()},
+                   {"brand", BuildIdentity::BrandId()},
+                   {"trust", BuildIdentity::StatusName(BuildIdentity::Status())}}},
                  {"instructions",
                   "Tools run inside the live Roblox client this module is injected into. Game tools need a loaded "
                   "game; get_health, list_instances and get_dispatch_status work without one."}});
@@ -1486,6 +1506,15 @@ void DeleteInfoFile()
 
 void StartServer()
 {
+    if (!BuildIdentity::IsIntact())
+    {
+        LOG_ERROR("Mcp", "Build watermark invariant failed; MCP server disabled");
+        g_running.store(false);
+        g_listenAlive.store(false);
+        Health::SetComponent("MCP", false, "disabled: build watermark invariant failed");
+        return;
+    }
+
     const std::string token = ProcessToken();
     if (token.empty())
     {

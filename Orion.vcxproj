@@ -136,6 +136,7 @@
     <ClCompile Include="src\core\communication\communication.cpp" />
     <ClCompile Include="src\core\diagnostics\crash_handler.cpp" />
     <ClCompile Include="src\core\diagnostics\health.cpp" />
+    <ClCompile Include="src\core\trust\build_identity.cpp" />
     <ClCompile Include="src\core\diagnostics\log.cpp" />
     <ClCompile Include="src\core\diagnostics\secure_file.cpp" />
     <ClCompile Include="src\core\roblox\version_guard.cpp" />
@@ -185,6 +186,7 @@
     <ClInclude Include="src\client\env\libs\instance\instance.hpp" />
     <ClInclude Include="src\client\env\libs\lua_state_proxy\lua_state_proxy.hpp" />
     <ClInclude Include="src\core\module_info.hpp" />
+    <ClInclude Include="src\core\trust\build_identity.hpp" />
     <ClInclude Include="src\core\updater\updater.hpp" />
     <ClInclude Include="src\client\env\libs\metatable\metatable.hpp" />
     <ClInclude Include="src\client\env\libs\misc\misc.hpp" />
@@ -248,6 +250,9 @@
     <ResourceCompile Include="monaco_bundle.rc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Target Name="GenerateBuildWatermark" BeforeTargets="ClCompile">
+    <Exec Command="python &quot;$(ProjectDir)tools\gen_build_watermark.py&quot;" />
+  </Target>
   <Target Name="DeployLocalDecompiler" AfterTargets="Build" Condition="'$(Platform)'=='x64'">
     <Copy SourceFiles="$(ProjectDir)third_party\tovek\decompiler.exe" DestinationFiles="$(OutDir)decompiler.exe" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(ProjectDir)third_party\tovek\LICENSE.txt" DestinationFiles="$(OutDir)Tovek-LICENSE.txt" SkipUnchangedFiles="true" />
