@@ -147,6 +147,7 @@
     <ClCompile Include="src\core\execution\execution.cpp" />
     <ClCompile Include="src\core\features\feature_gates.cpp" />
     <ClCompile Include="src\core\instances\instance_manager.cpp" />
+    <ClCompile Include="src\core\bridge\bridge.cpp" />
     <ClCompile Include="src\core\mcp\mcp_server.cpp" />
     <ClCompile Include="src\core\scheduler\scheduler.cpp" />
     <ClCompile Include="src\core\updater\updater.cpp" />
@@ -223,6 +224,7 @@
     <ClInclude Include="src\core\features\feature_gates.hpp" />
     <ClInclude Include="src\core\globals.hpp" />
     <ClInclude Include="src\core\instances\instance_manager.hpp" />
+    <ClInclude Include="src\core\bridge\bridge.hpp" />
     <ClInclude Include="src\core\mcp\mcp_server.hpp" />
     <ClInclude Include="src\core\roblox\offsets\client.hpp" />
     <ClInclude Include="src\core\roblox\offsets\fflags.hpp" />

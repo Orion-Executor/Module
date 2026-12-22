@@ -10,6 +10,7 @@
 #include <lstate.h>
 #include <lualib.h>
 
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -363,4 +364,25 @@ class c_ui
 };
 
 inline std::unique_ptr<c_ui> ui = std::make_unique<c_ui>();
+
+// ----- External UI (OrionUI) integration -----------------------------------
+// When the module is injected from the external WebUI, the internal main panel
+// stays hidden (notifications and the explorer tool overlay keep rendering).
+bool IsExternalUIMode();
+void SetExternalUIMode(bool enabled);
+
+// Explorer world-editing tools driven by the external UI:
+// tool: 0 = select, 1 = move, 2 = rotate, 3 = scale, 4 = none.
+void ExternalToolSet(int tool, const std::vector<std::string>& path_parts, const std::vector<int>& child_indices = {});
+struct external_tool_state_t
+{
+    int tool = 4;
+    bool has_target = false;
+    bool on_screen = false;
+    bool picked = false;
+    uint64_t pick_serial = 0;
+    std::string picked_full_name;
+    std::string selected;
+};
+external_tool_state_t ExternalToolGet();
 } // namespace module::core::graphics::ui

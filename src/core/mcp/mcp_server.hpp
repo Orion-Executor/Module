@@ -20,4 +20,9 @@ std::string Url();
 // Ready-to-paste "claude mcp add ..." command for the running server, or an
 // empty string while the server is off.
 std::string ClientCommand();
+
+// Runs one of the built-in MCP tools directly (without going through HTTP).
+// Used by the external UI bridge. `argumentsJson` is a JSON object string;
+// `text` receives the tool result/error text. Safe to call from worker threads.
+bool RunToolDirect(const std::string& name, const std::string& argumentsJson, std::string& text);
 } // namespace Mcp

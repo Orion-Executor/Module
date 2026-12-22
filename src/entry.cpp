@@ -1,5 +1,6 @@
 #include "client/env/libs/emu/emu.hpp"
 #include "core/autoexec/autoexec.hpp"
+#include "core/bridge/bridge.hpp"
 #include "core/communication/communication.hpp"
 #include "core/diagnostics/crash_handler.hpp"
 #include "core/diagnostics/health.hpp"
@@ -92,6 +93,24 @@ void MainThread(HMODULE hModule)
     BuildIdentity::Initialize();
     PeMarker::Touch();
     Health::Initialize();
+    // Injected from OrionUI.exe? The host drops a per-PID marker before
+    // LoadLibrary; switch to external mode so the internal main panel stays
+    // hidden while notifications and explorer tools keep rendering.
+    {
+        wchar_t local[MAX_PATH]{};
+        if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH) > 0 && local[0])
+        {
+            std::error_code ec;
+            const std::filesystem::path marker = std::filesystem::path(local) / L"Orion" /
+                                                 (L"external-" + std::to_wstring(GetCurrentProcessId()) + L".flag");
+            if (std::filesystem::exists(marker, ec))
+            {
+                std::filesystem::remove(marker, ec);
+                module::core::graphics::ui::SetExternalUIMode(true);
+                LOG_INFO("Module", "Injected from OrionUI; external UI mode enabled");
+            }
+        }
+    }
     Health::RegisterComponent("Communication", true, 15000);
     Health::RegisterComponent("Instances", true, 10000);
     Health::RegisterComponent("MCP", true, 10000);
@@ -167,6 +186,7 @@ void MainThread(HMODULE hModule)
     Communication::Initialize();
     Instances::Initialize();
     Mcp::Initialize();
+    Bridge::Initialize();
 
     TpHandler::Initialize();
     Health::SetComponent("Scheduler", true, "teleport handler started");

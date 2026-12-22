@@ -768,7 +768,7 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
     if (FeatureGates::FpsOverlayEnabled())
         draw_fps_overlay(dpi_scale > 0.0f ? dpi_scale : 1.0f);
 
-    if (!FeatureGates::InternalUI())
+    if (!FeatureGates::InternalUI() || ui::IsExternalUIMode())
         show_ui = false;
 
     // draw() runs every frame so the panel can fade out after show_ui flips
@@ -1198,7 +1198,7 @@ void release_held_game_inputs(HWND hwnd, WNDPROC org_proc)
 
 void toggle_ui_now(HWND hwnd, WNDPROC org_proc)
 {
-    if (!FeatureGates::InternalUI())
+    if (!FeatureGates::InternalUI() || module::core::graphics::ui::IsExternalUIMode())
         return;
     module::core::graphics::c_graphics::show_ui = !module::core::graphics::c_graphics::show_ui;
     if (module::core::graphics::c_graphics::show_ui || module::core::graphics::ui::c_ui::has_persistent_overlay())
@@ -1248,7 +1248,7 @@ LRESULT CALLBACK module::core::graphics::c_graphics::hk_wndproc(HWND hwnd, UINT 
         const UINT toggle_vk = get_toggle_key();
         const bool is_toggle = (wparam == toggle_vk) ||
                                (toggle_vk == VK_INSERT && (wparam == VK_END || wparam == VK_F2)) || (wparam == VK_END);
-        if (is_toggle && FeatureGates::InternalUI())
+        if (is_toggle && FeatureGates::InternalUI() && !module::core::graphics::ui::IsExternalUIMode())
         {
             toggle_ui_now(hwnd, graphics->org_window_proc);
             return true;

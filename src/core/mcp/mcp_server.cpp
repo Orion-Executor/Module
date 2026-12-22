@@ -1174,4 +1174,18 @@ std::string ClientCommand()
     return "claude mcp add --transport http " + ServerName() + " " + Url() + " --header \"Authorization: Bearer " +
            token + "\"";
 }
+
+bool RunToolDirect(const std::string& name, const std::string& argumentsJson, std::string& text)
+{
+    const ToolDef* tool = FindTool(name);
+    if (!tool)
+    {
+        text = "Unknown tool: " + name;
+        return false;
+    }
+    json args = json::parse(argumentsJson, nullptr, false);
+    if (args.is_discarded())
+        args = json::object();
+    return RunTool(*tool, args, text);
+}
 } // namespace Mcp

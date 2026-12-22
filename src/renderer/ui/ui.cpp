@@ -3514,6 +3514,11 @@ std::string g_tool_pick_full_name;
 uint64_t g_tool_pick_instance_id = 0;
 uint64_t g_tool_pick_serial = 0;
 
+std::atomic<bool> g_external_ui_mode{false};
+std::atomic<int> g_external_tool_request{4};
+std::mutex g_external_selected_mutex;
+std::string g_external_selected_full;
+
 std::mutex g_explorer_script_mutex;
 std::deque<explorer_script_result_t> g_explorer_script_results;
 std::unordered_set<std::string> g_explorer_decompiling;
@@ -5303,10 +5308,170 @@ bool explorer_context_menu(const tree_node_t& node, float scale, std::string& se
 
 bool module::core::graphics::ui::c_ui::has_persistent_overlay()
 {
-    const bool gizmo_tool = g_editor_tool == editor_tool_t::move || g_editor_tool == editor_tool_t::rotate ||
-                            g_editor_tool == editor_tool_t::scale;
-    return gizmo_tool || g_property_window_count.load(std::memory_order_relaxed) > 0 ||
+    const bool any_tool = g_editor_tool != editor_tool_t::none ||
+                          g_external_tool_request.load(std::memory_order_acquire) != 4;
+    return any_tool || g_property_window_count.load(std::memory_order_relaxed) > 0 ||
            g_script_window_count.load(std::memory_order_relaxed) > 0;
+}
+
+// ----- External UI (OrionUI) mode ------------------------------------------
+bool module::core::graphics::ui::IsExternalUIMode()
+{
+    return g_external_ui_mode.load(std::memory_order_acquire);
+}
+
+void module::core::graphics::ui::SetExternalUIMode(bool enabled)
+{
+    g_external_ui_mode.store(enabled, std::memory_order_release);
+    if (enabled)
+    {
+        module::core::graphics::c_graphics::show_ui = false;
+    }
+}
+
+namespace
+{
+std::string external_lua_escape(const std::string& value)
+{
+    std::string out;
+    out.reserve(value.size() + 8);
+    for (const char c : value)
+    {
+        if (c == '\\' || c == '"')
+        {
+            out.push_back('\\');
+            out.push_back(c);
+        }
+        else if (c == '\n')
+            out += "\\n";
+        else if (c == '\r')
+            out += "\\r";
+        else
+            out.push_back(c);
+    }
+    return out;
+}
+
+void external_tool_select_path(const std::vector<std::string>& parts, const std::vector<int>& indices,
+                               uint64_t token)
+{
+    module::core::graphics::ui::c_ui::queue_callback(
+        [parts, indices, token](lua_State* L)
+        {
+            if (g_tool_selection_epoch.load(std::memory_order_relaxed) != token)
+                return;
+            const int top = lua_gettop(L);
+            std::string src = "local parts = {";
+            for (const auto& p : parts)
+            {
+                src += "\"";
+                src += external_lua_escape(p);
+                src += "\",";
+            }
+            src += "}\nlocal indices = {";
+            for (const int idx : indices)
+                src += std::to_string(idx) + ",";
+            src +=
+                "}\nlocal cur = game\n"
+                "for i, name in ipairs(parts) do\n"
+                "if not (cur == game and name == \"game\") then\n"
+                "local nxt = nil\n"
+                "local want = indices[i]\n"
+                "if want then local okk, kids = pcall(function() return cur:GetChildren() end); if okk and type(kids) == \"table\" then local cand = kids[want + 1]; if cand and cand.Name == name then nxt = cand end end end\n"
+                "if not nxt then nxt = cur:FindFirstChild(name) end\n"
+                "if not nxt and cur == game then local ok, svc = pcall(game.GetService, game, name); if ok then nxt = svc end end\n"
+                "if not nxt then cur = nil; break end\n"
+                "cur = nxt\n"
+                "end\n"
+                "end\n"
+                "return cur";
+            lua_getglobal(L, "loadstring");
+            if (lua_isfunction(L, -1))
+            {
+                lua_pushlstring(L, src.data(), src.size());
+                lua_pushstring(L, "orion_external_select");
+                if (lua_pcall(L, 2, 1, 0) == LUA_OK && lua_isfunction(L, -1))
+                {
+                    if (lua_pcall(L, 0, 1, 0) == LUA_OK && lua_type(L, -1) == LUA_TUSERDATA)
+                    {
+                        tool_store_selected(L, -1);
+                        tool_apply_highlight(L, -1);
+                    }
+                    else
+                    {
+                        tool_clear_highlight(L);
+                        lua_pushlightuserdata(L, &g_tool_selected_key);
+                        lua_pushnil(L);
+                        lua_settable(L, LUA_REGISTRYINDEX);
+                    }
+                }
+            }
+            lua_settop(L, top);
+        });
+}
+} // namespace
+
+void module::core::graphics::ui::ExternalToolSet(int tool, const std::vector<std::string>& path_parts,
+                                                 const std::vector<int>& child_indices)
+{
+    if (tool < 0 || tool > 4)
+        tool = 4;
+    g_external_tool_request.store(tool, std::memory_order_release);
+    g_editor_tool = static_cast<editor_tool_t>(tool);
+    const bool has_path = tool != 4 && !path_parts.empty();
+    {
+        std::lock_guard<std::mutex> lock(g_external_selected_mutex);
+        g_external_selected_full.clear();
+        if (has_path)
+        {
+            for (size_t i = 0; i < path_parts.size(); ++i)
+            {
+                if (i > 0)
+                    g_external_selected_full.push_back('.');
+                g_external_selected_full += path_parts[i];
+            }
+        }
+    }
+    if (tool == 4)
+    {
+        tool_queue_clear_selection();
+        return;
+    }
+    if (has_path)
+    {
+        const uint64_t token = g_tool_selection_epoch.fetch_add(1, std::memory_order_relaxed) + 1;
+        {
+            std::lock_guard<std::mutex> lock(g_tool_state_mutex);
+            g_tool_state.has_target = false;
+        }
+        g_tool_select_pending.store(false, std::memory_order_relaxed);
+        external_tool_select_path(path_parts, child_indices, token);
+    }
+}
+
+module::core::graphics::ui::external_tool_state_t module::core::graphics::ui::ExternalToolGet()
+{
+    external_tool_state_t out;
+    int tool = g_external_tool_request.load(std::memory_order_acquire);
+    if (tool == 4)
+        tool = static_cast<int>(g_editor_tool);
+    out.tool = tool;
+    {
+        std::lock_guard<std::mutex> lock(g_tool_state_mutex);
+        out.has_target = g_tool_state.has_target;
+        out.on_screen = g_tool_state.on_screen;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_tool_pick_mutex);
+        out.pick_serial = g_tool_pick_serial;
+        out.picked = g_tool_pick_serial != 0;
+        out.picked_full_name = g_tool_pick_full_name;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_external_selected_mutex);
+        out.selected = g_external_selected_full;
+    }
+    return out;
 }
 
 bool module::core::graphics::ui::c_ui::floating_window_focused()
