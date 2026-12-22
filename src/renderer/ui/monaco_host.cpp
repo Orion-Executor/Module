@@ -108,11 +108,13 @@ require(['vs/editor/editor.main'], function(){
   window.orionSetCode = function(v){ if(ed.getValue()!==v){ suppress=true; ed.setValue(v); suppress=false; } };
   window.orionGetCode = function(){ return ed.getValue(); };
   window.orionGetCursor = function(){ var p=ed.getPosition(); return {line:p?p.lineNumber:1,col:p?p.column:1}; };
+  function flushText(){ clearTimeout(timer); post({type:'text', value:ed.getValue()}); }
   ed.onDidChangeModelContent(function(){
     if(suppress) return;
     clearTimeout(timer);
-    timer=setTimeout(function(){ post({type:'text', value:ed.getValue()}); }, 180);
+    timer=setTimeout(flushText, 40);
   });
+  window.addEventListener('blur', flushText);
   ed.onDidChangeCursorPosition(function(e){ post({type:'cursor', line:e.position.lineNumber, col:e.position.column}); });
   post({type:'ready'});
 });
@@ -900,7 +902,7 @@ LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 if (s.hover_leave.exchange(false))
                     PostMessageW(s.widget, WM_MOUSELEAVE, 0, 0);
             }
-            if (s.webview && s.active.load() && GetTickCount64() - s.last_poll_ms > 350)
+            if (s.webview && s.active.load() && GetTickCount64() - s.last_poll_ms > 50)
             {
                 s.last_poll_ms = GetTickCount64();
                 poll_editor_state(s.webview);

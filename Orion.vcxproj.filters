@@ -240,8 +240,14 @@
     <ClCompile Include="src\core\diagnostics\crash_handler.cpp">
       <Filter>src\core\diagnostics</Filter>
     </ClCompile>
+    <ClCompile Include="src\core\diagnostics\health.cpp">
+      <Filter>src\core\diagnostics</Filter>
+    </ClCompile>
     <ClCompile Include="src\core\diagnostics\log.cpp">
       <Filter>src\core\diagnostics</Filter>
+    </ClCompile>
+    <ClCompile Include="src\core\roblox\version_guard.cpp">
+      <Filter>src\core\roblox</Filter>
     </ClCompile>
     <ClCompile Include="src\core\execution\execution.cpp">
       <Filter>src\core\execution</Filter>
@@ -395,8 +401,14 @@
     <ClInclude Include="src\core\diagnostics\crash_handler.hpp">
       <Filter>src\core\diagnostics</Filter>
     </ClInclude>
+    <ClInclude Include="src\core\diagnostics\health.hpp">
+      <Filter>src\core\diagnostics</Filter>
+    </ClInclude>
     <ClInclude Include="src\core\diagnostics\log.hpp">
       <Filter>src\core\diagnostics</Filter>
+    </ClInclude>
+    <ClInclude Include="src\core\roblox\version_guard.hpp">
+      <Filter>src\core\roblox</Filter>
     </ClInclude>
     <ClInclude Include="src\core\execution\execution.hpp">
       <Filter>src\core\execution</Filter>

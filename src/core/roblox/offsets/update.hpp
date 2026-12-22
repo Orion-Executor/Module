@@ -168,7 +168,7 @@ template <typename T> struct VMValue4
     }
 };
 
-// version-219ebb0408944973 (0.751.0.7511587) Luau encryption macros.
+// version-c1f9d027352b4852 (0.751.0.7511602) Luau encryption macros.
 #define PROTO_LINEINFO_ENC VMValue2
 #define PROTO_LOCVARS_ENC VMValue1
 #define PROTO_UPVALUES_ENC VMValue1

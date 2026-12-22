@@ -8,6 +8,7 @@
 
 #define CPPHTTPLIB_MBEDTLS_SUPPORT
 #define CPPHTTPLIB_USE_NON_BLOCKING_GETADDRINFO
+#include "core/diagnostics/health.hpp"
 #include "core/diagnostics/log.hpp"
 #include "core/features/feature_gates.hpp"
 #include "core/module_info.hpp"
@@ -41,6 +42,7 @@ constexpr uint16_t kLastPort = 38229;
 constexpr size_t kMaxResultChars = 200000;
 
 std::atomic<bool> g_running{false};
+std::atomic<bool> g_listenAlive{false};
 std::atomic<uint16_t> g_port{0};
 std::mutex g_stateMutex;
 std::string g_token;
@@ -868,14 +870,22 @@ void StartServer()
     }
     g_port.store(bound);
     g_running.store(true);
+    g_listenAlive.store(true);
     WriteInfoFile(bound);
+    Health::SetComponent("MCP", true, "listening on 127.0.0.1");
 
     httplib::Server* raw = nullptr;
     {
         std::lock_guard<std::mutex> lock(g_stateMutex);
         raw = g_server.get();
     }
-    g_listenThread = std::thread([raw] { raw->listen_after_bind(); });
+    g_listenThread = std::thread(
+        [raw]()
+        {
+            raw->listen_after_bind();
+            g_listenAlive.store(false);
+            LOGF("Mcp", "MCP listen loop returned");
+        });
     LOGF("Mcp", "MCP server listening on 127.0.0.1:%u", bound);
 }
 
@@ -894,6 +904,7 @@ void StopServer()
         std::lock_guard<std::mutex> lock(g_stateMutex);
         g_server.reset();
     }
+    g_listenAlive.store(false);
     g_running.store(false);
     g_port.store(0);
     DeleteInfoFile();
@@ -902,13 +913,33 @@ void StopServer()
 
 void WatcherLoop()
 {
+    uint64_t lastStartAttemptMs = 0;
     while (true)
     {
+        Health::Heartbeat("MCP");
         const bool want = FeatureGates::McpEnabled();
-        if (want && !g_running.load())
-            StartServer();
+        const uint64_t now = GetTickCount64();
+        if (want && (!g_running.load() || !g_listenAlive.load()))
+        {
+            if (g_running.load() && !g_listenAlive.load())
+            {
+                LOG_WARN("Mcp", "Listen loop died; restarting MCP server");
+                StopServer();
+            }
+            if (now - lastStartAttemptMs >= 5000 || now < lastStartAttemptMs)
+            {
+                lastStartAttemptMs = now;
+                StartServer();
+            }
+        }
         else if (!want && g_running.load())
+        {
             StopServer();
+        }
+        else if (!want)
+        {
+            Health::SetComponent("MCP", true, "disabled");
+        }
         Sleep(500);
     }
 }

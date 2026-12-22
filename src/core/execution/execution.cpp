@@ -218,6 +218,9 @@ Execution::Result ExecuteBytecodeImpl(lua_State* L, const std::string& Bytecode,
         }
     }
 
+    if (Detailed && Result.code == Execution::ResultCode::Success)
+        LOG_INFO("Execution", "Executed %zu bytecode bytes", Bytecode.size());
+
     lua_settop(L, OriginalTop);
     return Result;
 }

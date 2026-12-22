@@ -1014,20 +1014,27 @@ void module::core::graphics::ui::c_ui::initialize()
 static void execute_script(const std::string& src)
 {
     if (src.empty())
+    {
+        module::core::graphics::ui::c_ui::queue_toast("Editor", "Nothing to execute");
         return;
+    }
     if (g_execute_mode == Instances::DispatchMode::Selected)
     {
         std::vector<std::string> ids(g_selected_instance_ids.begin(), g_selected_instance_ids.end());
         if (ids.empty())
         {
             module::core::graphics::ui::c_ui::queue_toast("Instances",
-                                                          "No instances selected — select targets in Instances tab");
+                                                          "No instances selected - select targets in Instances tab");
             return;
         }
-        Instances::DispatchScriptToTargets(src, ids);
+        if (Instances::DispatchScriptToTargets(src, ids) != 0)
+            module::core::graphics::ui::c_ui::queue_toast("Editor", "Script dispatched");
         return;
     }
-    Instances::DispatchScript(src, g_execute_mode);
+    if (Instances::DispatchScript(src, g_execute_mode) != 0)
+        module::core::graphics::ui::c_ui::queue_toast("Editor", "Script dispatched");
+    else
+        module::core::graphics::ui::c_ui::queue_toast("Editor", "No execution target available");
 }
 
 // Begin* pairs return whether their End* may run; calling End* anyway
@@ -6243,7 +6250,14 @@ void module::core::graphics::ui::c_ui::draw()
                             snprintf(exec_label_buf, sizeof(exec_label_buf), "Execute");
                         SetCursorScreenPos(ImVec2(bx, by));
                         if (accent_btn("##act_exec", exec_label_buf, btn_h, scale, true) && can_run)
+                        {
+                            // Consume any Monaco text update that arrived since
+                            // the previous frame before reading the buffer.
+                            std::string incoming;
+                            if (monaco::Ready() && monaco::PollText(incoming))
+                                editor_tabs[active_tab].editor.SetText(incoming);
                             execute_script(editor_tabs[active_tab].editor.GetText());
+                        }
                         bx += accent_btn_width(exec_label_buf, scale, true) + 8.0f * scale;
 
                         const char* mode_label = all_mode ? "All" : (sel_mode ? "Selected" : "Current");

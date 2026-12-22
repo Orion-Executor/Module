@@ -2,6 +2,7 @@
 #include "core/autoexec/autoexec.hpp"
 #include "core/communication/communication.hpp"
 #include "core/diagnostics/crash_handler.hpp"
+#include "core/diagnostics/health.hpp"
 #include "core/diagnostics/log.hpp"
 #include "core/emulator/emu_api.hpp"
 #include "core/emulator/emu_bridge.hpp"
@@ -84,6 +85,11 @@ LuauPatchResult LuauLoadDtc()
 void MainThread(HMODULE hModule)
 {
     LogFile::Init();
+    Health::Initialize();
+    Health::RegisterComponent("Communication", true, 15000);
+    Health::RegisterComponent("Instances", true, 10000);
+    Health::RegisterComponent("MCP", true, 10000);
+    Health::RegisterComponent("Scheduler", true, 30000);
     LOGF("Module", "Execution diagnostics build started; pid=%lu", GetCurrentProcessId());
 
     switch (g_luauPatchResult.load(std::memory_order_acquire))
@@ -137,14 +143,20 @@ void MainThread(HMODULE hModule)
     module::core::graphics::ui::ensure_builtin_scripts();
 
     AutoExec::Initialize();
+    Health::SetComponent("AutoExec", true, "watcher ready");
 
     Communication::Initialize();
     Instances::Initialize();
     Mcp::Initialize();
 
     TpHandler::Initialize();
+    Health::SetComponent("Scheduler", true, "teleport handler started");
 
     module::core::graphics::graphics->initialize();
+    Health::SetComponent("Graphics",
+                         module::core::graphics::graphics->is_initialized,
+                         module::core::graphics::graphics->is_initialized ? "initialized" : "swapchain not ready");
+    Health::SetComponent("Updater", true, "background check started");
     module::core::graphics::ui::c_ui::queue_toast("Orion", "Welcome to Orion");
 }
 

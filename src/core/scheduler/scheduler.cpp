@@ -14,12 +14,14 @@
 #include "client/env/libs/websocket/websocket.hpp"
 #include "client/env/yielding/yielding.hpp"
 #include "core/autoexec/autoexec.hpp"
+#include "core/diagnostics/health.hpp"
 #include "core/diagnostics/log.hpp"
 #include "core/execution/execution.hpp"
 #include "core/features/feature_gates.hpp"
 #include "core/globals.hpp"
 #include "core/instances/instance_manager.hpp"
 #include "core/roblox/security/xorstr.hpp"
+#include "core/roblox/version_guard.hpp"
 #include "renderer/ui/ui.hpp"
 #include "utils/utils.hpp"
 
@@ -806,8 +808,9 @@ static void StartHangWatchdogOnce()
 static std::mutex g_ArmedTpMutex;
 static std::vector<std::string> g_ArmedTpScripts;
 
-void Reset()
+void Reset(const char* Reason = "unknown")
 {
+    Health::RecordReset(Reason ? Reason : "unknown");
     Shared::JobStepLocked = true;
     Shared::IsInitializedOnGame = false;
     g_InitExceptionCount = 0;
@@ -996,20 +999,66 @@ static void RefreshInstanceSessionInfo(lua_State* L, uint64_t* outPlaceId)
     Instances::UpdateSelfSession(username, placeId, jobId);
 }
 
+// Health helpers keep std::string temporaries out of the SEH guarded
+// initialization functions (MSVC C2712: __try + object unwinding).
+static bool CheckVersionGuard()
+{
+    Health::SetPhase("version guard");
+    const VersionGuard::Result& version = VersionGuard::Evaluate();
+    if (version.supported)
+        return true;
+
+    Health::MarkUnsupported(version.actualVersion);
+    char message[320]{};
+    snprintf(message, sizeof(message), "Unsupported Roblox client '%s' (expected %s): initialization blocked",
+             version.actualVersion.empty() ? "unknown" : version.actualVersion.c_str(),
+             version.supportedVersion.c_str());
+    ReportSchedulerError(message);
+    Health::SetComponent("Scheduler", false, message);
+    // Keep retries off for this DataModel; Reset() clears the lock when the
+    // player joins another game and the guard is re-evaluated.
+    Shared::JobStepLocked = true;
+    return false;
+}
+
+static void BeginGameInitializing()
+{
+    Health::SetState(Health::State::Initializing, "environment initialization");
+}
+
+static void MarkGameReady(const std::string& clientVersion)
+{
+    Health::MarkReady(clientVersion);
+    Health::SetComponent("Scheduler", true, "initialized");
+}
+
+static void MarkInitFailed(const char* message)
+{
+    Health::SetState(Health::State::Failed, message ? message : "initialization failed");
+    Health::SetComponent("Scheduler", false, message ? message : "initialization failed");
+}
+
 static bool InitializeGameImpl()
 {
     if (Shared::IsInitializedOnGame)
         return true;
 
+    if (!CheckVersionGuard())
+        return false;
+
+    BeginGameInitializing();
+
     if (!g_crashShieldInstalled.exchange(true))
         AddVectoredExceptionHandler(1, SkipExecuteFault);
 
     InitializationPhase = "ScriptContext lookup";
+    Health::SetPhase("ScriptContext lookup");
     uintptr_t ScriptContext = task_scheduler::GetScriptContext(Shared::LastDataModel);
 
     if (!ScriptContext)
         return false;
     InitializationPhase = "native Lua state lookup";
+    Health::SetPhase("native Lua state lookup");
     lua_State* MainThread = nullptr;
     __try
     {
@@ -1033,9 +1082,11 @@ static bool InitializeGameImpl()
         return false;
 
     InitializationPhase = "sync Luau flags";
+    Health::SetPhase("sync Luau flags");
     SyncClientLuauFlags();
 
     InitializationPhase = "lua_newthread";
+    Health::SetPhase("lua_newthread");
     Shared::ExploitThread = lua_newthread(Shared::RobloxState);
     if (!Shared::ExploitThread)
     {
@@ -1044,17 +1095,21 @@ static bool InitializeGameImpl()
     }
 
     InitializationPhase = "sandbox thread";
+    Health::SetPhase("sandbox thread");
     luaL_sandboxthread(Shared::ExploitThread);
     task_scheduler::SetThreadCapabilities(Shared::ExploitThread, 8, MaxCapabilities);
     InitializationPhase = "environment initialization";
+    Health::SetPhase("environment initialization");
     Environment->initalizeEnvironment(Shared::ExploitThread);
 
     InitializationPhase = "scoped require hook";
+    Health::SetPhase("scoped require hook");
     InstallScopedRequire(Shared::ExploitThread);
 
     Shared::IsInitializedOnGame = true;
     g_InitExceptionCount = 0;
     LastSchedulerError.clear();
+    MarkGameReady(VersionGuard::Evaluate().actualVersion);
     LOGF("TaskScheduler", "Execution initialized: context=%p main=%p executor=%p",
          reinterpret_cast<void*>(ScriptContext), MainThread, Shared::ExploitThread);
 
@@ -1089,6 +1144,7 @@ static bool InitializeGame()
             snprintf(Message, sizeof(Message),
                      "Initialization exception 0x%08lX during %s (%d/%d) — locking step hook to stop retries",
                      GetExceptionCode(), InitializationPhase, g_InitExceptionCount, kMaxInitExceptions);
+            MarkInitFailed(Message);
         }
         else
         {
@@ -1172,6 +1228,7 @@ static uintptr_t stepHook(uintptr_t Job, uintptr_t Stats)
                 ExecuteGame();
             }
         }
+        Health::Heartbeat("Scheduler");
     }
 
     g_StepPhase.store("OriginalStepFunction", std::memory_order_release);
@@ -1186,15 +1243,27 @@ void task_scheduler::TeleportHandler()
 {
     StartHangWatchdogOnce();
     constexpr size_t kJobVtableSlots = 9;
+    uint64_t lastHeartbeatMs = 0;
+    const auto beat = [&lastHeartbeatMs]()
+    {
+        const uint64_t now = GetTickCount64();
+        if (now - lastHeartbeatMs >= 1000 || now < lastHeartbeatMs)
+        {
+            lastHeartbeatMs = now;
+            Health::Heartbeat("Scheduler");
+        }
+    };
 
     while (true)
     {
         LOGF("TaskScheduler", "Waiting for a loaded DataModel");
+        Health::SetPhase("waiting DataModel");
         Shared::IsInitializedOnGame = false;
 
         uintptr_t DataModel = task_scheduler::GetDataModel();
         while (!IsGameLoaded(DataModel))
         {
+            beat();
             Sleep(100);
             DataModel = task_scheduler::GetDataModel();
         }
@@ -1202,10 +1271,12 @@ void task_scheduler::TeleportHandler()
         Shared::LastDataModel = DataModel;
 
         uintptr_t GameWHSJ = 0;
+        Health::SetPhase("waiting hybrid job");
         LOGF("TaskScheduler", "Loaded DataModel=%p; waiting for hybrid script job",
              reinterpret_cast<void*>(Shared::LastDataModel));
         while (!(GameWHSJ = task_scheduler::GetJobByTypeName("WaitingHybridScriptsJob", Shared::LastDataModel)))
         {
+            beat();
             if (task_scheduler::GetDataModel() != Shared::LastDataModel || !IsGameLoaded(Shared::LastDataModel))
                 break;
             Sleep(50);
@@ -1213,7 +1284,7 @@ void task_scheduler::TeleportHandler()
 
         if (!GameWHSJ)
         {
-            Reset();
+            Reset("hybrid job missing");
             Shared::LastDataModel = 0;
             continue;
         }
@@ -1241,6 +1312,7 @@ void task_scheduler::TeleportHandler()
         }
 
         Shared::JobStepLocked = false;
+        Health::SetPhase("job hooked");
 
         *reinterpret_cast<uintptr_t**>(Shared::LastWaitingHybridScriptsJob) =
             static_cast<uintptr_t*>(Shared::HybridJobVtable);
@@ -1248,13 +1320,17 @@ void task_scheduler::TeleportHandler()
 
         while (true)
         {
+            beat();
             uintptr_t currentDatamodel = task_scheduler::GetDataModel();
 
             if (currentDatamodel != Shared::LastDataModel || !IsGameLoaded(currentDatamodel))
             {
                 LOGF("TaskScheduler", "DataModel changed/left (old=%p new=%p); resetting",
                      reinterpret_cast<void*>(Shared::LastDataModel), reinterpret_cast<void*>(currentDatamodel));
-                Reset();
+                char reason[160]{};
+                snprintf(reason, sizeof(reason), "DataModel changed or unloaded (old=%p new=%p)",
+                         reinterpret_cast<void*>(Shared::LastDataModel), reinterpret_cast<void*>(currentDatamodel));
+                Reset(reason);
                 Shared::LastDataModel = 0;
                 Shared::LastWaitingHybridScriptsJob = 0;
                 break;

@@ -134,7 +134,9 @@
     <ClCompile Include="src\core\autoexec\autoexec.cpp" />
     <ClCompile Include="src\core\communication\communication.cpp" />
     <ClCompile Include="src\core\diagnostics\crash_handler.cpp" />
+    <ClCompile Include="src\core\diagnostics\health.cpp" />
     <ClCompile Include="src\core\diagnostics\log.cpp" />
+    <ClCompile Include="src\core\roblox\version_guard.cpp" />
     <ClCompile Include="src\core\emulator\emu_bridge.cpp" />
     <ClCompile Include="src\core\execution\execution.cpp" />
     <ClCompile Include="src\core\features\feature_gates.cpp" />
@@ -199,7 +201,9 @@
     <ClInclude Include="src\core\autoexec\autoexec.hpp" />
     <ClInclude Include="src\core\communication\communication.hpp" />
     <ClInclude Include="src\core\diagnostics\crash_handler.hpp" />
+    <ClInclude Include="src\core\diagnostics\health.hpp" />
     <ClInclude Include="src\core\diagnostics\log.hpp" />
+    <ClInclude Include="src\core\roblox\version_guard.hpp" />
     <ClInclude Include="src\core\emulator\emu_api.hpp" />
     <ClInclude Include="src\core\emulator\emu_bridge.hpp" />
     <ClInclude Include="src\core\execution\execution.hpp" />

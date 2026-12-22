@@ -86,6 +86,22 @@ static int SetSharedGlobal(lua_State* L)
     lua_pop(L, 1);
     return 0;
 }
+// Feeds LogService output (print/warn/error and the Orion banner) into the
+// in-module Output tab. The bootstrap script removes this global after
+// capturing it in a local closure.
+static int PushOutput(lua_State* L)
+{
+    size_t Length = 0;
+    const char* Message = luaL_checklstring(L, 1, &Length);
+    const char* Kind = luaL_optstring(L, 2, "output");
+    LogLevel Level = LogLevel::Info;
+    if (Kind && (strcmp(Kind, "warn") == 0 || strcmp(Kind, "warning") == 0))
+        Level = LogLevel::Warn;
+    else if (Kind && strcmp(Kind, "error") == 0)
+        Level = LogLevel::Error;
+    log_mgr.add_log(std::string(Message ? Message : "", Length), LogLevelColor(Level));
+    return 0;
+}
 void EnvironmentAPI::make_aliases(lua_State* L, lua_CFunction func, int id, std::initializer_list<const char*> aliases)
 {
     for (const char* alias : aliases)
@@ -744,6 +760,8 @@ void EnvironmentAPI::initalizeEnvironment(lua_State* L)
     lua_setglobal(L, ("__orion_set_shared"));
     lua_pushcclosure(L, SetRequireBypass, ("__orion_require_bypass"), 0);
     lua_setglobal(L, ("__orion_require_bypass"));
+    lua_pushcclosure(L, PushOutput, ("__orion_output"), 0);
+    lua_setglobal(L, ("__orion_output"));
 
     // Signal library (Lua bootstrap)
     std::string signal = R"LUA(local Signal = {}
@@ -1809,6 +1827,29 @@ do
 end
 )LUA";
 
+    // Mirrors Roblox console output into Orion's Output tab. Runs before the
+    // banner so the banner itself is visible there too.
+    std::string outputScript = R"LUA(
+pcall(function()
+    local push = __orion_output
+    if type(push) ~= "function" then return end
+    __orion_output = nil
+    local logService = game:GetService("LogService")
+    if not logService then return end
+    logService.MessageOut:Connect(function(message, messageType)
+        local kind = "info"
+        if messageType == Enum.MessageType.MessageWarning then
+            kind = "warn"
+        elseif messageType == Enum.MessageType.MessageError then
+            kind = "error"
+        elseif messageType == Enum.MessageType.MessageOutput then
+            kind = "output"
+        end
+        pcall(push, tostring(message), kind)
+    end)
+end)
+)LUA";
+
     // Injected last so it runs after the libraries above exist: prints a
     // one-line banner whenever the module (re)initialises on a place, so the
     // console shows the executor is alive without needing to run a script.
@@ -2161,6 +2202,7 @@ end))LUA";
     task_scheduler::RequestExecutionSync(timeFilterScript);
     task_scheduler::RequestExecutionSync(jsonScript);
     task_scheduler::RequestExecutionSync(actorEventsScript);
+    task_scheduler::RequestExecutionSync(outputScript);
     task_scheduler::RequestExecutionSync(bannerScript);
     ApplyLuauFlags();
 }

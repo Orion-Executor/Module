@@ -6,6 +6,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include "core/diagnostics/health.hpp"
 #include "core/diagnostics/log.hpp"
 #include "core/execution/execution_types.hpp"
 #include "core/module_info.hpp"
@@ -585,6 +586,7 @@ void RegistryWatcherLoop(ManagerState* state)
 {
     while (true)
     {
+        Health::Heartbeat("Instances");
         try
         {
             RefreshSnapshot(*state);
@@ -1064,12 +1066,58 @@ void HandleControlConnection(ManagerState* state, SOCKET client)
 
 void ControlServerLoop(ManagerState* state)
 {
-    const SOCKET listenSocket = state->listenSocket;
+    SOCKET listenSocket = state->listenSocket;
     while (true)
     {
+        Health::Heartbeat("Instances");
         SOCKET client = accept(listenSocket, nullptr, nullptr);
         if (client == INVALID_SOCKET)
         {
+            const int errorCode = WSAGetLastError();
+            if (errorCode == WSAENOTSOCK || errorCode == WSAEINVAL || errorCode == WSAEBADF)
+            {
+                closesocket(listenSocket);
+                listenSocket = INVALID_SOCKET;
+                while (listenSocket == INVALID_SOCKET)
+                {
+                    Sleep(1000);
+                    Health::Heartbeat("Instances");
+                    sockaddr_in address{};
+                    address.sin_family = AF_INET;
+                    address.sin_port = 0;
+                    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+                    SOCKET fresh = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+                    if (fresh == INVALID_SOCKET)
+                        continue;
+                    BOOL exclusive = TRUE;
+                    setsockopt(fresh, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive),
+                               sizeof(exclusive));
+                    if (bind(fresh, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == SOCKET_ERROR ||
+                        listen(fresh, SOMAXCONN) == SOCKET_ERROR)
+                    {
+                        closesocket(fresh);
+                        continue;
+                    }
+                    sockaddr_in bound{};
+                    int boundLength = sizeof(bound);
+                    if (getsockname(fresh, reinterpret_cast<sockaddr*>(&bound), &boundLength) == SOCKET_ERROR)
+                    {
+                        closesocket(fresh);
+                        continue;
+                    }
+                    listenSocket = fresh;
+                    {
+                        std::lock_guard<std::mutex> lock(state->mutex);
+                        state->listenSocket = listenSocket;
+                        state->self.port = ntohs(bound.sin_port);
+                    }
+                    WriteRegistration(*state);
+                    LOGF("Instances", "Control listener recreated on %s:%u", ModuleInfo::CommHost,
+                         static_cast<unsigned>(state->self.port));
+                    Health::SetComponent("Instances", true, "control listener recreated");
+                }
+                continue;
+            }
             Sleep(50);
             continue;
         }
@@ -1333,7 +1381,14 @@ void InitializeImpl()
     RefreshSnapshot(state);
 
     if (state.listenSocket != INVALID_SOCKET)
+    {
         std::thread(ControlServerLoop, &state).detach();
+        Health::SetComponent("Instances", true, "control listener ready");
+    }
+    else
+    {
+        Health::SetComponent("Instances", true, "registry only (no control listener)");
+    }
     std::thread(RegistryWatcherLoop, &state).detach();
 
     g_initialized.store(true, std::memory_order_release);
@@ -1523,6 +1578,8 @@ static uint64_t DispatchScriptImpl(const std::string& script, DispatchMode mode,
     batch->payloadBytes = script.size();
     batch->startedMs = NowUnixMs();
     batch->instances.resize(targets.size());
+    LOG_INFO("Instances", "Dispatch batch #%llu: %u target(s), %zu bytes",
+             static_cast<unsigned long long>(batch->batchId), batch->targetCount, batch->payloadBytes);
 
     const std::string initialTimestamp = ClockTimestamp();
     for (size_t i = 0; i < targets.size(); ++i)
