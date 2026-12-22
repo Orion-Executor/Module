@@ -7,10 +7,13 @@
 #include <lgc.h>
 #include <lua.h>
 
+#include <algorithm>
 #include <chrono>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace
 {
@@ -61,6 +64,7 @@ struct ThreadPerfRecord
     double startMs = 0.0;
     double endMs = 0.0;
     uint64_t yields = 0;
+    long long memoryBytes = 0;
     bool active = false;
 };
 
@@ -69,6 +73,8 @@ std::unordered_map<uint64_t, Execution::CompileInfo> g_pendingCompile;
 std::unordered_map<lua_State*, ThreadPerfRecord> g_threadPerf;
 ThreadPerfRecord g_lastPerf;
 bool g_hasLastPerf = false;
+constexpr size_t kPerfHistoryMax = 32;
+std::deque<ThreadPerfRecord> g_perfHistory;
 uint64_t g_nextPerfId = 1;
 uint64_t g_totalRuns = 0;
 uint64_t g_totalYields = 0;
@@ -130,10 +136,17 @@ int PerfEnd(lua_State* L)
         {
             record.endMs = SteadyNowMs();
             record.active = false;
+            const int memKb = lua_gc(L, LUA_GCCOUNT, 0);
+            const int memRemainder = lua_gc(L, LUA_GCCOUNTB, 0);
+            record.memoryBytes =
+                static_cast<long long>(memKb) * 1024LL + static_cast<long long>(memRemainder);
             const double execMs = record.endMs - record.startMs;
             if (execMs > g_peakExecuteMs)
                 g_peakExecuteMs = execMs;
             g_lastPerf = record;
+            g_perfHistory.push_front(record);
+            if (g_perfHistory.size() > kPerfHistoryMax)
+                g_perfHistory.pop_back();
         }
         g_threadPerf.erase(it);
     }
@@ -464,6 +477,7 @@ void Execution::ResetPerfState()
     std::lock_guard<std::mutex> lock(g_perfMutex);
     g_pendingCompile.clear();
     g_threadPerf.clear();
+    g_perfHistory.clear();
     g_lastPerf = ThreadPerfRecord{};
     g_hasLastPerf = false;
     g_totalRuns = 0;
@@ -520,5 +534,40 @@ int Execution::LuaGetPerf(lua_State* L)
         PushNumberField(L, "peak_execute_ms", g_peakExecuteMs);
     }
     lua_setfield(L, -2, "global");
+    return 1;
+}
+
+int Execution::LuaGetPerfHistory(lua_State* L)
+{
+    const int limit = std::clamp(static_cast<int>(luaL_optnumber(L, 1, kPerfHistoryMax)), 1,
+                                 static_cast<int>(kPerfHistoryMax));
+    std::vector<ThreadPerfRecord> records;
+    {
+        std::lock_guard<std::mutex> lock(g_perfMutex);
+        const size_t available = g_perfHistory.size();
+        const size_t count = static_cast<size_t>(limit) < available ? static_cast<size_t>(limit) : available;
+        records.assign(g_perfHistory.begin(), g_perfHistory.begin() + static_cast<ptrdiff_t>(count));
+    }
+
+    lua_newtable(L);
+    for (size_t i = 0; i < records.size(); ++i)
+    {
+        const ThreadPerfRecord& record = records[i];
+        const double executeMs =
+            record.startMs > 0.0 ? (record.endMs - record.startMs) : 0.0;
+        lua_newtable(L);
+        PushNumberField(L, "id", static_cast<double>(record.id));
+        PushNumberField(L, "compile_ms", record.compile.compileMs);
+        PushNumberField(L, "load_ms", record.compile.loadMs);
+        PushNumberField(L, "execute_ms", executeMs);
+        PushNumberField(L, "total_ms", executeMs + record.compile.compileMs + record.compile.loadMs);
+        PushNumberField(L, "source_bytes", static_cast<double>(record.compile.sourceBytes));
+        PushNumberField(L, "bytecode_bytes", static_cast<double>(record.compile.bytecodeBytes));
+        lua_pushboolean(L, record.compile.cacheHit ? 1 : 0);
+        lua_setfield(L, -2, "cache_hit");
+        PushNumberField(L, "yields", static_cast<double>(record.yields));
+        PushNumberField(L, "memory_bytes", static_cast<double>(record.memoryBytes));
+        lua_rawseti(L, -2, static_cast<int>(i + 1));
+    }
     return 1;
 }

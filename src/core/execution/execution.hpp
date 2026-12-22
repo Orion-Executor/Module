@@ -22,4 +22,5 @@ void ExecuteScript(lua_State* L, std::string Script);
 void RecordYield(lua_State* L);
 void ResetPerfState();
 int LuaGetPerf(lua_State* L);
+int LuaGetPerfHistory(lua_State* L);
 } // namespace Execution

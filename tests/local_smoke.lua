@@ -104,6 +104,17 @@ check("getperf reports numeric perf counters", function()
     assertEqual(type(perf.global), "table", "global")
 end)
 
+check("getperf_history returns bounded records", function()
+    assertEqual(type(getperf_history), "function", "getperf_history type")
+    local history = getperf_history(4)
+    assertEqual(type(history), "table", "history table")
+    for _, entry in ipairs(history) do
+        assertEqual(type(entry.execute_ms), "number", "execute_ms")
+        assertEqual(type(entry.cache_hit), "boolean", "cache_hit")
+        assertEqual(type(entry.yields), "number", "yields")
+    end
+end)
+
 check("api manifest metadata table is populated", function()
     assertEqual(type(__orion_api_meta), "function", "meta function")
     local meta = __orion_api_meta()

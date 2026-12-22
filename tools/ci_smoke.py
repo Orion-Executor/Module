@@ -255,15 +255,19 @@ def static_checks() -> None:
         "ui.cpp should export filtered output to a .log file",
     )
 
+    execution_text = read_text(SRC / "core" / "execution" / "execution.cpp")
+    misc_text = read_text(SRC / "client" / "env" / "libs" / "misc" / "misc.cpp")
     check(
         "Lua surface exposes getperf with timing/memory fields",
-        "LuaGetPerf" in read_text(SRC / "core" / "execution" / "execution.cpp")
-        and "getperf" in read_text(SRC / "client" / "env" / "libs" / "misc" / "misc.cpp")
+        "LuaGetPerf" in execution_text
+        and "LuaGetPerfHistory" in execution_text
+        and "getperf" in misc_text
+        and "getperf_history" in misc_text
         and all(
-            field in read_text(SRC / "core" / "execution" / "execution.cpp")
+            field in execution_text
             for field in ("compile_ms", "bytecode_bytes", "execute_ms", "yields", "memory_bytes", "cache_hit")
         ),
-        "execution.cpp/misc.cpp should instrument and expose getperf()",
+        "execution.cpp/misc.cpp should instrument and expose getperf()/getperf_history()",
     )
     manifest_text = read_text(MCP_SERVER)
     misc_text = read_text(SRC / "client" / "env" / "libs" / "misc" / "misc.cpp")
@@ -276,6 +280,23 @@ def static_checks() -> None:
         and "signature" in misc_text
         and "description" in misc_text,
         "manifest body should merge signature/description metadata",
+    )
+    check(
+        "API manifest documents library tables",
+        all(
+            marker in misc_text
+            for marker in (
+                '{"crypt.hash"',
+                '{"cache.replace"',
+                '{"debug.getupvalues"',
+                '{"Regex.Escape"',
+                '{"http.http_request"',
+                '{"oth.replace_hook"',
+                '{"raknet.add_send_hook"',
+                '{"bit.bswap"',
+            )
+        ),
+        "metadata should cover crypt/cache/debug/Regex/http/oth/raknet/bit members",
     )
     serializer_text = read_text(SRC / "client" / "env" / "libs" / "misc" / "rbxl_serializer.inl")
     config_text = read_text(SRC / "core" / "saveinstance_config.hpp")
