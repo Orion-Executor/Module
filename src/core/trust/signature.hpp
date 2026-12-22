@@ -13,12 +13,13 @@ struct VerificationResult
     bool valid = false;
     std::string sha256;
     std::string buildId;
+    std::string brandId;
     std::string reason;
 };
 
 // Parses a sidecar JSON object {"sha256": "...", "signature": "<der hex>", ...}.
 bool ParseSidecar(const std::string& jsonText, std::string& outSha256, std::string& outSignatureHex,
-                  std::string& outBuildId, std::string& outError);
+                  std::string& outBuildId, std::string& outBrandId, std::string& outError);
 
 // Verifies a precomputed SHA-256 digest against a DER-encoded ECDSA P-256
 // signature using the embedded release public key.

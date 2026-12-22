@@ -852,7 +852,8 @@ json HealthSnapshotJson()
               {"brand", BuildIdentity::BrandId()},
               {"trust", BuildIdentity::StatusName(BuildIdentity::Status())},
               {"intact", BuildIdentity::IsIntact()},
-              {"trusted", BuildIdentity::IsTrusted()}}},
+              {"trusted", BuildIdentity::IsTrusted()},
+              {"protocol_salt", BuildIdentity::ProtocolSalt()}}},
             {"pid", GetCurrentProcessId()}};
 }
 
@@ -1334,6 +1335,7 @@ json HandleMessage(const json& msg)
                    {"version", ModuleInfo::Version},
                    {"build", BuildIdentity::BuildId()},
                    {"brand", BuildIdentity::BrandId()},
+                   {"protocol_salt", BuildIdentity::ProtocolSalt()},
                    {"trust", BuildIdentity::StatusName(BuildIdentity::Status())}}},
                  {"instructions",
                   "Tools run inside the live Roblox client this module is injected into. Game tools need a loaded "
@@ -1491,8 +1493,11 @@ void WriteInfoFile(uint16_t port)
     const auto folder = DataFolder();
     if (folder.empty())
         return;
-    json info = {
-        {"url", "http://127.0.0.1:" + std::to_string(port) + "/mcp"}, {"port", port}, {"pid", GetCurrentProcessId()}};
+    json info = {{"url", "http://127.0.0.1:" + std::to_string(port) + "/mcp"},
+                 {"port", port},
+                 {"pid", GetCurrentProcessId()},
+                 {"build", BuildIdentity::BuildId()},
+                 {"protocol_salt", BuildIdentity::ProtocolSalt()}};
     SecureFile::WritePrivateFile(folder / L"mcp.json", info.dump(2));
 }
 
@@ -1507,7 +1512,7 @@ void DeleteInfoFile()
 
 void StartServer()
 {
-    if (!BuildIdentity::IsTrusted())
+    if (!BuildIdentity::IsTrusted() || !BuildIdentity::Anchors::Protocol())
     {
         LOG_ERROR("Mcp", "Build integrity check failed; MCP server disabled");
         g_running.store(false);

@@ -135,7 +135,7 @@ bool PublicKeyConfigured()
 } // namespace
 
 bool ParseSidecar(const std::string& jsonText, std::string& outSha256, std::string& outSignatureHex,
-                  std::string& outBuildId, std::string& outError)
+                  std::string& outBuildId, std::string& outBrandId, std::string& outError)
 {
     try
     {
@@ -154,6 +154,7 @@ bool ParseSidecar(const std::string& jsonText, std::string& outSha256, std::stri
         outSha256 = doc.value("sha256", "");
         outSignatureHex = doc.value("signature", "");
         outBuildId = doc.value("build_id", "");
+        outBrandId = doc.value("brand_id", "");
         if (outSha256.size() != 64 || outSignatureHex.empty())
         {
             outError = "sidecar missing sha256/signature";
@@ -215,13 +216,20 @@ VerificationResult VerifyFileWithSidecar(const std::string& fileBytes, const std
     std::string sidecarSha;
     std::string sidecarSig;
     std::string sidecarBuildId;
+    std::string sidecarBrandId;
     std::string error;
-    if (!ParseSidecar(sidecarText, sidecarSha, sidecarSig, sidecarBuildId, error))
+    if (!ParseSidecar(sidecarText, sidecarSha, sidecarSig, sidecarBuildId, sidecarBrandId, error))
     {
         result.reason = error;
         return result;
     }
     result.buildId = sidecarBuildId;
+    result.brandId = sidecarBrandId;
+    if (!sidecarBrandId.empty() && sidecarBrandId != BuildIdentity::BrandId())
+    {
+        result.reason = "brand mismatch";
+        return result;
+    }
 
     std::string actualSha;
     if (!Sha256Hex(fileBytes, actualSha))
@@ -255,6 +263,13 @@ void StartBackgroundVerify()
         {
             try
             {
+                if (!BuildIdentity::Anchors::Signature())
+                {
+                    LOG_ERROR("Signature", "Watermark signature anchor failed; marking build tampered");
+                    BuildIdentity::SetSignatureStatus(BuildIdentity::TrustStatus::Tampered);
+                    Health::SetState(Health::State::Degraded, "watermark signature anchor failed");
+                    return;
+                }
                 const std::filesystem::path dllPath = CurrentModulePath();
                 if (dllPath.empty())
                 {

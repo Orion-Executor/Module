@@ -332,6 +332,22 @@ def static_checks() -> None:
     updater_text = read_text(SRC / "core" / "updater" / "updater.cpp")
     workflow_text = read_text(ROOT / ".github" / "workflows" / "release.yml")
     check(
+        "watermark anchors are scattered across consumers",
+        "GroupChecksum" in generator_text
+        and "OrionWatermark::GroupChecksum" in read_text(SRC / "core" / "trust" / "build_identity.hpp")
+        and "Anchors::Entry" in entry_text
+        and "Anchors::Protocol" in manifest_text
+        and "Anchors::Lua" in misc_text
+        and "Anchors::Updater" in updater_text
+        and "Anchors::Signature" in signature_text
+        and "Anchors::Execution" in read_text(SRC / "core" / "execution" / "execution.cpp")
+        and "protocol_salt" in manifest_text
+        and "protocol_salt" in misc_text
+        and '"brand_id"' in sign_tool_text
+        and "brand mismatch" in signature_text,
+        "each consumer must validate its own watermark slices and derive runtime metadata",
+    )
+    check(
         "release signature verification is wired into module and updater",
         "BEGIN PUBLIC KEY" in pubkey_text
         and "ecdsa-p256-sha256" in sign_tool_text

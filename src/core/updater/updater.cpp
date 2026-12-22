@@ -3,6 +3,7 @@
 #include "core/diagnostics/log.hpp"
 #include "core/features/feature_gates.hpp"
 #include "core/module_info.hpp"
+#include "core/trust/build_identity.hpp"
 #include "core/trust/signature.hpp"
 
 #include <Windows.h>
@@ -283,6 +284,14 @@ bool DownloadAndSwap(const std::filesystem::path& targetPath, const std::string&
 
 bool ApplyPendingUpdate()
 {
+    if (!BuildIdentity::Anchors::Updater() || !BuildIdentity::IsTrusted())
+    {
+        LOG_ERROR("Updater", "Watermark updater anchor failed; refusing to apply update");
+        EventLog::Emit("Update", "status=rejected reason=integrity_anchor");
+        SetStatusMessage("Update rejected (integrity check failed)");
+        return false;
+    }
+
     PendingUpdate pending;
     {
         std::lock_guard<std::mutex> lock(g_PendingMutex);

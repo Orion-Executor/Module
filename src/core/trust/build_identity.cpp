@@ -40,6 +40,11 @@ bool VerifyInvariant()
         return false;
     if (ComputePartsChecksum() != OrionWatermark::PartsChecksum)
         return false;
+    for (int i = 0; i < 6; ++i)
+    {
+        if (!Anchors::Group(i))
+            return false;
+    }
     // The build ID must be a prefix of the watermark seed relationship encoded
     // by the generator; mismatched edits break the slice chain.
     const uint64_t fold = (static_cast<uint64_t>(OrionWatermark::Parts[0]) << 32) ^

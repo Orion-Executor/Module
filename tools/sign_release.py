@@ -29,11 +29,16 @@ def parse_version(root: Path) -> str:
     return match.group(1) if match else "0.0.0"
 
 
-def parse_watermark(root: Path) -> tuple[str, str]:
+def parse_watermark(root: Path) -> tuple[str, str, str]:
     header = read_text(root / "src" / "core" / "build_watermark.generated.hpp")
     build = re.search(r'BuildId\[\]\s*=\s*"([^"]+)"', header)
     commit = re.search(r'Commit\[\]\s*=\s*"([^"]+)"', header)
-    return (build.group(1) if build else "", commit.group(1) if commit else "")
+    brand = re.search(r'BrandId\[\]\s*=\s*"([^"]+)"', header)
+    return (
+        build.group(1) if build else "",
+        commit.group(1) if commit else "",
+        brand.group(1) if brand else "",
+    )
 
 
 def main() -> int:
@@ -76,13 +81,14 @@ def main() -> int:
     data = dll.read_bytes()
     sha256 = hashlib.sha256(data).hexdigest()
     signature = key.sign(data, ec.ECDSA(hashes.SHA256()))
-    build_id, commit = parse_watermark(root)
+    build_id, commit, brand_id = parse_watermark(root)
     doc = {
         "schema": "orion-signature-v1",
         "algorithm": "ecdsa-p256-sha256",
         "version": parse_version(root),
         "build_id": build_id,
         "commit": commit,
+        "brand_id": brand_id,
         "sha256": sha256,
         "signature": signature.hex(),
     }

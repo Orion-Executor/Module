@@ -1118,7 +1118,11 @@ int getbuildinfo(lua_State* L)
     lua_setfield(L, -2, "brand");
     lua_pushstring(L, trust);
     lua_setfield(L, -2, "trust");
-    lua_pushboolean(L, BuildIdentity::IsIntact() ? 1 : 0);
+    lua_pushinteger(L, static_cast<int>(BuildIdentity::ProtocolSalt()));
+    lua_setfield(L, -2, "protocol_salt");
+    lua_pushboolean(L, BuildIdentity::Anchors::Lua() ? 1 : 0);
+    lua_setfield(L, -2, "lua_anchor");
+    lua_pushboolean(L, (BuildIdentity::IsIntact() && BuildIdentity::Anchors::Lua()) ? 1 : 0);
     lua_setfield(L, -2, "intact");
     return 1;
 }

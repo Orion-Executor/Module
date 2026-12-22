@@ -97,7 +97,7 @@ void MainThread(HMODULE hModule)
     LOGF("Module", "Execution diagnostics build started; pid=%lu", GetCurrentProcessId());
     LOGF("Module", "Build identity: %s", BuildIdentity::Details().c_str());
     Signature::StartBackgroundVerify();
-    if (!BuildIdentity::IsIntact())
+    if (!BuildIdentity::IsIntact() || !BuildIdentity::Anchors::Entry())
     {
         LOG_ERROR("Module", "Build watermark invariant failed; running degraded");
         Health::SetState(Health::State::Degraded, "build watermark invariant failed");

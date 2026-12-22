@@ -1,5 +1,7 @@
 #include "core/execution/execution.hpp"
 
+#include "core/trust/build_identity.hpp"
+
 #include "core/diagnostics/log.hpp"
 #include "core/globals.hpp"
 #include "core/scheduler/scheduler.hpp"
@@ -305,6 +307,13 @@ Execution::Result ExecuteBytecodeImpl(lua_State* L, const std::string& Bytecode,
     {
         Result.code = Execution::ResultCode::InvalidState;
         Result.error = "Lua state unavailable";
+        return Result;
+    }
+    if (!BuildIdentity::Anchors::Execution() || !BuildIdentity::IsTrusted())
+    {
+        Result.code = Execution::ResultCode::InvalidState;
+        Result.error = "executor integrity check failed";
+        LOG_ERROR("Execution", "Watermark execution anchor failed; refusing to run bytecode");
         return Result;
     }
     if (Bytecode.empty())
