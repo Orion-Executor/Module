@@ -137,6 +137,7 @@
     <ClCompile Include="src\core\diagnostics\crash_handler.cpp" />
     <ClCompile Include="src\core\diagnostics\health.cpp" />
     <ClCompile Include="src\core\trust\build_identity.cpp" />
+    <ClCompile Include="src\core\trust\pe_marker.cpp" />
     <ClCompile Include="src\core\trust\signature.cpp" />
     <ClCompile Include="src\core\diagnostics\log.cpp" />
     <ClCompile Include="src\core\diagnostics\secure_file.cpp" />
@@ -189,6 +190,7 @@
     <ClInclude Include="src\core\module_info.hpp" />
     <ClInclude Include="src\core\trust\build_identity.hpp" />
     <ClInclude Include="src\core\trust\orion_pubkey.hpp" />
+    <ClInclude Include="src\core\trust\pe_marker.hpp" />
     <ClInclude Include="src\core\trust\signature.hpp" />
     <ClInclude Include="src\core\updater\updater.hpp" />
     <ClInclude Include="src\client\env\libs\metatable\metatable.hpp" />

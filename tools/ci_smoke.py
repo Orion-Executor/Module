@@ -347,6 +347,19 @@ def static_checks() -> None:
         and "brand mismatch" in signature_text,
         "each consumer must validate its own watermark slices and derive runtime metadata",
     )
+    pe_marker_text = read_text(SRC / "core" / "trust" / "pe_marker.cpp")
+    verify_tool_text = read_text(ROOT / "tools" / "verify_release.py")
+    check(
+        "PE watermark section and public verifier are present",
+        'section(".orion"' in pe_marker_text
+        and "PeMarker::Touch" in entry_text
+        and "ORION_BUILD_ID_STR" in generator_text
+        and "kOrionSectionMarker" in pe_marker_text
+        and "orion_pubkey.hpp" in verify_tool_text
+        and "attest-build-provenance" in workflow_text
+        and "id-token: write" in workflow_text,
+        "binary should carry .orion marker section and attestation step",
+    )
     check(
         "release signature verification is wired into module and updater",
         "BEGIN PUBLIC KEY" in pubkey_text

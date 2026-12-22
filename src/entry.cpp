@@ -12,6 +12,7 @@
 #include "core/module_info.hpp"
 #include "core/roblox/offsets/client.hpp"
 #include "core/trust/build_identity.hpp"
+#include "core/trust/pe_marker.hpp"
 #include "core/trust/signature.hpp"
 #include "core/updater/updater.hpp"
 #include "handler/tp_handler.hpp"
@@ -89,6 +90,7 @@ void MainThread(HMODULE hModule)
 {
     LogFile::Init();
     BuildIdentity::Initialize();
+    PeMarker::Touch();
     Health::Initialize();
     Health::RegisterComponent("Communication", true, 15000);
     Health::RegisterComponent("Instances", true, 10000);
