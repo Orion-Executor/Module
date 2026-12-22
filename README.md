@@ -40,4 +40,4 @@ A local [Model Context Protocol](https://modelcontextprotocol.io) server lets AI
 
 - Streamable HTTP on `127.0.0.1:38210/mcp` (next free port up to 38229), loopback only, bearer-token auth. The token lives in `%LOCALAPPDATA%\Orion\mcp.token`.
 - "Copy command" in the same settings card copies a ready-made `claude mcp add --transport http ...` command.
-- Tools: `execute_luau`, `get_console`, `explorer_get_children`, `explorer_find`, `explorer_get_properties`, `decompile_script`, `get_game_info`. They run on the game thread and only answer while a game is loaded.
+- Tools: `execute_luau`, `get_console`, `explorer_get_children`, `explorer_find`, `explorer_get_properties`, `decompile_script`, `get_game_info`, `get_api_manifest`, `get_health`, `list_instances`, `get_dispatch_status`, `execute_on_instances`. Game tools run on the game thread and only answer while a game is loaded; `get_health`, `list_instances` and `get_dispatch_status` work without one. `get_api_manifest` lists the executor's Lua functions and library tables, and `execute_on_instances` dispatches scripts through the multi-instance manager.
