@@ -90,6 +90,28 @@ check("instance lookup", function()
     assertEqual(clone.ClassName, "Players", "cloneref class")
 end)
 
+check("getperf reports numeric perf counters", function()
+    assertEqual(type(getperf), "function", "getperf type")
+    local perf = getperf()
+    assertEqual(type(perf), "table", "perf table")
+    for _, field in ipairs({ "compile_ms", "load_ms", "execute_ms", "total_ms", "source_bytes", "bytecode_bytes", "yields", "memory_bytes" }) do
+        assertEqual(type(perf[field]), "number", field)
+        if perf[field] < 0 then
+            error(field .. " must be non-negative")
+        end
+    end
+    assertEqual(type(perf.cache_hit), "boolean", "cache_hit")
+    assertEqual(type(perf.global), "table", "global")
+end)
+
+check("api manifest metadata table is populated", function()
+    assertEqual(type(__orion_api_meta), "function", "meta function")
+    local meta = __orion_api_meta()
+    assertEqual(type(meta.getperf), "table", "getperf metadata")
+    assertEqual(type(meta.getperf.signature), "string", "signature")
+    assertEqual(type(meta.getperf.description), "string", "description")
+end)
+
 local passed, failed = 0, 0
 for _, result in ipairs(results) do
     if result.pass then

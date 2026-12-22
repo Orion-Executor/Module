@@ -168,7 +168,8 @@ def static_checks() -> None:
     )
 
     mcp_text = read_text(MCP_SERVER)
-    block = mcp_text.split("const ToolDef kTools[] = {", 1)[-1].split("\n};", 1)[0]
+    block_parts = re.split(r"const ToolDef kTools\[\]\s*=\s*\{", mcp_text, maxsplit=1)
+    block = block_parts[-1].split("\n};", 1)[0]
     tool_names = re.findall(r'^\s*\{"([a-z0-9_]+)",', block, re.M)
     schemas = re.findall(r'R"J\((.*?)\)J"', block, re.S)
     schemas_ok = True
@@ -252,6 +253,50 @@ def static_checks() -> None:
         "Output viewer exports .log files",
         "##log_export" in ui_text and "orion_log_" in ui_text and "Log Files (*.log)" in ui_text,
         "ui.cpp should export filtered output to a .log file",
+    )
+
+    check(
+        "Lua surface exposes getperf with timing/memory fields",
+        "LuaGetPerf" in read_text(SRC / "core" / "execution" / "execution.cpp")
+        and "getperf" in read_text(SRC / "client" / "env" / "libs" / "misc" / "misc.cpp")
+        and all(
+            field in read_text(SRC / "core" / "execution" / "execution.cpp")
+            for field in ("compile_ms", "bytecode_bytes", "execute_ms", "yields", "memory_bytes", "cache_hit")
+        ),
+        "execution.cpp/misc.cpp should instrument and expose getperf()",
+    )
+    manifest_text = read_text(MCP_SERVER)
+    misc_text = read_text(SRC / "client" / "env" / "libs" / "misc" / "misc.cpp")
+    check(
+        "API manifest includes signatures and descriptions",
+        "function_details" in manifest_text
+        and "table_details" in manifest_text
+        and "__orion_api_meta" in manifest_text
+        and "__orion_api_meta" in misc_text
+        and "signature" in misc_text
+        and "description" in misc_text,
+        "manifest body should merge signature/description metadata",
+    )
+    serializer_text = read_text(SRC / "client" / "env" / "libs" / "misc" / "rbxl_serializer.inl")
+    config_text = read_text(SRC / "core" / "saveinstance_config.hpp")
+    check(
+        "saveinstance supports explicit rbxl/rbxmx format",
+        "outputFormat" in misc_text
+        and "rbxmx" in misc_text
+        and "normalize_output_extension" in misc_text
+        and "outputFormat" in config_text
+        and "Model format" in ui_text,
+        "saveinstance should honor OutputFormat and UI config",
+    )
+    check(
+        "saveinstance has root checkpoint resume",
+        "checkpointPath" in serializer_text
+        and "rbxl_try_resume" in serializer_text
+        and "rbxl_write_checkpoint" in serializer_text
+        and "checkpoint.json" in serializer_text
+        and "Resume checkpoint" in ui_text
+        and "g_saveActive" in misc_text,
+        "serializer should persist and restore root-level checkpoints",
     )
 
     check("local smoke Lua test exists", LOCAL_SMOKE.is_file(), str(LOCAL_SMOKE))

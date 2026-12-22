@@ -54,6 +54,7 @@ struct CompiledExecutionRequest
 {
     std::string Bytecode;
     Execution::ResultCallback Callback;
+    Execution::CompileInfo Compile;
 };
 
 inline std::vector<std::string> ExecutionRequests;

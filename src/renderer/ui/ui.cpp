@@ -7202,7 +7202,7 @@ void module::core::graphics::ui::c_ui::draw()
                                 // Output & naming
                                 {
                                     const float top = y;
-                                    const float card_h = 7.0f * row_h + 8.0f * scale;
+                                    const float card_h = 9.0f * row_h + 8.0f * scale;
                                     card(card_h);
                                     float ry = top + 4.0f * scale;
                                     if (toggle_row("##si_use_game_name", "Use game name",
@@ -7230,8 +7230,24 @@ void module::core::graphics::ui::c_ui::draw()
                                                    &si_cfg.openFolderAfterSave, ry, false))
                                         si_flush_save();
                                     ry += row_h;
+                                    {
+                                        bool modelFormat = si_cfg.outputFormat == "rbxmx";
+                                        if (toggle_row("##si_output_format", "Model format (.rbxmx)",
+                                                       "Off: place (.rbxl). On: model (.rbxmx). Output extension follows this.",
+                                                       &modelFormat, ry, false))
+                                        {
+                                            si_cfg.outputFormat = modelFormat ? "rbxmx" : "rbxl";
+                                            si_flush_save();
+                                        }
+                                        ry += row_h;
+                                    }
+                                    if (toggle_row("##si_resume", "Resume checkpoint",
+                                                   "Persist progress next to the target and resume after cancel or crash",
+                                                   &si_cfg.resume, ry, false))
+                                        si_flush_save();
+                                    ry += row_h;
                                     si_input_row("##si_custom_name", "Custom file name",
-                                                 "Optional name override (without .rbxl)", "game name", si_custom_name,
+                                                 "Optional name override (without .rbxl/.rbxmx)", "game name", si_custom_name,
                                                  sizeof(si_custom_name), si_cfg.customFileName, ry, false);
                                     ry += row_h;
                                     si_input_row("##si_subfolder", "Output subfolder",

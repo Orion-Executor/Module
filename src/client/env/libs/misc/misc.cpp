@@ -1392,6 +1392,8 @@ struct SaveOptions
     bool skipLegacyNoise = true;
     bool skipUiNoise = true;
     bool skipVisualExtras = false;
+    std::string outputFormat = "rbxl";
+    bool resume = false;
     std::unordered_map<std::string, std::string> decompilerHeaders;
     std::unordered_set<uintptr_t> playerCharacters;
     std::unordered_set<std::string> ignoreList;
@@ -1402,6 +1404,10 @@ struct SaveOptions
 };
 // Per-thread: actor states can serialise concurrently with the main state.
 static thread_local SaveOptions g_save;
+// Exactly one saveinstance walk may own the progress overlay and serializer
+// state at a time; a second overlapping call is rejected instead of racing
+// window visibility or checkpoint files.
+static std::atomic<bool> g_saveActive{false};
 
 static void apply_saveinstance_defaults(const SaveInstanceSettings::Config& cfg)
 {
@@ -1425,6 +1431,8 @@ static void apply_saveinstance_defaults(const SaveInstanceSettings::Config& cfg)
     g_save.skipLegacyNoise = cfg.skipLegacyNoise;
     g_save.skipUiNoise = cfg.skipUiNoise;
     g_save.skipVisualExtras = cfg.skipVisualExtras;
+    g_save.outputFormat = cfg.outputFormat;
+    g_save.resume = cfg.resume;
     g_save.ignoreList = SaveInstanceSettings::SplitListSet(cfg.ignoreNames);
     g_save.ignoreClasses = SaveInstanceSettings::SplitListSet(cfg.ignoreClasses);
     g_save.extraSkipProps = SaveInstanceSettings::SplitListSet(cfg.skipProperties);
@@ -1668,6 +1676,17 @@ static void read_save_options(lua_State* L, int optIdx, std::string& savePath)
     readBoolOverride("CopyToClipboard", g_save.copyToClipboard);
     readBoolOverride("SavePlayers", g_save.savePlayers);
     readBoolOverride("SavePlayerCharacters", g_save.savePlayerCharacters);
+    readBoolOverride("Resume", g_save.resume);
+    lua_getfield(L, optIdx, "OutputFormat");
+    if (lua_isstring(L, -1))
+    {
+        std::string format = lua_tostring(L, -1);
+        std::transform(format.begin(), format.end(), format.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (format == "rbxl" || format == "rbxmx")
+            g_save.outputFormat = format;
+    }
+    lua_pop(L, 1);
     // DisableCompression is accepted but has no effect: this serializer
     // always emits uncompressed text, so both values behave the same.
     lua_getfield(L, optIdx, "DisableCompression");
@@ -1860,9 +1879,24 @@ static std::string sanitize_file_stem(const std::string& raw)
         sanitized.pop_back();
     if (sanitized.size() > 5 && _stricmp(sanitized.c_str() + sanitized.size() - 5, ".rbxl") == 0)
         sanitized.resize(sanitized.size() - 5);
+    if (sanitized.size() > 6 && _stricmp(sanitized.c_str() + sanitized.size() - 6, ".rbxmx") == 0)
+        sanitized.resize(sanitized.size() - 6);
     while (!sanitized.empty() && (sanitized.back() == '.' || sanitized.back() == ' '))
         sanitized.pop_back();
     return sanitized;
+}
+
+// Forces the requested output extension. An explicit path like "build.rbxl"
+// becomes "build.rbxmx" when OutputFormat is rbxmx, so the file on disk and
+// the announced format never disagree.
+static std::string normalize_output_extension(std::string path, const std::string& format)
+{
+    const std::string extension = "." + (format == "rbxmx" ? std::string("rbxmx") : std::string("rbxl"));
+    if (path.size() > 5 && _stricmp(path.c_str() + path.size() - 5, ".rbxl") == 0)
+        path.resize(path.size() - 5);
+    else if (path.size() > 6 && _stricmp(path.c_str() + path.size() - 6, ".rbxmx") == 0)
+        path.resize(path.size() - 6);
+    return path + extension;
 }
 
 static std::string sanitize_relative_subfolder(const std::string& raw)
@@ -2100,6 +2134,10 @@ int saveinstance(lua_State* L)
     {
         savePath = lua_tostring(L, 1);
     }
+    if (savePath && savePath[0])
+        pathStorage = normalize_output_extension(savePath, g_save.outputFormat);
+    if (!pathStorage.empty())
+        savePath = pathStorage.c_str();
 
     // Fast test/skip mode: do not walk or serialise the game at all. Just
     // write a tiny placeholder place XML at the resolved workspace target so
@@ -2131,7 +2169,7 @@ int saveinstance(lua_State* L)
                          nowTime.wDay, nowTime.wHour, nowTime.wMinute, nowTime.wSecond);
                 finalStem += timestamp;
             }
-            std::string finalName = finalStem + ".rbxl";
+            std::string finalName = finalStem + "." + g_save.outputFormat;
             const std::string sub = sanitize_relative_subfolder(siCfg.outputSubfolder);
             if (!sub.empty())
                 finalName = sub + "/" + finalName;
@@ -2171,10 +2209,19 @@ int saveinstance(lua_State* L)
         return 1;
     }
 
+    if (g_saveActive.exchange(true))
+    {
+        g_save = SaveOptions{};
+        module::core::graphics::ui::c_ui::queue_toast("SaveInstance", "Save already in progress");
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
     lua_getglobal(L, "game");
     if (!lua_isuserdata(L, -1))
     {
         lua_pop(L, 1);
+        g_saveActive.store(false);
         luaL_error(L, ("game not found"));
         return 0;
     }
@@ -2222,7 +2269,7 @@ int saveinstance(lua_State* L)
     // custom name, or the resolved experience name. DataModel.Name is often
     // just "ugc" in modern Roblox, so resolve the real name from the public
     // place/universe APIs first when game naming is enabled.
-    std::string defaultFileName = "savefile.rbxl";
+    std::string defaultFileName = "savefile." + g_save.outputFormat;
     if (!(savePath && savePath[0]))
     {
         std::string baseName;
@@ -2306,7 +2353,7 @@ int saveinstance(lua_State* L)
                      nowTime.wDay, nowTime.wHour, nowTime.wMinute, nowTime.wSecond);
             finalStem += timestamp;
         }
-        std::string finalName = finalStem + ".rbxl";
+        std::string finalName = finalStem + "." + g_save.outputFormat;
         const std::string sub = sanitize_relative_subfolder(siCfg.outputSubfolder);
         if (!sub.empty())
             finalName = sub + "/" + finalName;
@@ -2356,6 +2403,7 @@ int saveinstance(lua_State* L)
             while (!task->finished)
                 rbxl_advance_save(*task, deadline);
             save_progress::hide();
+            g_saveActive.store(false);
             if (task->resultIsString)
                 lua_pushlstring(L, task->resultString.data(), task->resultString.size());
             else
@@ -3101,6 +3149,107 @@ return MessageBox
         lua_pop(L, 1);
 }
 
+struct ApiMetaEntry
+{
+    const char* name;
+    const char* signature;
+    const char* description;
+};
+
+static const ApiMetaEntry kApiMeta[] = {
+    {"getgenv", "getgenv(): table", "Returns the executor's shared globals table."},
+    {"getperf", "getperf(): table", "Per-script compile/load/execute timings, bytecode size, yields and Lua memory."},
+    {"saveinstance", "saveinstance(options?: table): string|boolean", "Serialise the DataModel to rbxl/rbxmx; supports checkpoint resume."},
+    {"saveplace", "saveplace(options?: table): nil", "Alias of saveinstance using the same options table."},
+    {"identifyexecutor", "identifyexecutor(): string, string", "Returns executor name and version."},
+    {"getexecutorname", "getexecutorname(): string", "Returns the executor name."},
+    {"getexecutorversion", "getexecutorversion(): string", "Returns the executor version."},
+    {"get_process_identifier", "get_process_identifier(): number", "Returns the host process id."},
+    {"setthreadidentity", "setthreadidentity(identity: number, cap?: number): nil", "Sets the current thread identity/capabilities."},
+    {"getthreadidentity", "getthreadidentity(): number", "Returns the current thread identity."},
+    {"setfpscap", "setfpscap(fps: number): nil", "Sets the render FPS cap (0 uncaps)."},
+    {"getfpscap", "getfpscap(): number", "Returns the current FPS cap."},
+    {"setfflag", "setfflag(name: string, value: string): boolean", "Writes a FastFlag value."},
+    {"getfflag", "getfflag(name: string): string", "Reads a FastFlag value."},
+    {"GetObjects", "GetObjects(url: string): table", "Fetches object metadata for an asset URL."},
+    {"queueonteleport", "queueonteleport(script: string): nil", "Queues a script for the next teleport."},
+    {"clearteleportqueue", "clearteleportqueue(): nil", "Clears queued teleport scripts."},
+    {"gethui", "gethui(): Instance", "Returns the hidden UI container."},
+    {"getnilinstances", "getnilinstances(): table", "Returns parentless instances."},
+    {"getgc", "getgc(includeTables?: boolean): table", "Returns live GC objects."},
+    {"getreg", "getreg(): table", "Returns the Lua registry table."},
+    {"setclipboard", "setclipboard(text: string): nil", "Copies text to the Windows clipboard."},
+    {"writefile", "writefile(path: string, data: string): nil", "Writes a file inside the workspace."},
+    {"readfile", "readfile(path: string): string", "Reads a file inside the workspace."},
+    {"appendfile", "appendfile(path: string, data: string): nil", "Appends data to a workspace file."},
+    {"listfiles", "listfiles(folder?: string): table", "Lists files and folders in the workspace."},
+    {"isfile", "isfile(path: string): boolean", "Checks whether a workspace file exists."},
+    {"isfolder", "isfolder(path: string): boolean", "Checks whether a workspace folder exists."},
+    {"makefolder", "makefolder(path: string): nil", "Creates a workspace folder."},
+    {"delfile", "delfile(path: string): nil", "Deletes a workspace file."},
+    {"delfolder", "delfolder(path: string): nil", "Deletes a workspace folder."},
+    {"loadstring", "loadstring(source: string, chunkname?: string): function?", "Compiles Luau source into a callable chunk."},
+    {"hookfunction", "hookfunction(target: function, hook: function): function", "Replaces a Luau closure and returns the original."},
+    {"newcclosure", "newcclosure(fn: function): function", "Wraps a function as a C closure."},
+    {"clonefunction", "clonefunction(fn: function): function", "Returns a copy of a function."},
+    {"checkcaller", "checkcaller(): boolean", "True when the current call originates from executor code."},
+    {"getrawmetatable", "getrawmetatable(obj: any): table", "Returns the raw metatable of an object."},
+    {"setreadonly", "setreadonly(t: table, readonly: boolean): nil", "Toggles table read-only state."},
+    {"isreadonly", "isreadonly(t: table): boolean", "Checks table read-only state."},
+    {"getnamecallmethod", "getnamecallmethod(): string", "Returns the active __namecall method name."},
+    {"decompile", "decompile(script: Instance|function): string", "Decompiles a script or closure to Luau source."},
+    {"getscriptbytecode", "getscriptbytecode(script: Instance): string", "Returns compiled bytecode for a script."},
+    {"getfunctionbytecode", "getfunctionbytecode(fn: function): string", "Returns compiled bytecode for a function."},
+    {"getfunctionhash", "getfunctionhash(fn: function): string", "Returns a hash of a function's bytecode."},
+    {"fireclickdetector", "fireclickdetector(detector: Instance, distance?: number): nil", "Fires a ClickDetector."},
+    {"firetouchinterest", "firetouchinterest(part: BasePart, target: BasePart, toggle: boolean): nil", "Fires or removes a touch interest."},
+    {"fireproximityprompt", "fireproximityprompt(prompt: Instance): nil", "Fires a ProximityPrompt."},
+    {"firesignal", "firesignal(signal: RBXScriptSignal, ...): nil", "Fires a signal with the supplied arguments."},
+    {"rconsoleprint", "rconsoleprint(text: string): nil", "Prints to the console window."},
+    {"rconsolewarn", "rconsolewarn(text: string): nil", "Writes a warning to the console window."},
+    {"rconsoleerr", "rconsoleerr(text: string): nil", "Writes an error to the console window."},
+    {"rconsoleclear", "rconsoleclear(): nil", "Clears the console window."},
+    {"http_request", "http_request(options: table): table", "Sends an HTTP request and returns status/body/headers."},
+    {"request", "request(options: table): table", "Alias of http_request."},
+    {"isrbxactive", "isrbxactive(): boolean", "True when Roblox is the foreground window."},
+    {"keypress", "keypress(key: number|string): nil", "Sends a key down event."},
+    {"keyrelease", "keyrelease(key: number|string): nil", "Sends a key up event."},
+    {"mouseclick", "mouseclick(button: string, down: boolean): nil", "Sends a mouse button event."},
+    {"mousemoverel", "mousemoverel(dx: number, dy: number): nil", "Moves the cursor relative to its current position."},
+    {"getconnections", "getconnections(signal: RBXScriptSignal): table", "Returns connection descriptors for a signal."},
+    {"getcustomasset", "getcustomasset(path: string): string", "Registers a workspace file as a content asset id."},
+    {"base64encode", "base64encode(data: string): string", "Base64-encodes a string."},
+    {"base64decode", "base64decode(data: string): string", "Base64-decodes a string."},
+    {"lz4compress", "lz4compress(data: string): string", "LZ4-compresses a string."},
+    {"lz4decompress", "lz4decompress(data: string): string", "LZ4-decompresses a string."},
+    {"zstdcompress", "zstdcompress(data: string): string", "Zstandard-compresses a string."},
+    {"zstddecompress", "zstddecompress(data: string): string", "Zstandard-decompresses a string."},
+    {"Drawing.new", "Drawing.new(class: string): Drawing", "Creates a drawing object (Line, Text, Square, Circle, Triangle, Image)."},
+    {"Drawing.clear", "Drawing.clear(): nil", "Removes all drawing objects."},
+    {"SaveInstanceOptions.new", "SaveInstanceOptions.new(): table", "Creates a saveinstance option table with defaults."},
+    {"bit.band", "bit.band(...): number", "Bitwise AND."},
+    {"bit.bor", "bit.bor(...): number", "Bitwise OR."},
+    {"bit.bxor", "bit.bxor(...): number", "Bitwise XOR."},
+    {"bit.bnot", "bit.bnot(n: number): number", "Bitwise NOT."},
+    {"bit.lshift", "bit.lshift(n: number, shift: number): number", "Logical left shift."},
+    {"bit.rshift", "bit.rshift(n: number, shift: number): number", "Logical right shift."},
+};
+
+int api_meta(lua_State* L)
+{
+    lua_newtable(L);
+    for (const ApiMetaEntry& entry : kApiMeta)
+    {
+        lua_newtable(L);
+        lua_pushstring(L, entry.signature);
+        lua_setfield(L, -2, "signature");
+        lua_pushstring(L, entry.description);
+        lua_setfield(L, -2, "description");
+        lua_setfield(L, -2, entry.name);
+    }
+    return 1;
+}
+
 void register_lib(lua_State* L)
 {
     Environment->make_global(L, ("getgenv"), getgenv, Miscellaneous::funcnameinc++);
@@ -3121,6 +3270,8 @@ void register_lib(lua_State* L)
                               {("getthreadidentity"), ("get_thread_identity"), ("getidentity"), ("getthreadcontext")});
     Environment->make_global(L, ("setfpscap"), setfpscap, Miscellaneous::funcnameinc++);
     Environment->make_global(L, ("getfpscap"), getfpscap, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("getperf"), Execution::LuaGetPerf, Miscellaneous::funcnameinc++);
+    Environment->make_global(L, ("__orion_api_meta"), api_meta, Miscellaneous::funcnameinc++);
     Environment->make_global(L, ("setfflag"), setfflag, Miscellaneous::funcnameinc++);
     Environment->make_global(L, ("getfflag"), getfflag, Miscellaneous::funcnameinc++);
     Environment->make_aliases(L, getfflagtype, Miscellaneous::funcnameinc, {("getfflagtype"), ("getfastflagtype")});
@@ -3221,6 +3372,7 @@ void register_lib(lua_State* L)
 
 void ResetLibraryState()
 {
+    g_saveActive.store(false);
     g_originalEnvRef = LUA_NOREF;
     g_originalEnvGlobal = nullptr;
 }

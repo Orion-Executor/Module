@@ -374,11 +374,11 @@ static void DrainExecutionQueue(lua_State* L)
             continue;
         if (!Request.Callback)
         {
-            Execution::ExecuteBytecode(L, Request.Bytecode);
+            Execution::ExecuteBytecode(L, Request.Bytecode, Request.Compile);
         }
         else
         {
-            Execution::Result Result = Execution::ExecuteBytecodeDetailed(L, Request.Bytecode);
+            Execution::Result Result = Execution::ExecuteBytecodeDetailed(L, Request.Bytecode, Request.Compile);
             Completions.emplace_back(std::move(Request.Callback), std::move(Result));
         }
     }
@@ -1366,11 +1366,13 @@ void task_scheduler::RequestExecution(std::string Script)
     std::thread(
         [src = std::move(Script), gen]() mutable
         {
-            std::string bytecode = Execution::CompileScript(std::move(src));
+            Execution::CompileInfo info;
+            std::string bytecode = Execution::CompileScriptTracked(std::move(src), 1, info);
             std::lock_guard<std::mutex> lock(Shared::ExecutionRequestsMutex);
             if (gen != Shared::StateGeneration.load(std::memory_order_acquire))
                 return;
-            Shared::CompiledExecutionRequests.push_back(Shared::CompiledExecutionRequest{std::move(bytecode), {}});
+            Shared::CompiledExecutionRequests.push_back(
+                Shared::CompiledExecutionRequest{std::move(bytecode), {}, info});
         })
         .detach();
 }
@@ -1384,9 +1386,10 @@ void task_scheduler::RequestExecutionSync(std::string Script)
     // match call order and precede any user payload, otherwise a payload
     // whose compile finishes first overtakes still-compiling init scripts
     // and runs against a half-initialized environment.
-    std::string bytecode = Execution::CompileScript(std::move(Script));
+    Execution::CompileInfo info;
+    std::string bytecode = Execution::CompileScriptTracked(std::move(Script), 1, info);
     std::lock_guard<std::mutex> lock(Shared::ExecutionRequestsMutex);
-    Shared::CompiledExecutionRequests.push_back(Shared::CompiledExecutionRequest{std::move(bytecode), {}});
+    Shared::CompiledExecutionRequests.push_back(Shared::CompiledExecutionRequest{std::move(bytecode), {}, info});
 }
 
 void task_scheduler::RequestExecutionTracked(std::string Script, Execution::ResultCallback Callback)
@@ -1408,7 +1411,8 @@ void task_scheduler::RequestExecutionTracked(std::string Script, Execution::Resu
             // every dispatcher target owns its own result callback.
             try
             {
-                std::string bytecode = Execution::CompileScript(std::move(src));
+                Execution::CompileInfo info;
+                std::string bytecode = Execution::CompileScriptTracked(std::move(src), 1, info);
                 if (bytecode.empty() || static_cast<unsigned char>(bytecode[0]) == 0)
                 {
                     Execution::Result Result;
@@ -1425,7 +1429,7 @@ void task_scheduler::RequestExecutionTracked(std::string Script, Execution::Resu
                     if (gen == Shared::StateGeneration.load(std::memory_order_acquire))
                     {
                         Shared::CompiledExecutionRequests.push_back(
-                            Shared::CompiledExecutionRequest{std::move(bytecode), std::move(callback)});
+                            Shared::CompiledExecutionRequest{std::move(bytecode), std::move(callback), info});
                         return;
                     }
                 }

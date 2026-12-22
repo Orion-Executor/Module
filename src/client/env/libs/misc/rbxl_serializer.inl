@@ -1450,11 +1450,108 @@ struct AsyncSaveTask
     std::string resultString;
     std::string relativePath;
     std::wstring targetFullPath;
+    std::wstring partPath;
+    std::wstring checkpointPath;
+    size_t checkpointedRoots = 0;
+    double lastCheckpointMs = 0.0;
+    bool checkpointEnabled = false;
     std::string output;
     std::vector<int> pendingRefs;
     size_t nextPending = 0;
     std::vector<SaveWalkFrame> stack;
 };
+
+// Root-level checkpointing: a .part file holds the XML written so far and a
+// .checkpoint.json records how many top-level roots are complete. Resuming
+// restores both, so an interrupted save continues from the last whole root
+// instead of restarting the walk.
+static void rbxl_prepare_checkpoint_paths(AsyncSaveTask& task)
+{
+    if (task.targetFullPath.empty())
+        return;
+    task.partPath = task.targetFullPath + L".part";
+    task.checkpointPath = task.targetFullPath + L".checkpoint.json";
+    task.checkpointEnabled = task.options.resume;
+}
+
+static void rbxl_clear_checkpoint(AsyncSaveTask& task)
+{
+    if (!task.checkpointEnabled)
+        return;
+    DeleteFileW(task.partPath.c_str());
+    DeleteFileW(task.checkpointPath.c_str());
+}
+
+static void rbxl_write_checkpoint(AsyncSaveTask& task)
+{
+    if (!task.checkpointEnabled || task.targetFullPath.empty())
+        return;
+    task.lastCheckpointMs = static_cast<double>(GetTickCount64());
+
+    {
+        std::ofstream part(task.partPath.c_str(), std::ios::binary | std::ios::trunc);
+        if (part.is_open())
+            part.write(task.output.data(), static_cast<std::streamsize>(task.output.size()));
+    }
+    nlohmann::json j;
+    j["version"] = 1;
+    j["relative_path"] = task.relativePath;
+    j["format"] = task.options.outputFormat;
+    j["roots"] = task.nextPending;
+    j["saved_instances"] = task.options.savedInstances;
+    j["bytes"] = task.output.size();
+    j["generation"] = task.generation;
+    const std::string dumped = j.dump(2);
+    std::ofstream meta(task.checkpointPath.c_str(), std::ios::binary | std::ios::trunc);
+    if (meta.is_open())
+        meta.write(dumped.data(), static_cast<std::streamsize>(dumped.size()));
+    task.checkpointedRoots = task.nextPending;
+}
+
+static bool rbxl_try_resume(AsyncSaveTask& task)
+{
+    if (!task.checkpointEnabled || task.targetFullPath.empty())
+        return false;
+    try
+    {
+        std::ifstream meta(task.checkpointPath.c_str(), std::ios::binary);
+        if (!meta)
+            return false;
+        const nlohmann::json j = nlohmann::json::parse(meta);
+        if (!j.is_object() || j.value("version", 0) != 1)
+            return false;
+        if (j.value("relative_path", std::string()) != task.relativePath)
+            return false;
+        if (j.value("format", std::string("rbxl")) != task.options.outputFormat)
+            return false;
+        const size_t roots = j.value("roots", static_cast<size_t>(0));
+        if (roots == 0 || roots > task.pendingRefs.size())
+            return false;
+
+        std::ifstream part(task.partPath.c_str(), std::ios::binary);
+        if (!part)
+            return false;
+        std::string loaded((std::istreambuf_iterator<char>(part)), std::istreambuf_iterator<char>());
+        if (loaded.empty())
+            return false;
+        if (loaded.find("<roblox") == std::string::npos)
+            return false;
+
+        task.output = std::move(loaded);
+        task.options.savedInstances = j.value("saved_instances", static_cast<long long>(0));
+        task.nextPending = roots;
+        for (size_t i = 0; i < roots; ++i)
+            lua_unref(task.workerThread, task.pendingRefs[i]);
+        task.checkpointedRoots = roots;
+        LOGF("Misc", "saveinstance: resuming after %zu/%zu roots (%lld instances)", roots, task.pendingRefs.size(),
+             task.options.savedInstances);
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
 
 static void rbxl_collect_roots_async(lua_State* W, AsyncSaveTask& task)
 {
@@ -1820,6 +1917,9 @@ static void rbxl_advance_save(AsyncSaveTask& task, std::chrono::steady_clock::ti
         task.output += "  <External>null</External>\n";
         task.output += "  <External>nil</External>\n";
         rbxl_collect_roots_async(W, task);
+        rbxl_prepare_checkpoint_paths(task);
+        if (!task.cancelled)
+            rbxl_try_resume(task);
     }
 
     while (!task.finished)
@@ -1835,6 +1935,8 @@ static void rbxl_advance_save(AsyncSaveTask& task, std::chrono::steady_clock::ti
 
         if (task.stack.empty())
         {
+            if (task.checkpointEnabled && task.nextPending > task.checkpointedRoots)
+                rbxl_write_checkpoint(task);
             while (task.nextPending < task.pendingRefs.size())
             {
                 const int ref = task.pendingRefs[task.nextPending++];
@@ -1902,6 +2004,8 @@ static void rbxl_advance_save(AsyncSaveTask& task, std::chrono::steady_clock::ti
         save_progress::update(task.options.savedInstances, task.output.size());
         task.resultIsString = false;
         task.resultBool = false;
+        if (task.cancelled && task.stack.empty())
+            rbxl_write_checkpoint(task);
         if (!task.cancelled)
         {
             if (task.options.copyToClipboard)
@@ -1926,6 +2030,8 @@ static void rbxl_advance_save(AsyncSaveTask& task, std::chrono::steady_clock::ti
                         ShellExecuteW(nullptr, L"open", parentDir, nullptr, nullptr, SW_SHOWNORMAL);
                 }
             }
+            if (task.resultIsString || task.options.copyToClipboard)
+                rbxl_clear_checkpoint(task);
         }
         if (task.workerThread)
         {
@@ -1962,6 +2068,7 @@ static void rbxl_run_chunk_async(std::shared_ptr<AsyncSaveTask> task)
     if (task->generation != Shared::StateGeneration.load())
     {
         save_progress::hide();
+        g_saveActive.store(false);
         return;
     }
     // Frame budgets come from the internal UI SaveInstance performance settings
@@ -1982,6 +2089,7 @@ static void rbxl_run_chunk_async(std::shared_ptr<AsyncSaveTask> task)
     }
 
     lua_State* L = task->callerThread;
+    g_saveActive.store(false);
     if (task->resultIsString)
         lua_pushlstring(L, task->resultString.data(), task->resultString.size());
     else

@@ -4,7 +4,12 @@
 #include "core/globals.hpp"
 #include "core/scheduler/scheduler.hpp"
 
+#include <lgc.h>
+#include <lua.h>
+
+#include <chrono>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 
 namespace
@@ -43,6 +48,83 @@ std::unordered_map<BytecodeCacheKey, std::string, BytecodeCacheKeyHasher> g_Byte
 constexpr size_t kMaxCachedSourceBytes = 512 * 1024;
 constexpr size_t kMaxCacheEntries = 48;
 
+double SteadyNowMs()
+{
+    using namespace std::chrono;
+    return duration_cast<duration<double, std::milli>>(steady_clock::now().time_since_epoch()).count();
+}
+
+struct ThreadPerfRecord
+{
+    Execution::CompileInfo compile;
+    uint64_t id = 0;
+    double startMs = 0.0;
+    double endMs = 0.0;
+    uint64_t yields = 0;
+    bool active = false;
+};
+
+std::mutex g_perfMutex;
+std::unordered_map<uint64_t, Execution::CompileInfo> g_pendingCompile;
+std::unordered_map<lua_State*, ThreadPerfRecord> g_threadPerf;
+ThreadPerfRecord g_lastPerf;
+bool g_hasLastPerf = false;
+uint64_t g_nextPerfId = 1;
+uint64_t g_totalRuns = 0;
+uint64_t g_totalYields = 0;
+double g_peakExecuteMs = 0.0;
+
+uint64_t RegisterPendingCompile(const Execution::CompileInfo& info)
+{
+    std::lock_guard<std::mutex> lock(g_perfMutex);
+    const uint64_t id = g_nextPerfId++;
+    g_pendingCompile.emplace(id, info);
+    return id;
+}
+
+int PerfBegin(lua_State* L)
+{
+    const uint64_t id = static_cast<uint64_t>(luaL_checknumber(L, 1));
+    std::lock_guard<std::mutex> lock(g_perfMutex);
+    auto it = g_pendingCompile.find(id);
+    ThreadPerfRecord record;
+    record.id = id;
+    if (it != g_pendingCompile.end())
+    {
+        record.compile = it->second;
+        g_pendingCompile.erase(it);
+    }
+    record.startMs = SteadyNowMs();
+    record.active = true;
+    g_threadPerf[L] = record;
+    g_lastPerf = record;
+    g_hasLastPerf = true;
+    ++g_totalRuns;
+    return 0;
+}
+
+int PerfEnd(lua_State* L)
+{
+    const uint64_t id = static_cast<uint64_t>(luaL_optnumber(L, 1, 0));
+    std::lock_guard<std::mutex> lock(g_perfMutex);
+    auto it = g_threadPerf.find(L);
+    if (it != g_threadPerf.end() && (id == 0 || it->second.id == id))
+    {
+        ThreadPerfRecord& record = it->second;
+        if (record.active)
+        {
+            record.endMs = SteadyNowMs();
+            record.active = false;
+            const double execMs = record.endMs - record.startMs;
+            if (execMs > g_peakExecuteMs)
+                g_peakExecuteMs = execMs;
+            g_lastPerf = record;
+        }
+        g_threadPerf.erase(it);
+    }
+    return 0;
+}
+
 // The ScriptContext require bypass is scoped per call in
 // task_scheduler::ScopedRequireDispatch: it is raised only while an executor
 // thread (identity 8) is inside require() and restored immediately after, so
@@ -80,14 +162,22 @@ bool Execution::TryGetCachedBytecode(const std::string& Source, std::string& Out
     return true;
 }
 
-std::string Execution::CompileScript(std::string Source, int optimizationLevel)
+std::string Execution::CompileScriptTracked(std::string Source, int optimizationLevel, CompileInfo& outInfo)
 {
+    const double startMs = SteadyNowMs();
     const bool useBytecodeCache = optimizationLevel == 1;
+    outInfo.sourceBytes = Source.size();
+    outInfo.cacheHit = false;
     if (useBytecodeCache)
     {
         std::string Cached;
         if (TryGetCachedBytecode(Source, Cached))
+        {
+            outInfo.cacheHit = true;
+            outInfo.bytecodeBytes = Cached.size();
+            outInfo.compileMs = SteadyNowMs() - startMs;
             return Cached;
+        }
     }
 
     auto BytecodeEncoding = BytecodeEncoder();
@@ -113,12 +203,64 @@ std::string Execution::CompileScript(std::string Source, int optimizationLevel)
         g_BytecodeCache.emplace(key, Bytecode);
     }
 
+    outInfo.bytecodeBytes = Bytecode.size();
+    outInfo.compileMs = SteadyNowMs() - startMs;
     return Bytecode;
+}
+
+std::string Execution::CompileScript(std::string Source, int optimizationLevel)
+{
+    CompileInfo ignored;
+    return CompileScriptTracked(std::move(Source), optimizationLevel, ignored);
 }
 
 namespace
 {
-Execution::Result ExecuteBytecodeImpl(lua_State* L, const std::string& Bytecode, bool Detailed)
+const char* const kPerfWrapperSource = R"LUA(
+local fn, id, beginFn, endFn = ...
+return function(...)
+    beginFn(id)
+    fn(...)
+    endFn(id)
+end
+)LUA";
+
+const std::string& PerfWrapperBytecode()
+{
+    static const std::string bytecode = Execution::CompileScript(kPerfWrapperSource);
+    return bytecode;
+}
+
+bool WrapWithPerf(lua_State* L, int closureIdx, const Execution::CompileInfo& compile, uint64_t& outId)
+{
+    closureIdx = lua_absindex(L, closureIdx);
+    const std::string& wrapperBytecode = PerfWrapperBytecode();
+    if (wrapperBytecode.empty() || static_cast<unsigned char>(wrapperBytecode[0]) == 0)
+        return false;
+
+    const int before = lua_gettop(L);
+    if (luau_load(L, "=perf_wrap", wrapperBytecode.data(), wrapperBytecode.size(), 0) != LUA_OK)
+    {
+        lua_settop(L, before);
+        return false;
+    }
+    outId = RegisterPendingCompile(compile);
+    lua_pushvalue(L, closureIdx);
+    lua_pushnumber(L, static_cast<double>(outId));
+    lua_pushcfunction(L, PerfBegin, "perf_begin");
+    lua_pushcfunction(L, PerfEnd, "perf_end");
+    if (lua_pcall(L, 4, 1, 0) != LUA_OK)
+    {
+        lua_settop(L, before);
+        return false;
+    }
+    lua_replace(L, closureIdx);
+    lua_settop(L, before);
+    return true;
+}
+
+Execution::Result ExecuteBytecodeImpl(lua_State* L, const std::string& Bytecode, bool Detailed,
+                                      const Execution::CompileInfo& compileInfo)
 {
     Execution::Result Result;
     if (!L)
@@ -161,6 +303,7 @@ Execution::Result ExecuteBytecodeImpl(lua_State* L, const std::string& Bytecode,
     luaL_sandboxthread(ExecutionThread);
     task_scheduler::SetThreadCapabilities(ExecutionThread, 8, MaxCapabilities);
 
+    const double loadStartMs = SteadyNowMs();
     int LoadStatus = luau_load(ExecutionThread, "@Script", Bytecode.c_str(), Bytecode.length(), NULL);
     if (LoadStatus != LUA_OK)
     {
@@ -173,9 +316,23 @@ Execution::Result ExecuteBytecodeImpl(lua_State* L, const std::string& Bytecode,
         Result.error = ErrorText;
         return Result;
     }
+    const double loadMs = SteadyNowMs() - loadStartMs;
 
     Closure* Closure = clvalue(luaA_toobject(ExecutionThread, -1));
     task_scheduler::SetProtoCapabilities(Closure->l.p, &MaxCapabilities);
+
+    Execution::CompileInfo perfInfo = compileInfo;
+    if (perfInfo.bytecodeBytes == 0)
+        perfInfo.bytecodeBytes = Bytecode.size();
+    perfInfo.loadMs = loadMs;
+    const int closureIndex = lua_gettop(ExecutionThread);
+    uint64_t perfId = 0;
+    if (WrapWithPerf(ExecutionThread, closureIndex, perfInfo, perfId))
+    {
+        struct Closure* Wrapped = clvalue(luaA_toobject(ExecutionThread, -1));
+        if (Wrapped)
+            task_scheduler::SetProtoCapabilities(Wrapped->l.p, &MaxCapabilities);
+    }
 
     lua_getglobal(ExecutionThread, "task");
     lua_getfield(ExecutionThread, -1, "defer");
@@ -224,16 +381,29 @@ Execution::Result ExecuteBytecodeImpl(lua_State* L, const std::string& Bytecode,
     lua_settop(L, OriginalTop);
     return Result;
 }
-} // namespace
 
-void Execution::ExecuteBytecode(lua_State* L, const std::string& Bytecode)
+void PushNumberField(lua_State* L, const char* name, double value)
 {
-    (void)ExecuteBytecodeImpl(L, Bytecode, false);
+    lua_pushnumber(L, value);
+    lua_setfield(L, -2, name);
 }
 
-Execution::Result Execution::ExecuteBytecodeDetailed(lua_State* L, const std::string& Bytecode)
+void PushIntegerField(lua_State* L, const char* name, long long value)
 {
-    return ExecuteBytecodeImpl(L, Bytecode, true);
+    lua_pushinteger(L, static_cast<int>(value));
+    lua_setfield(L, -2, name);
+}
+} // namespace
+
+void Execution::ExecuteBytecode(lua_State* L, const std::string& Bytecode, const CompileInfo& compile)
+{
+    (void)ExecuteBytecodeImpl(L, Bytecode, false, compile);
+}
+
+Execution::Result Execution::ExecuteBytecodeDetailed(lua_State* L, const std::string& Bytecode,
+                                                     const CompileInfo& compile)
+{
+    return ExecuteBytecodeImpl(L, Bytecode, true, compile);
 }
 
 void Execution::ExecuteScript(lua_State* L, std::string Script)
@@ -241,6 +411,75 @@ void Execution::ExecuteScript(lua_State* L, std::string Script)
     if (!L || Script.empty())
         return;
 
-    std::string Bytecode = Execution::CompileScript(std::move(Script));
-    ExecuteBytecode(L, Bytecode);
+    CompileInfo info;
+    std::string Bytecode = CompileScriptTracked(std::move(Script), 1, info);
+    ExecuteBytecode(L, Bytecode, info);
+}
+
+void Execution::RecordYield(lua_State* L)
+{
+    std::lock_guard<std::mutex> lock(g_perfMutex);
+    auto it = g_threadPerf.find(L);
+    if (it != g_threadPerf.end())
+    {
+        ++it->second.yields;
+    }
+    else if (g_hasLastPerf && g_lastPerf.active)
+    {
+        ++g_lastPerf.yields;
+    }
+    ++g_totalYields;
+}
+
+int Execution::LuaGetPerf(lua_State* L)
+{
+    ThreadPerfRecord record;
+    bool hasRecord = false;
+    double nowMs = SteadyNowMs();
+    {
+        std::lock_guard<std::mutex> lock(g_perfMutex);
+        auto it = g_threadPerf.find(L);
+        if (it != g_threadPerf.end())
+        {
+            record = it->second;
+            hasRecord = true;
+        }
+        else if (g_hasLastPerf)
+        {
+            record = g_lastPerf;
+            hasRecord = true;
+        }
+        if (record.active)
+            record.endMs = nowMs;
+    }
+
+    const int memKb = lua_gc(L, LUA_GCCOUNT, 0);
+    const int memRemainder = lua_gc(L, LUA_GCCOUNTB, 0);
+    const long long memoryBytes =
+        static_cast<long long>(memKb) * 1024LL + static_cast<long long>(memRemainder);
+
+    lua_newtable(L);
+    PushNumberField(L, "compile_ms", hasRecord ? record.compile.compileMs : 0.0);
+    PushNumberField(L, "load_ms", hasRecord ? record.compile.loadMs : 0.0);
+    const double executeMs = hasRecord && record.startMs > 0.0 ? (record.endMs - record.startMs) : 0.0;
+    PushNumberField(L, "execute_ms", executeMs);
+    PushNumberField(L, "total_ms", executeMs + (hasRecord ? record.compile.compileMs + record.compile.loadMs : 0.0));
+    PushNumberField(L, "source_bytes", hasRecord ? static_cast<double>(record.compile.sourceBytes) : 0.0);
+    PushNumberField(L, "bytecode_bytes", hasRecord ? static_cast<double>(record.compile.bytecodeBytes) : 0.0);
+    lua_pushboolean(L, hasRecord && record.compile.cacheHit ? 1 : 0);
+    lua_setfield(L, -2, "cache_hit");
+    PushNumberField(L, "yields", hasRecord ? static_cast<double>(record.yields) : 0.0);
+    PushNumberField(L, "memory_bytes", static_cast<double>(memoryBytes));
+    lua_pushboolean(L, hasRecord && record.active ? 1 : 0);
+    lua_setfield(L, -2, "active");
+
+    lua_newtable(L);
+    {
+        std::lock_guard<std::mutex> lock(g_perfMutex);
+        PushNumberField(L, "runs", static_cast<double>(g_totalRuns));
+        PushNumberField(L, "total_yields", static_cast<double>(g_totalYields));
+        PushNumberField(L, "peak_execute_ms", g_peakExecuteMs);
+    }
+    lua_setfield(L, -2, "global");
+    return 1;
 }

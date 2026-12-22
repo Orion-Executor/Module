@@ -31,5 +31,14 @@ struct Result
     }
 };
 
+struct CompileInfo
+{
+    double compileMs = 0.0;
+    double loadMs = 0.0;
+    size_t sourceBytes = 0;
+    size_t bytecodeBytes = 0;
+    bool cacheHit = false;
+};
+
 using ResultCallback = std::function<void(const Result&)>;
 } // namespace Execution

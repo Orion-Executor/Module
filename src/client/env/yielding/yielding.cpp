@@ -1,6 +1,7 @@
 #include "client/env/yielding/yielding.hpp"
 
 #include "core/diagnostics/log.hpp"
+#include "core/execution/execution.hpp"
 #include "core/globals.hpp"
 #include "core/scheduler/scheduler.hpp"
 
@@ -57,6 +58,7 @@ void Yielding::RunYield()
 
 int Yielding::YieldExecution(lua_State* L, const std::function<Yielded()>& YieldingClosure)
 {
+    Execution::RecordYield(L);
     const uint64_t Generation = Shared::StateGeneration.load();
     // shared->scriptContext points to an interface subobject, while Resume
     // expects the native ScriptContext owner plus its Face offset.

@@ -620,6 +620,11 @@ local function matches(path)
 end
 local functions = {}
 local tables = {}
+local meta = {}
+if type(__orion_api_meta) == "function" then
+    local ok, value = pcall(__orion_api_meta)
+    if ok and type(value) == "table" then meta = value end
+end
 for name, value in pairs(genv) do
     if type(name) == "string" and string.sub(name, 1, 2) ~= "__" then
         local tv = typeof(value)
@@ -647,11 +652,41 @@ for name in pairs(tables) do names[#names + 1] = name end
 table.sort(names)
 local ordered = {}
 for _, name in ipairs(names) do ordered[name] = tables[name] end
+local function describe(key)
+    local info = meta[key]
+    if type(info) == "table" then
+        return { signature = info.signature or "", description = info.description or "" }
+    end
+    return nil
+end
+local function_details = {}
+for _, name in ipairs(functions) do
+    local detail = describe(name) or { signature = name .. "(...)", description = "" }
+    detail.name = name
+    function_details[#function_details + 1] = detail
+end
+local table_details = {}
+for _, tableName in ipairs(names) do
+    local members = {}
+    for _, member in ipairs(tables[tableName]) do
+        local detail = describe(tableName .. "." .. member) or { signature = tableName .. "." .. member .. "(...)", description = "" }
+        detail.name = member
+        members[#members + 1] = detail
+    end
+    table_details[tableName] = members
+end
+local documented = 0
+for _, detail in ipairs(function_details) do
+    if detail.description ~= "" then documented = documented + 1 end
+end
 return {
     functions = functions,
     tables = ordered,
+    function_details = function_details,
+    table_details = table_details,
     function_count = #functions,
     table_count = #names,
+    documented_count = documented,
 }
 )LUA";
 

@@ -15,7 +15,10 @@ namespace Execution
 {
 bool TryGetCachedBytecode(const std::string& Source, std::string& OutBytecode);
 std::string CompileScript(std::string Source, int optimizationLevel = 1);
-void ExecuteBytecode(lua_State* L, const std::string& Bytecode);
-Result ExecuteBytecodeDetailed(lua_State* L, const std::string& Bytecode);
+std::string CompileScriptTracked(std::string Source, int optimizationLevel, CompileInfo& outInfo);
+void ExecuteBytecode(lua_State* L, const std::string& Bytecode, const CompileInfo& compile = {});
+Result ExecuteBytecodeDetailed(lua_State* L, const std::string& Bytecode, const CompileInfo& compile = {});
 void ExecuteScript(lua_State* L, std::string Script);
+void RecordYield(lua_State* L);
+int LuaGetPerf(lua_State* L);
 } // namespace Execution

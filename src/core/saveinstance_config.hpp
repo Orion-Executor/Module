@@ -26,6 +26,12 @@ struct Config
     bool openFolderAfterSave = false;
     std::string customFileName;
     std::string outputSubfolder;
+    // "rbxl" (place) or "rbxmx" (model). Explicit, so the extension and the
+    // file the serializer writes never disagree.
+    std::string outputFormat = "rbxl";
+    // Persist a resumable checkpoint next to the target and continue from the
+    // last completed root when the same target is saved again.
+    bool resume = true;
 
     // What to save
     bool skipSaveInstance = false;
@@ -63,6 +69,8 @@ inline Config Defaults()
 
 inline void Normalize(Config& c)
 {
+    if (c.outputFormat != "rbxl" && c.outputFormat != "rbxmx")
+        c.outputFormat = "rbxl";
     c.chunkStartMs = std::clamp(c.chunkStartMs, 4, 200);
     c.chunkStepMs = std::clamp(c.chunkStepMs, 0, 32);
     c.chunkMaxMs = std::clamp(c.chunkMaxMs, 8, 300);
@@ -162,6 +170,8 @@ inline void LoadLocked(const std::filesystem::path& path)
         ReadBool(j, "openFolderAfterSave", c.openFolderAfterSave);
         ReadString(j, "customFileName", c.customFileName);
         ReadString(j, "outputSubfolder", c.outputSubfolder);
+        ReadString(j, "outputFormat", c.outputFormat);
+        ReadBool(j, "resume", c.resume);
 
         ReadBool(j, "skipSaveInstance", c.skipSaveInstance);
         ReadBool(j, "decompileScripts", c.decompileScripts);
@@ -209,6 +219,8 @@ inline void SaveLocked(const std::filesystem::path& path)
         j["openFolderAfterSave"] = c.openFolderAfterSave;
         j["customFileName"] = c.customFileName;
         j["outputSubfolder"] = c.outputSubfolder;
+        j["outputFormat"] = c.outputFormat;
+        j["resume"] = c.resume;
 
         j["skipSaveInstance"] = c.skipSaveInstance;
         j["decompileScripts"] = c.decompileScripts;
