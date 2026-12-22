@@ -4,6 +4,7 @@
 #include "client/env/yielding/yielding.hpp"
 #include "core/diagnostics/log.hpp"
 #include "core/execution/execution.hpp"
+#include "core/embed/embedded_scripts.hpp"
 #include "core/globals.hpp"
 #include "core/scheduler/scheduler.hpp"
 #include "utils/utils.hpp"
@@ -1220,83 +1221,10 @@ static int fs_dir_snapshot(lua_State* L)
 
 static void RegisterDirectoryWatcherGlobal(lua_State* L)
 {
-    static const char* kDirectoryWatcherLua = R"LUA(
-local DirectoryWatcher = {}
-
-local function makeFallbackSignal()
-    local listeners = {}
-    local sig = {}
-    function sig:Connect(fn)
-        local conn = { _fn = fn, _connected = true }
-        function conn:Disconnect()
-            self._connected = false
-        end
-        table.insert(listeners, conn)
-        return conn
-    end
-    function sig:Fire(...)
-        for _, conn in ipairs(listeners) do
-            if conn._connected then
-                task.spawn(conn._fn, ...)
-            end
-        end
-    end
-    return sig
-end
-
-function DirectoryWatcher.new(path)
-    assert(type(path) == "string", "DirectoryWatcher.new expects a string path")
-    local snapshot = __fs_dir_snapshot(path)
-
-    local destroyed = false
-    local onChanged = (Signal and Signal.new) and Signal.new() or makeFallbackSignal()
-    local watcher = {
-        OnChanged = onChanged,
-    }
-
-    function watcher:Destroy()
-        destroyed = true
-    end
-
-    task.spawn(function()
-        while not destroyed do
-            task.wait(0.05)
-            if destroyed then
-                break
-            end
-            local ok, nextSnap = pcall(__fs_dir_snapshot, path)
-            if not ok or type(nextSnap) ~= "table" then
-                break
-            end
-
-            for filePath, stamp in pairs(nextSnap) do
-                if destroyed then
-                    break
-                end
-                if snapshot[filePath] ~= stamp then
-                    onChanged:Fire(filePath)
-                end
-            end
-            for filePath in pairs(snapshot) do
-                if destroyed then
-                    break
-                end
-                if nextSnap[filePath] == nil then
-                    onChanged:Fire(filePath)
-                end
-            end
-
-            snapshot = nextSnap
-        end
-    end)
-
-    return watcher
-end
-
-return DirectoryWatcher
-)LUA";
-
-    std::string bytecode = Execution::CompileScript(kDirectoryWatcherLua);
+    const std::string& source = EmbeddedScripts::Get(EmbeddedScripts::Id::DirectoryWatcher);
+    if (source.empty())
+        return;
+    std::string bytecode = Execution::CompileScript(source);
     if (luau_load(L, "=DirectoryWatcher", bytecode.data(), bytecode.size(), 0) != LUA_OK)
     {
         lua_pop(L, 1);

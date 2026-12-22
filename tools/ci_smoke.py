@@ -255,6 +255,8 @@ def static_checks() -> None:
         "ui.cpp should export filtered output to a .log file",
     )
 
+    scripts_dir = SRC / "core" / "embed" / "scripts"
+    embedded_scripts_text = "\n".join(read_text(path) for path in sorted(scripts_dir.glob("*.lua")))
     execution_text = read_text(SRC / "core" / "execution" / "execution.cpp")
     misc_text = read_text(SRC / "client" / "env" / "libs" / "misc" / "misc.cpp")
     check(
@@ -269,7 +271,7 @@ def static_checks() -> None:
         ),
         "execution.cpp/misc.cpp should instrument and expose getperf()/getperf_history()",
     )
-    manifest_text = read_text(MCP_SERVER)
+    manifest_text = read_text(MCP_SERVER) + "\n" + embedded_scripts_text
     misc_text = read_text(SRC / "client" / "env" / "libs" / "misc" / "misc.cpp")
     check(
         "API manifest includes signatures and descriptions",
@@ -347,6 +349,25 @@ def static_checks() -> None:
         and "brand mismatch" in signature_text,
         "each consumer must validate its own watermark slices and derive runtime metadata",
     )
+    embed_scripts_text = read_text(SRC / "core" / "embed" / "embedded_scripts.cpp")
+    fs_text = read_text(SRC / "client" / "env" / "libs" / "filesystem" / "filesystem.cpp")
+    check(
+        "embedded Lua scripts are build-time encrypted with watermark key",
+        "OrionLuaBlobs" in generator_text
+        and "encrypt_blob" in generator_text
+        and "lua_blobs.generated.hpp" in generator_text
+        and "lua_blobs.generated.hpp" in read_text(ROOT / ".gitignore")
+        and "DecodeBlob" in embed_scripts_text
+        and "BuildIdentity::IsIntact" in embed_scripts_text
+        and "OrionLuaBlobs::Blobs" in embed_scripts_text
+        and "EmbeddedScripts::Get" in manifest_text
+        and "EmbeddedScripts::Get" in execution_text
+        and "EmbeddedScripts::Get" in misc_text
+        and "EmbeddedScripts::Get" in fs_text
+        and len(list(scripts_dir.glob("*.lua"))) >= 16
+        and all('R"LUA(' not in read_text(path) for path in (MCP_SERVER, SRC / "core" / "execution" / "execution.cpp", SRC / "client" / "env" / "libs" / "misc" / "misc.cpp", SRC / "client" / "env" / "libs" / "filesystem" / "filesystem.cpp")),
+        "embedded Lua source should live in scripts/*.lua and be decrypted from watermark-keyed blobs",
+    )
     pe_marker_text = read_text(SRC / "core" / "trust" / "pe_marker.cpp")
     verify_tool_text = read_text(ROOT / "tools" / "verify_release.py")
     check(
@@ -407,7 +428,7 @@ def static_checks() -> None:
     execution_text = read_text(SRC / "core" / "execution" / "execution.cpp")
     check(
         "getperf cleans up completed and failed runs",
-        "xpcall" in execution_text
+        "xpcall" in execution_text + "\n" + embedded_scripts_text
         and "DiscardPendingCompile" in execution_text
         and "ResetPerfState" in execution_text
         and "ResetPerfState" in read_text(SRC / "core" / "scheduler" / "scheduler.cpp"),

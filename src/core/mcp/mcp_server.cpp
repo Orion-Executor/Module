@@ -9,6 +9,7 @@
 #define CPPHTTPLIB_MBEDTLS_SUPPORT
 #define CPPHTTPLIB_USE_NON_BLOCKING_GETADDRINFO
 #include "core/diagnostics/health.hpp"
+#include "core/embed/embedded_scripts.hpp"
 #include "core/diagnostics/log.hpp"
 #include "core/diagnostics/secure_file.hpp"
 #include "core/features/feature_gates.hpp"
@@ -290,517 +291,8 @@ bool CallLua(const std::string& driver, const std::vector<LuaArg>& args, std::st
     return call->ok;
 }
 
-// clang-format off
-const char* const kJobStart = R"LUA(
-local id, preamble, body, argsJson = ...
-local genv = (getgenv and getgenv()) or _G
-genv.__mcp_jobs = genv.__mcp_jobs or {}
-local job = { done = false }
-genv.__mcp_jobs[id] = job
-local HttpService = game:GetService("HttpService")
-local fn, err = loadstring(preamble .. "\n" .. body, "=mcp_tool")
-if not fn then
-    job.done = true
-    job.ok = false
-    job.err = "compile: " .. tostring(err)
-    return "started"
-end
-task.spawn(function()
-    local ok, res = xpcall(function()
-        return fn(HttpService:JSONDecode(argsJson), id, job)
-    end, function(e) return debug.traceback(tostring(e), 2) end)
-    if ok then
-        local eok, enc = pcall(HttpService.JSONEncode, HttpService, res)
-        job.ok = eok
-        if eok then job.result = enc else job.err = "encode: " .. tostring(enc) end
-    else
-        job.ok = false
-        job.err = tostring(res)
-    end
-    job.done = true
-end)
-return "started"
-)LUA";
-
-const char* const kJobPoll = R"LUA(
-local id, final = ...
-local genv = (getgenv and getgenv()) or _G
-local HttpService = game:GetService("HttpService")
-local jobs = genv.__mcp_jobs
-local job = jobs and jobs[id]
-if not job then return HttpService:JSONEncode({ missing = true }) end
-local out = { done = job.done, ok = job.ok, result = job.result, err = job.err }
-if (not job.done) and final == 1 and job.partial then out.partial = job.partial end
-if job.done or final == 1 then jobs[id] = nil end
-local ok, enc = pcall(HttpService.JSONEncode, HttpService, out)
-if ok then return enc end
-return HttpService:JSONEncode({ done = job.done, ok = false, err = "poll encode: " .. tostring(enc) })
-)LUA";
-
-// Shared helpers prepended to every tool body.
-const char* const kPreamble = R"LUA(
-local genv = (getgenv and getgenv()) or _G
-local HttpService = game:GetService("HttpService")
-
-local function ensureConsole()
-    if genv.__mcp_console then return genv.__mcp_console end
-    local c = { seq = 0, items = {} }
-    genv.__mcp_console = c
-    local function add(msg, ty)
-        c.seq += 1
-        local name = string.gsub(tostring(ty), "Enum%.MessageType%.", "")
-        c.items[#c.items + 1] = { seq = c.seq, type = name, text = tostring(msg) }
-        if #c.items > 1000 then table.remove(c.items, 1) end
-    end
-    pcall(function()
-        local LogService = game:GetService("LogService")
-        for _, e in ipairs(LogService:GetLogHistory()) do add(e.message, e.messageType) end
-        LogService.MessageOut:Connect(function(msg, ty) add(msg, ty) end)
-    end)
-    return c
-end
-ensureConsole()
-
-local function resolve(p)
-    if p == nil then return game end
-    local parts
-    if type(p) == "table" then
-        parts = {}
-        for i, v in ipairs(p) do parts[i] = tostring(v) end
-    else
-        parts = {}
-        for seg in string.gmatch(tostring(p), "[^%.]+") do parts[#parts + 1] = seg end
-    end
-    if parts[1] == "game" then table.remove(parts, 1) end
-    local cur = game
-    for i, name in ipairs(parts) do
-        local nxt = cur:FindFirstChild(name)
-        if not nxt and cur == game then
-            local ok, svc = pcall(game.GetService, game, name)
-            if ok then nxt = svc end
-        end
-        if not nxt then return nil, "not found: " .. table.concat(parts, ".", 1, i) end
-        cur = nxt
-    end
-    return cur
-end
-
-local function ser(v)
-    local t = typeof(v)
-    if t == "string" or t == "boolean" then return v end
-    if t == "number" then
-        if v ~= v or v == math.huge or v == -math.huge then return tostring(v) end
-        return v
-    end
-    if t == "nil" then return "nil" end
-    if t == "Instance" then return { type = "Instance", value = v:GetFullName(), class = v.ClassName } end
-    return { type = t, value = tostring(v) }
-end
-
-local function pathOf(inst)
-    local p, c = {}, inst
-    while c and c ~= game do
-        table.insert(p, 1, c.Name)
-        c = c.Parent
-    end
-    return p
-end
-
-local function decodeValue(v)
-    if type(v) ~= "table" then return v end
-    local kind = v.__type or v.type
-    if kind == "Vector3" then
-        local x, y, z = v.x, v.y, v.z
-        if type(v.value) == "table" then x, y, z = v.value[1], v.value[2], v.value[3] end
-        return Vector3.new(tonumber(x) or 0, tonumber(y) or 0, tonumber(z) or 0)
-    elseif kind == "Vector2" then
-        local x, y = v.x, v.y
-        if type(v.value) == "table" then x, y = v.value[1], v.value[2] end
-        return Vector2.new(tonumber(x) or 0, tonumber(y) or 0)
-    elseif kind == "CFrame" then
-        local p = v.position or v.value or { 0, 0, 0 }
-        local c = CFrame.new(tonumber(p[1]) or 0, tonumber(p[2]) or 0, tonumber(p[3]) or 0)
-        local o = v.orientation or v.rotation
-        if type(o) == "table" then
-            c = c * CFrame.Angles(math.rad(tonumber(o[1]) or 0), math.rad(tonumber(o[2]) or 0),
-                                  math.rad(tonumber(o[3]) or 0))
-        end
-        return c
-    elseif kind == "Color3" then
-        if type(v.rgb) == "table" then
-            return Color3.fromRGB(tonumber(v.rgb[1]) or 0, tonumber(v.rgb[2]) or 0, tonumber(v.rgb[3]) or 0)
-        end
-        local c = v.value or { 0, 0, 0 }
-        local r, g, b = v.r, v.g, v.b
-        if type(c) == "table" then r, g, b = c[1], c[2], c[3] end
-        return Color3.new(tonumber(r) or 0, tonumber(g) or 0, tonumber(b) or 0)
-    elseif kind == "BrickColor" then
-        return BrickColor.new(v.name or v.value or "Medium stone grey")
-    elseif kind == "UDim" then
-        local s, o = v.scale, v.offset
-        if type(v.value) == "table" then s, o = v.value[1], v.value[2] end
-        return UDim.new(tonumber(s) or 0, tonumber(o) or 0)
-    elseif kind == "UDim2" then
-        local x, y = v.x, v.y
-        if type(v.value) == "table" then x, y = v.value[1], v.value[2] end
-        local function pair(t)
-            if type(t) == "table" then return tonumber(t[1] or t.scale) or 0, tonumber(t[2] or t.offset) or 0 end
-            return 0, 0
-        end
-        local x1, x2 = pair(x)
-        local y1, y2 = pair(y)
-        return UDim2.new(x1, x2, y1, y2)
-    elseif kind == "NumberRange" then
-        local lo, hi = v.min, v.max
-        if type(v.value) == "table" then lo, hi = v.value[1], v.value[2] end
-        return NumberRange.new(tonumber(lo) or 0, tonumber(hi) or lo or 0)
-    elseif kind == "Enum" then
-        local e = Enum[v.enum or v.enum_name or ""]
-        if not e then error("unknown Enum: " .. tostring(v.enum or v.enum_name)) end
-        local item = e[v.item or v.name or v.value or ""]
-        if not item then error("unknown Enum item: " .. tostring(v.item or v.name or v.value)) end
-        return item
-    end
-    return v
-end
-)LUA";
-
-const char* const kBodyExecute = R"LUA(
-local args, id, job = ...
-if type(args.code) ~= "string" or args.code == "" then return { ok = false, error = "code is required" } end
-local buf = {}
-job.partial = buf
-local function push(kind, ...)
-    local n = select("#", ...)
-    local t = {}
-    for i = 1, n do t[i] = tostring((select(i, ...))) end
-    buf[#buf + 1] = { kind = kind, text = table.concat(t, "\t") }
-    if #buf > 500 then table.remove(buf, 1) end
-end
-genv.__mcp_io = genv.__mcp_io or {}
--- Capture the output for the caller AND pass it through to the real print/warn
--- so it still shows up in the game's console and any console UI.
-local realPrint, realWarn = print, warn
-genv.__mcp_io[id] = {
-    print = function(...) push("print", ...) return realPrint(...) end,
-    warn = function(...) push("warn", ...) return realWarn(...) end,
-}
-genv.__mcp_io[id - 20] = nil
-local prefix = "local print, warn = __mcp_io[" .. tostring(id) .. "].print, __mcp_io[" .. tostring(id) .. "].warn; "
-local fn, err = loadstring(prefix .. args.code, "=mcp")
-if not fn then return { ok = false, error = tostring(err), output = buf } end
-local res = table.pack(xpcall(fn, function(e) return debug.traceback(tostring(e), 2) end))
-local out = { ok = res[1], output = buf }
-if res[1] then
-    out.returns = {}
-    for i = 2, res.n do out.returns[#out.returns + 1] = ser(res[i]) end
-else
-    out.error = tostring(res[2])
-end
-return out
-)LUA";
-
-const char* const kBodyConsole = R"LUA(
-local args = ...
-local c = ensureConsole()
-local since = tonumber(args.since) or 0
-local limit = math.clamp(tonumber(args.limit) or 100, 1, 500)
-local needle = args.contains and string.lower(tostring(args.contains)) or nil
-local sel = {}
-for _, e in ipairs(c.items) do
-    if e.seq > since and (not needle or string.find(string.lower(e.text), needle, 1, true)) then
-        sel[#sel + 1] = e
-    end
-end
-local start = math.max(1, #sel - limit + 1)
-local out = {}
-for i = start, #sel do out[#out + 1] = sel[i] end
-return { entries = out, latest_seq = c.seq, dropped = start - 1 }
-)LUA";
-
-const char* const kBodyChildren = R"LUA(
-local args = ...
-local root, err = resolve(args.path)
-if not root then return { error = err } end
-local maxDepth = math.clamp(tonumber(args.depth) or 1, 1, 6)
-local perNode = math.clamp(tonumber(args.max_children) or 100, 1, 500)
-local budget = 2000
-local function walk(inst, depth)
-    local kids = inst:GetChildren()
-    local node = { name = inst.Name, class = inst.ClassName, child_count = #kids }
-    if depth < maxDepth and #kids > 0 then
-        node.children = {}
-        for i, k in ipairs(kids) do
-            if i > perNode or budget <= 0 then
-                node.truncated = true
-                break
-            end
-            budget -= 1
-            node.children[#node.children + 1] = walk(k, depth + 1)
-        end
-    end
-    return node
-end
-return { path = pathOf(root), tree = walk(root, 0), budget_exhausted = budget <= 0 }
-)LUA";
-
-const char* const kBodyFind = R"LUA(
-local args = ...
-if args.query == nil and args.class_name == nil then
-    return { error = "give query and/or class_name" }
-end
-local root, err = resolve(args.root)
-if not root then return { error = err } end
-local q = args.query and string.lower(tostring(args.query)) or nil
-local cls = args.class_name and tostring(args.class_name) or nil
-local limit = math.clamp(tonumber(args.limit) or 50, 1, 200)
-local maxScan = 300000
-local out, scanned = {}, 0
-for _, d in ipairs(root:GetDescendants()) do
-    scanned += 1
-    if scanned > maxScan then break end
-    if (not q or string.find(string.lower(d.Name), q, 1, true)) and (not cls or d:IsA(cls)) then
-        out[#out + 1] = { name = d.Name, class = d.ClassName, full_name = d:GetFullName(), path = pathOf(d) }
-        if #out >= limit then break end
-    end
-end
-return { matches = out, scanned = scanned, truncated = (#out >= limit) or (scanned > maxScan) }
-)LUA";
-
-const char* const kBodyProps = R"LUA(
-local args = ...
-local inst, err = resolve(args.path)
-if not inst then return { error = err } end
-local names = args.properties
-if type(names) ~= "table" or #names == 0 then names = { "Name", "ClassName", "Parent" } end
-local props, errs = {}, {}
-for _, n in ipairs(names) do
-    local ok, v = pcall(function() return inst[tostring(n)] end)
-    if ok then props[tostring(n)] = ser(v) else errs[tostring(n)] = tostring(v) end
-end
-local attrs = {}
-pcall(function() for k, v in pairs(inst:GetAttributes()) do attrs[k] = ser(v) end end)
-local tags = {}
-pcall(function() tags = inst:GetTags() end)
-return { full_name = inst:GetFullName(), class = inst.ClassName, properties = props,
-         property_errors = errs, attributes = attrs, tags = tags }
-)LUA";
-
-const char* const kBodyDecompile = R"LUA(
-local args = ...
-local inst, err = resolve(args.path)
-if not inst then return { error = err } end
-if not inst:IsA("LuaSourceContainer") then return { error = "not a script: " .. inst.ClassName } end
-if type(decompile) ~= "function" then return { error = "decompile is unavailable in this environment" } end
-local ok, src = pcall(decompile, inst)
-if not ok then return { error = tostring(src) } end
-src = tostring(src)
-local limit = math.clamp(tonumber(args.max_chars) or 200000, 1000, 1000000)
-local truncated = #src > limit
-if truncated then src = string.sub(src, 1, limit) end
-return { full_name = inst:GetFullName(), class = inst.ClassName, source = src, truncated = truncated }
-)LUA";
-
-const char* const kBodyGameInfo = R"LUA(
-local lp = game:GetService("Players").LocalPlayer
-return {
-    place_id = game.PlaceId, game_id = game.GameId, job_id = game.JobId,
-    place_version = game.PlaceVersion,
-    local_player = lp and { name = lp.Name, user_id = lp.UserId } or nil,
-}
-)LUA";
-
-const char* const kBodyApiManifest = R"LUA(
-local args = ...
-local genv = (getgenv and getgenv()) or _G
-local build = nil
-if type(getbuildinfo) == "function" then
-    local ok, info = pcall(getbuildinfo)
-    if ok and type(info) == "table" then build = info end
-end
-local filter = args.filter and string.lower(tostring(args.filter)) or nil
-local includeTables = args.include_tables ~= false
-local includeMembers = args.include_members ~= false
-local function matches(path)
-    return not filter or string.find(string.lower(path), filter, 1, true) ~= nil
-end
-local functions = {}
-local tables = {}
-local meta = {}
-if type(__orion_api_meta) == "function" then
-    local ok, value = pcall(__orion_api_meta)
-    if ok and type(value) == "table" then meta = value end
-end
-for name, value in pairs(genv) do
-    if type(name) == "string" and string.sub(name, 1, 2) ~= "__" then
-        local tv = typeof(value)
-        if tv == "function" then
-            if matches(name) then functions[#functions + 1] = name end
-        elseif tv == "table" and includeTables then
-            local members = {}
-            if includeMembers then
-                pcall(function()
-                    for key, member in pairs(value) do
-                        if type(key) == "string" and string.sub(key, 1, 2) ~= "__" and typeof(member) == "function" then
-                            members[#members + 1] = key
-                        end
-                    end
-                end)
-                table.sort(members)
-            end
-            if matches(name) then tables[name] = members end
-        end
-    end
-end
-table.sort(functions)
-local names = {}
-for name in pairs(tables) do names[#names + 1] = name end
-table.sort(names)
-local ordered = {}
-for _, name in ipairs(names) do ordered[name] = tables[name] end
-local function describe(key)
-    local info = meta[key]
-    if type(info) == "table" then
-        return { signature = info.signature or "", description = info.description or "" }
-    end
-    return nil
-end
-local function_details = {}
-for _, name in ipairs(functions) do
-    local detail = describe(name) or { signature = name .. "(...)", description = "" }
-    detail.name = name
-    function_details[#function_details + 1] = detail
-end
-local table_details = {}
-for _, tableName in ipairs(names) do
-    local members = {}
-    for _, member in ipairs(tables[tableName]) do
-        local detail = describe(tableName .. "." .. member) or { signature = tableName .. "." .. member .. "(...)", description = "" }
-        detail.name = member
-        members[#members + 1] = detail
-    end
-    table_details[tableName] = members
-end
-local documented = 0
-for _, detail in ipairs(function_details) do
-    if detail.description ~= "" then documented = documented + 1 end
-end
-return {
-    executor = build,
-    functions = functions,
-    tables = ordered,
-    function_details = function_details,
-    table_details = table_details,
-    function_count = #functions,
-    table_count = #names,
-    documented_count = documented,
-}
-)LUA";
-
-const char* const kBodySetProperty = R"LUA(
-local args = ...
-if type(args.path) == "nil" then return { error = "path is required" } end
-if type(args.name) ~= "string" or args.name == "" then return { error = "name is required" } end
-if args.value == nil then return { error = "value is required" } end
-local inst, err = resolve(args.path)
-if not inst then return { error = err } end
-local prop = args.name
-local safe = {
-    Name = true, Value = true, Text = true, Visible = true, Transparency = true, Reflectance = true,
-    Color3 = true, Size = true, Position = true, CFrame = true, Orientation = true, Anchored = true,
-    CanCollide = true, CanTouch = true, CanQuery = true, Massless = true, WalkSpeed = true,
-    JumpPower = true, JumpHeight = true, Health = true, MaxHealth = true, Enabled = true,
-    Image = true, ImageColor3 = true, BackgroundColor3 = true, TextColor3 = true, TextSize = true,
-    ZIndex = true, LayoutOrder = true, LocalTransparencyModifier = true, Volume = true,
-    PlaybackSpeed = true, TimePosition = true, Looped = true, Brightness = true, Range = true,
-    Angle = true, Face = true, CanAutoRotate = true, RotVelocity = true, Velocity = true,
-}
-local sensitive = {
-    Parent = true, Archivable = true, Locked = true, Disabled = true, RunContext = true,
-    Source = true, HttpEnabled = true, Team = true, RespawnLocation = true, Character = true,
-}
-if not safe[prop] and not sensitive[prop] then
-    return { error = "property '" .. prop .. "' is not in the write whitelist" }
-end
-if sensitive[prop] and args.confirm ~= true then
-    return { error = "property '" .. prop .. "' is sensitive; pass confirm=true",
-             requires_confirmation = true, property = prop }
-end
-local okPrev, previous = pcall(function() return inst[prop] end)
-local decoded, value = pcall(decodeValue, args.value)
-if not decoded then return { error = tostring(value), property = prop } end
-local okSet, setErr = pcall(function() inst[prop] = value end)
-if not okSet then
-    return { error = tostring(setErr), full_name = inst:GetFullName(), class = inst.ClassName, property = prop }
-end
-local okNow, current = pcall(function() return inst[prop] end)
-return {
-    ok = true,
-    full_name = inst:GetFullName(),
-    class = inst.ClassName,
-    property = prop,
-    sensitive = sensitive[prop] == true,
-    previous = okPrev and ser(previous) or nil,
-    value = okNow and ser(current) or ser(value),
-}
-)LUA";
-
-const char* const kBodySetAttributes = R"LUA(
-local args = ...
-if type(args.path) == "nil" then return { error = "path is required" } end
-if type(args.attributes) ~= "table" then return { error = "attributes object is required" } end
-local inst, err = resolve(args.path)
-if not inst then return { error = err } end
-local existing = {}
-pcall(function() existing = inst:GetAttributes() end)
-local sensitive = false
-local keys, count = {}, 0
-local risky = { "admin", "owner", "permission", "role", "script", "internal" }
-for k, raw in pairs(args.attributes) do
-    if type(k) ~= "string" or k == "" or #k > 100 then
-        return { error = "attribute names must be strings of 1-100 characters" }
-    end
-    if string.sub(k, 1, 2) == "__" then return { error = "attribute name is reserved: " .. k } end
-    local lower = string.lower(k)
-    for _, word in ipairs(risky) do
-        if string.find(lower, word, 1, true) then sensitive = true end
-    end
-    if existing[k] ~= nil then sensitive = true end
-    count += 1
-    if count > 32 then return { error = "too many attributes (max 32)" } end
-    keys[#keys + 1] = k
-end
-if count == 0 then return { error = "attributes object is empty" } end
-if sensitive and args.confirm ~= true then
-    return { error = "attribute write is sensitive (replaces existing or uses a reserved name); pass confirm=true",
-             requires_confirmation = true }
-end
-local changed = {}
-for _, k in ipairs(keys) do
-    local decoded, value = pcall(decodeValue, args.attributes[k])
-    if not decoded then
-        return { error = tostring(value), failed_attribute = k, changed = changed }
-    end
-    local okSet, setErr = pcall(function() inst:SetAttribute(k, value) end)
-    if not okSet then
-        return { error = tostring(setErr), full_name = inst:GetFullName(), failed_attribute = k, changed = changed }
-    end
-    changed[#changed + 1] = k
-end
-local current = {}
-pcall(function()
-    for _, k in ipairs(changed) do current[k] = ser(inst:GetAttribute(k)) end
-end)
-return {
-    ok = true,
-    full_name = inst:GetFullName(),
-    class = inst.ClassName,
-    attributes = current,
-    changed = changed,
-    confirmed = sensitive,
-}
-)LUA";
-// clang-format on
+// Embedded Lua drivers live in src/core/embed/scripts and are decrypted at
+// runtime from the per-build watermark-keyed blob table.
 
 using NativeFn = bool (*)(const json&, std::string&);
 
@@ -1075,7 +567,7 @@ struct ToolDef
     const char* name;
     const char* description;
     const char* schema; // JSON schema text
-    const char* body;
+    EmbeddedScripts::Id body;
     bool readOnly;
     int defaultWaitMs;
     NativeFn native = nullptr;
@@ -1089,78 +581,78 @@ const ToolDef kTools[] =
          "wait_ms elapses; code still running after that continues in the game but its later output is not captured "
          "(use get_console for global output).",
          R"J({"type":"object","properties":{"code":{"type":"string","description":"Luau source to run"},"wait_ms":{"type":"integer","description":"Max time to wait for completion, 100-60000, default 5000"}},"required":["code"]})J",
-         kBodyExecute, false, 5000},
+         EmbeddedScripts::Id::BodyExecute, false, 5000},
         {"get_console",
          "Read the game's console output (LogService: print, warn, error from all scripts). Capture starts at the "
          "first "
          "MCP call after joining a game and is backfilled from the log history. Use since=latest_seq from a previous "
          "call to read only new lines.",
          R"J({"type":"object","properties":{"since":{"type":"integer","description":"Only entries with seq greater than this"},"limit":{"type":"integer","description":"Max entries, 1-500, default 100 (newest kept)"},"contains":{"type":"string","description":"Case-insensitive substring filter"}}})J",
-         kBodyConsole, true, 15000},
+         EmbeddedScripts::Id::BodyConsole, true, 15000},
         {"explorer_get_children",
          "List the DataModel tree under an instance. path is a dotted string like \"Workspace.Map\" or an array of "
          "names (use the array when a name contains a dot). Omit path for the DataModel root.",
          R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"depth":{"type":"integer","description":"1-6, default 1"},"max_children":{"type":"integer","description":"Per node, 1-500, default 100"}}})J",
-         kBodyChildren, true, 15000},
+         EmbeddedScripts::Id::BodyChildren, true, 15000},
         {"explorer_find",
          "Search descendants by name substring and/or class (IsA). Returns full names and path arrays usable as path "
          "in the other explorer tools.",
          R"J({"type":"object","properties":{"query":{"type":"string","description":"Case-insensitive name substring"},"class_name":{"type":"string","description":"Class or base class, e.g. RemoteEvent, BasePart"},"root":{"description":"Search root, same format as path","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"limit":{"type":"integer","description":"1-200, default 50"}}})J",
-         kBodyFind, true, 30000},
+         EmbeddedScripts::Id::BodyFind, true, 30000},
         {"explorer_get_properties",
          "Read named properties of one instance (plus its attributes and tags). Pass the property names you want; "
          "default is Name, ClassName, Parent.",
          R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"properties":{"type":"array","items":{"type":"string"}}},"required":["path"]})J",
-         kBodyProps, true, 15000},
+         EmbeddedScripts::Id::BodyProps, true, 15000},
         {"decompile_script", "Decompile a LocalScript, ModuleScript or Script by path using the module's decompiler.",
          R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"max_chars":{"type":"integer","description":"Truncate source, default 200000"}},"required":["path"]})J",
-         kBodyDecompile, true, 60000},
+         EmbeddedScripts::Id::BodyDecompile, true, 60000},
         {"get_game_info", "PlaceId, GameId, JobId and the local player of the current game.",
-         R"J({"type":"object","properties":{}})J", kBodyGameInfo, true, 15000},
+         R"J({"type":"object","properties":{}})J", EmbeddedScripts::Id::BodyGameInfo, true, 15000},
         {"get_api_manifest",
          "List the executor Lua API available to scripts in this process: global functions and library tables with "
          "their "
          "function members. Use filter to search by substring. Does not require a loaded game beyond module init.",
          R"J({"type":"object","properties":{"filter":{"type":"string","description":"Case-insensitive substring filter on API or table name"},"include_tables":{"type":"boolean","description":"Include library tables and their members, default true"},"include_members":{"type":"boolean","description":"Include table function member names, default true"}}})J",
-         kBodyApiManifest, true, 15000},
+         EmbeddedScripts::Id::BodyApiManifest, true, 15000},
         {"set_property",
          "Set one whitelisted writable property on an instance. Sensitive properties (Parent, Archivable, Disabled, "
          "RunContext, Source, HttpEnabled, Team, etc.) require confirm=true. Roblox value types can be passed as "
          "{__type='Vector3', x=..,y=..,z=..}, {__type='CFrame', position={x,y,z}, orientation={x,y,z}} (degrees), "
          "{__type='Color3', rgb={r,g,b}} or {__type='Enum', enum='EasingStyle', item='Quad'}.",
          R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"name":{"type":"string","description":"Property name to write"},"value":{"description":"New value (primitive or typed descriptor table)"},"confirm":{"type":"boolean","description":"Required for sensitive properties"}},"required":["path","name","value"]})J",
-         kBodySetProperty, false, 15000},
+         EmbeddedScripts::Id::BodySetProperty, false, 15000},
         {"set_attributes",
          "Set one or more attributes on an instance. Up to 32 attributes per call. Replacing an existing attribute or "
          "using risky names (admin, owner, permission, role, script, internal) requires confirm=true.",
          R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"attributes":{"type":"object","description":"Map of attribute name to value"},"confirm":{"type":"boolean","description":"Required when replacing existing attributes or using risky names"}},"required":["path","attributes"]})J",
-         kBodySetAttributes, false, 15000},
+         EmbeddedScripts::Id::BodySetAttributes, false, 15000},
         {"get_health",
          "Read the module health state machine: lifecycle state (Starting/Initializing/Ready/Resetting/Degraded/Failed/"
          "Unsupported), current phase, client version, reset generation/reason and per-component heartbeat status. "
          "Works "
          "even before a game is loaded.",
-         R"J({"type":"object","properties":{}})J", nullptr, true, 0, &NativeGetHealth},
+         R"J({"type":"object","properties":{}})J", EmbeddedScripts::Id::None, true, 0, &NativeGetHealth},
         {"list_instances",
          "List Orion-injected Roblox instances known from the shared instance registry, including this instance "
          "(is_self), "
          "pids, loopback control ports, usernames and place/job ids.",
-         R"J({"type":"object","properties":{}})J", nullptr, true, 0, &NativeListInstances},
+         R"J({"type":"object","properties":{}})J", EmbeddedScripts::Id::None, true, 0, &NativeListInstances},
         {"get_dispatch_status",
          "Read recent cross-instance script dispatch batches (or one batch by batch_id) with per-instance status, "
          "messages and run logs.",
          R"J({"type":"object","properties":{"batch_id":{"type":"integer","description":"Specific batch to read"},"limit":{"type":"integer","description":"Number of newest batches, 1-50, default 5"}}})J",
-         nullptr, true, 0, &NativeGetDispatchStatus},
+         EmbeddedScripts::Id::None, true, 0, &NativeGetDispatchStatus},
         {"get_mcp_audit",
          "Read the in-memory MCP audit ring buffer: recent HTTP/RPC requests with method, tool name, outcome, HTTP "
          "status and duration. Does not expose tokens or arguments.",
          R"J({"type":"object","properties":{"limit":{"type":"integer","description":"Number of newest entries, 1-256, default 50"}}})J",
-         nullptr, true, 0, &NativeGetMcpAudit},
+         EmbeddedScripts::Id::None, true, 0, &NativeGetMcpAudit},
         {"execute_on_instances",
          "Dispatch a Luau script through the instance manager to the current instance, all connected instances, or "
          "selected instance ids. Returns the dispatch batch with per-instance status after waiting up to wait_ms.",
          R"J({"type":"object","properties":{"code":{"type":"string","description":"Luau source to run"},"mode":{"type":"string","enum":["current","all","selected"],"description":"Execution target, default current"},"instance_ids":{"type":"array","items":{"type":"string"},"description":"Target ids for mode=selected (from list_instances)"},"wait_ms":{"type":"integer","description":"Max wait for batch completion, 100-60000, default 2000"}},"required":["code"]})J",
-         nullptr, false, 0, &NativeExecuteOnInstances},
+         EmbeddedScripts::Id::None, false, 0, &NativeExecuteOnInstances},
 };
 
 // Lowercase product name used as the MCP server name ("orion", ...).
@@ -1195,9 +687,10 @@ bool RunTool(const ToolDef& tool, const json& arguments, std::string& text)
         waitMs = std::clamp(argsObj["wait_ms"].get<int>(), 100, 60000);
 
     std::string out;
-    if (!CallLua(kJobStart,
-                 {LuaArg::Int(id), LuaArg::Str(kPreamble), LuaArg::Str(tool.body), LuaArg::Str(argsObj.dump())}, out,
-                 10000))
+    if (!CallLua(EmbeddedScripts::Get(EmbeddedScripts::Id::JobStart),
+                 {LuaArg::Int(id), LuaArg::Str(EmbeddedScripts::Get(EmbeddedScripts::Id::Preamble)),
+                  LuaArg::Str(EmbeddedScripts::Get(tool.body)), LuaArg::Str(argsObj.dump())},
+                 out, 10000))
     {
         text = out;
         return false;
@@ -1210,7 +703,8 @@ bool RunTool(const ToolDef& tool, const json& arguments, std::string& text)
     {
         const bool last = std::chrono::steady_clock::now() >= deadline;
         std::string pollOut;
-        if (!CallLua(kJobPoll, {LuaArg::Int(id), LuaArg::Int(last ? 1 : 0)}, pollOut, 10000))
+        if (!CallLua(EmbeddedScripts::Get(EmbeddedScripts::Id::JobPoll),
+                         {LuaArg::Int(id), LuaArg::Int(last ? 1 : 0)}, pollOut, 10000))
         {
             text = pollOut;
             return false;

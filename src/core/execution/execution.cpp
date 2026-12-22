@@ -1,6 +1,7 @@
 #include "core/execution/execution.hpp"
 
 #include "core/diagnostics/log.hpp"
+#include "core/embed/embedded_scripts.hpp"
 #include "core/globals.hpp"
 #include "core/scheduler/scheduler.hpp"
 #include "core/trust/build_identity.hpp"
@@ -244,27 +245,17 @@ std::string Execution::CompileScript(std::string Source, int optimizationLevel)
 
 namespace
 {
-const char* const kPerfWrapperSource = R"LUA(
-local fn, id, beginFn, endFn = ...
-return function(...)
-    beginFn(id)
-    local args = table.pack(...)
-    local results = table.pack(xpcall(function()
-        return fn(table.unpack(args, 1, args.n))
-    end, function(err)
-        return err
-    end))
-    endFn(id)
-    if not results[1] then
-        error(results[2], 0)
-    end
-    return table.unpack(results, 2, results.n)
-end
-)LUA";
-
 const std::string& PerfWrapperBytecode()
 {
-    static const std::string bytecode = Execution::CompileScript(kPerfWrapperSource);
+    static const std::string bytecode = []() -> std::string
+    {
+        if (!BuildIdentity::Anchors::Execution())
+            return {};
+        const std::string& source = EmbeddedScripts::Get(EmbeddedScripts::Id::PerfWrapper);
+        if (source.empty())
+            return {};
+        return Execution::CompileScript(source);
+    }();
     return bytecode;
 }
 
