@@ -40,6 +40,10 @@ enum class Id : uint32_t
     UiToolPick,
     ActorSignal,
     ActorIsParallel,
+    BridgeResolvePath,
+    BridgeExplorerProps,
+    BridgeExplorerSetProp,
+    BridgeExplorerDelete,
     Count,
 };
 

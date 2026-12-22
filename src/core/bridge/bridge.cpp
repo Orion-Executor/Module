@@ -3,6 +3,7 @@
 #include "client/env/hooks/hooks.hpp"
 #include "core/autoexec/autoexec.hpp"
 #include "core/diagnostics/log.hpp"
+#include "core/embed/embedded_scripts.hpp"
 #include "core/emulator/emu_bridge.hpp"
 #include "core/features/feature_gates.hpp"
 #include "core/globals.hpp"
@@ -386,33 +387,6 @@ json PathArray(const json& params)
     return json::array({"game"});
 }
 
-const char* kLuaResolvePrelude = R"LUA(
-local function resolvePath(parts, indices)
-    local cur = game
-    for i, name in ipairs(parts) do
-        if not (cur == game and name == "game") then
-            local nxt = nil
-            local want = indices and indices[i]
-            if want then
-                local okk, kids = pcall(function() return cur:GetChildren() end)
-                if okk and type(kids) == "table" then
-                    local cand = kids[want + 1]
-                    if cand and cand.Name == name then nxt = cand end
-                end
-            end
-            if not nxt then nxt = cur:FindFirstChild(name) end
-            if not nxt and cur == game then
-                local ok, svc = pcall(game.GetService, game, name)
-                if ok then nxt = svc end
-            end
-            if not nxt then return nil end
-            cur = nxt
-        end
-    end
-    return cur
-end
-)LUA";
-
 std::vector<int> PathIndices(const json& params)
 {
     std::vector<int> out;
@@ -441,53 +415,10 @@ bool ExplorerProps(const json& params, json& out, std::string& error)
 {
     const json path = PathArray(params);
     const std::string indicesLua = IndicesLua(PathIndices(params));
-    std::string code = kLuaResolvePrelude;
+    std::string code = EmbeddedScripts::Get(EmbeddedScripts::Id::BridgeResolvePath);
     code += "\nlocal path = " + path.dump() + "\n";
     code += "\nlocal indices = " + indicesLua + "\n";
-    code += R"LUA(
-local HS = game:GetService("HttpService")
-local inst = resolvePath(path, indices)
-if not inst then return HS:JSONEncode({ error = "Instance not found" }) end
-local out = {}
-local seen = {}
-local okp, props = pcall(function() return getproperties(inst) end)
-if okp and type(props) == "table" then
-    local names = {}
-    for k, _ in pairs(props) do
-        if type(k) == "string" and k ~= "Parent" then names[#names + 1] = k end
-    end
-    table.sort(names)
-    for _, n in ipairs(names) do
-        local v = props[n]
-        local t = typeof(v)
-        local item = { name = n, kind = t }
-        if t == "boolean" then item.value = v; item.text = tostring(v)
-        elseif t == "number" then item.value = v; item.text = tostring(v)
-        elseif t == "string" then item.value = v; item.text = v
-        elseif t == "Color3" then
-            local r = math.floor(v.R * 255 + 0.5)
-            local g = math.floor(v.G * 255 + 0.5)
-            local b = math.floor(v.B * 255 + 0.5)
-            item.value = string.format("#%02X%02X%02X", r, g, b)
-            item.text = item.value
-            item.rgb = { r, g, b }
-        else
-            local okv, txt = pcall(tostring, v)
-            item.value = okv and txt or t
-            item.text = item.value
-        end
-        out[#out + 1] = item
-        seen[n] = true
-    end
-end
-for _, n in ipairs({ "Name", "ClassName" }) do
-    if not seen[n] then
-        local okv, v = pcall(function() return inst[n] end)
-        if okv then out[#out + 1] = { name = n, kind = typeof(v), value = v, text = tostring(v) } end
-    end
-end
-return HS:JSONEncode({ name = inst.Name, class = inst.ClassName, full = inst:GetFullName(), props = out })
-)LUA";
+    code += EmbeddedScripts::Get(EmbeddedScripts::Id::BridgeExplorerProps);
     return RunLuaJson(code, out, error);
 }
 
@@ -521,23 +452,12 @@ bool ExplorerSetProperty(const json& params, json& out, std::string& error)
         return false;
     }
     const std::string indicesLua = IndicesLua(PathIndices(params));
-    std::string code = kLuaResolvePrelude;
+    std::string code = EmbeddedScripts::Get(EmbeddedScripts::Id::BridgeResolvePath);
     code += "\nlocal path = " + path.dump() + "\n";
     code += "\nlocal indices = " + indicesLua + "\n";
     code += "local propName = " + json(propName).dump() + "\n";
     code += "local expr = " + json(expr).dump() + "\n";
-    code += R"LUA(
-local HS = game:GetService("HttpService")
-local inst = resolvePath(path, indices)
-if not inst then return HS:JSONEncode({ error = "Instance not found" }) end
-local fn, loadErr = loadstring("return " .. expr)
-if not fn then return HS:JSONEncode({ error = "Invalid value: " .. tostring(loadErr) }) end
-local okv, val = pcall(fn)
-if not okv then return HS:JSONEncode({ error = "Invalid value: " .. tostring(val) }) end
-local ok, setErr = pcall(function() inst[propName] = val end)
-if not ok then return HS:JSONEncode({ error = tostring(setErr) }) end
-return HS:JSONEncode({ ok = true })
-)LUA";
+    code += EmbeddedScripts::Get(EmbeddedScripts::Id::BridgeExplorerSetProp);
     return RunLuaJson(code, out, error);
 }
 
@@ -550,17 +470,10 @@ bool ExplorerDelete(const json& params, json& out, std::string& error)
         return false;
     }
     const std::string indicesLua = IndicesLua(PathIndices(params));
-    std::string code = kLuaResolvePrelude;
+    std::string code = EmbeddedScripts::Get(EmbeddedScripts::Id::BridgeResolvePath);
     code += "\nlocal path = " + path.dump() + "\n";
     code += "\nlocal indices = " + indicesLua + "\n";
-    code += R"LUA(
-local HS = game:GetService("HttpService")
-local inst = resolvePath(path, indices)
-if not inst then return HS:JSONEncode({ error = "Instance not found" }) end
-local ok, msg = pcall(function() inst:Destroy() end)
-if not ok then return HS:JSONEncode({ error = tostring(msg) }) end
-return HS:JSONEncode({ ok = true })
-)LUA";
+    code += EmbeddedScripts::Get(EmbeddedScripts::Id::BridgeExplorerDelete);
     return RunLuaJson(code, out, error);
 }
 

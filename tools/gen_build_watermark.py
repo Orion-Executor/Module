@@ -51,6 +51,10 @@ SCRIPTS = [
     ("UiToolPick", "ui_tool_pick.lua"),
     ("ActorSignal", "actor_signal.lua"),
     ("ActorIsParallel", "actor_is_parallel.lua"),
+    ("BridgeResolvePath", "bridge_resolve_path.lua"),
+    ("BridgeExplorerProps", "bridge_explorer_props.lua"),
+    ("BridgeExplorerSetProp", "bridge_explorer_set_prop.lua"),
+    ("BridgeExplorerDelete", "bridge_explorer_delete.lua"),
 ]
 
 
