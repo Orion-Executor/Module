@@ -351,6 +351,15 @@ def static_checks() -> None:
     )
     embed_scripts_text = read_text(SRC / "core" / "embed" / "embedded_scripts.cpp")
     fs_text = read_text(SRC / "client" / "env" / "libs" / "filesystem" / "filesystem.cpp")
+    env_text = read_text(SRC / "client" / "env" / "env.cpp")
+    actor_text = read_text(SRC / "client" / "env" / "libs" / "actor" / "actor.cpp")
+    raw_lua_files = [
+        str(path.relative_to(ROOT))
+        for path in SRC.rglob("*")
+        if path.is_file()
+        and path.suffix in (".cpp", ".hpp", ".h", ".inl")
+        and ('R"LUA(' in read_text(path) or 'R"LUAU(' in read_text(path))
+    ]
     check(
         "embedded Lua scripts are build-time encrypted with watermark key",
         "OrionLuaBlobs" in generator_text
@@ -364,9 +373,13 @@ def static_checks() -> None:
         and "EmbeddedScripts::Get" in execution_text
         and "EmbeddedScripts::Get" in misc_text
         and "EmbeddedScripts::Get" in fs_text
-        and len(list(scripts_dir.glob("*.lua"))) >= 16
-        and all('R"LUA(' not in read_text(path) for path in (MCP_SERVER, SRC / "core" / "execution" / "execution.cpp", SRC / "client" / "env" / "libs" / "misc" / "misc.cpp", SRC / "client" / "env" / "libs" / "filesystem" / "filesystem.cpp")),
-        "embedded Lua source should live in scripts/*.lua and be decrypted from watermark-keyed blobs",
+        and "EmbeddedScripts::Get" in env_text
+        and "EmbeddedScripts::Get" in ui_text
+        and "EmbeddedScripts::Get" in actor_text
+        and len(list(scripts_dir.glob("*.lua"))) >= 31
+        and not raw_lua_files,
+        "all raw Lua literals should move to scripts/*.lua and decrypt from watermark blobs; left: "
+        + ", ".join(raw_lua_files),
     )
     pe_marker_text = read_text(SRC / "core" / "trust" / "pe_marker.cpp")
     verify_tool_text = read_text(ROOT / "tools" / "verify_release.py")

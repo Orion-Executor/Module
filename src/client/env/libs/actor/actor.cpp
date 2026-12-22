@@ -18,6 +18,7 @@
 #include "client/env/libs/script/script.hpp"
 #include "client/env/libs/signals/signals.hpp"
 #include "client/env/libs/websocket/websocket.hpp"
+#include "core/embed/embedded_scripts.hpp"
 #include "core/execution/execution.hpp"
 #include "core/globals.hpp"
 #include "core/roblox/offsets/update.hpp"
@@ -58,80 +59,7 @@ static lua_State* TryGetLuaStateSafe(uintptr_t ScriptContext, uintptr_t Instance
     }
 }
 
-static const char* actor_signal_src = R"LUA(
-local Signal = {}
-Signal.__index = Signal
-
-function Signal.new()
-    local self = setmetatable({}, Signal)
-    self._connections = {}
-    return self
-end
-
-function Signal:Connect(callback)
-    local connections = self._connections
-    local conn = { Connected = true, _connected = true, _callback = callback, _signal = self }
-    local function disconnect()
-        if not conn.Connected then return end
-        conn.Connected = false
-        conn._connected = false
-        for i = #connections, 1, -1 do
-            if connections[i] == conn then
-                table.remove(connections, i)
-                break
-            end
-        end
-    end
-    conn.Disconnect = disconnect
-    conn.Destroy = disconnect
-    table.insert(connections, conn)
-    return conn
-end
-
-function Signal:Once(callback)
-    local conn
-    conn = self:Connect(function(...)
-        if conn then conn:Disconnect() end
-        callback(...)
-    end)
-    return conn
-end
-
-function Signal:Fire(...)
-    local snapshot = table.clone(self._connections)
-    for i = 1, #snapshot do
-        local conn = snapshot[i]
-        if conn.Connected then
-            task.spawn(conn._callback, ...)
-        end
-    end
-end
-
-function Signal:Wait()
-    local thread = coroutine.running()
-    local conn
-    conn = self:Connect(function(...)
-        if conn then conn:Disconnect() end
-        if coroutine.status(thread) == "suspended" then
-            task.spawn(thread, ...)
-        end
-    end)
-    return coroutine.yield()
-end
-
-function Signal:DisconnectAll()
-    local connections = self._connections
-    for i = #connections, 1, -1 do
-        connections[i].Connected = false
-        connections[i]._connected = false
-        connections[i] = nil
-    end
-end
-
-Signal.Destroy = Signal.DisconnectAll
-Signal = Signal
-getgenv().Signal = Signal
-)LUA";
+// Embedded Lua source: EmbeddedScripts::Id::ActorSignal
 
 static inline bool signal_safe_read(const void* address, void* output, size_t size)
 {
@@ -161,34 +89,7 @@ namespace Actor
 static std::string s_isparallelBytecode;
 static bool s_isparallelBytecodeReady = false;
 
-static const char* isparallel_wrapper_src = R"LUA(
-local parallel_threads = setmetatable({}, { __mode = "k" })
-
-local ok1, _orig_desync = pcall(function()
-    return task.desynchronize
-end)
-local ok2, _orig_sync = pcall(function()
-    return task.synchronize
-end)
-
-if ok1 and _orig_desync then
-    task.desynchronize = function(...)
-        _orig_desync(...)
-        parallel_threads[coroutine.running()] = true
-    end
-end
-
-if ok2 and _orig_sync then
-    task.synchronize = function(...)
-        _orig_sync(...)
-        parallel_threads[coroutine.running()] = nil
-    end
-end
-
-isparallel = function()
-    return parallel_threads[coroutine.running()] == true
-end
-)LUA";
+// Embedded Lua source: EmbeddedScripts::Id::ActorIsParallel
 
 static void inject_isparallel_wrapper(lua_State* thread, lua_State* L)
 {
@@ -588,8 +489,9 @@ int run_on_actor(lua_State* L)
         }
     };
 
-    const std::string WrappedCode = "task = table.clone(task)\n" + std::string(actor_signal_src) + "\n" +
-                                    std::string(isparallel_wrapper_src) + "\n" + Code;
+    const std::string WrappedCode =
+        "task = table.clone(task)\n" + EmbeddedScripts::Get(EmbeddedScripts::Id::ActorSignal) + "\n" +
+        EmbeddedScripts::Get(EmbeddedScripts::Id::ActorIsParallel) + "\n" + Code;
     std::string Bytecode = Execution::CompileScript(WrappedCode);
     int LoadResult = luau_load(NL, "@Actor", Bytecode.c_str(), Bytecode.size(), 0);
     if (LoadResult == LUA_OK)

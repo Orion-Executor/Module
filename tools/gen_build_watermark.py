@@ -36,6 +36,21 @@ SCRIPTS = [
     ("PerfWrapper", "perf_wrapper.lua"),
     ("MessageBox", "message_box.lua"),
     ("DirectoryWatcher", "directory_watcher.lua"),
+    ("EnvSignal", "env_signal.lua"),
+    ("EnvWebsocket", "env_websocket.lua"),
+    ("EnvJson", "env_json.lua"),
+    ("EnvActorEvents", "env_actor_events.lua"),
+    ("EnvTimeFilter", "env_time_filter.lua"),
+    ("EnvOutput", "env_output.lua"),
+    ("EnvBanner", "env_banner.lua"),
+    ("EnvInput", "env_input.lua"),
+    ("EnvLoadedModules", "env_loaded_modules.lua"),
+    ("UiExplorer", "ui_explorer.lua"),
+    ("UiProperties", "ui_properties.lua"),
+    ("UiToolHelpers", "ui_tool_helpers.lua"),
+    ("UiToolPick", "ui_tool_pick.lua"),
+    ("ActorSignal", "actor_signal.lua"),
+    ("ActorIsParallel", "actor_is_parallel.lua"),
 ]
 
 

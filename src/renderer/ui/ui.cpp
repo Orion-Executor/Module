@@ -6,6 +6,7 @@
 #include "client/env/libs/script/script.hpp"
 #include "core/autoexec/autoexec.hpp"
 #include "core/diagnostics/log.hpp"
+#include "core/embed/embedded_scripts.hpp"
 #include "core/emulator/emu_bridge.hpp"
 #include "core/features/feature_gates.hpp"
 #include "core/globals.hpp"
@@ -3655,213 +3656,7 @@ int tree_build_lua(lua_State* L)
     if (!snap)
         return 0;
 
-    static const char* kExplorerScript = R"LUAU(
-local state = ...
-if type(state) ~= "table" then state = { ids = {}, next_id = 1 } end
-if type(state.ids) ~= "table" then state.ids = {} end
-if type(state.next_id) ~= "number" then state.next_id = 1 end
-local ids = state.ids
-local function get_instance_id(inst)
-    local id = ids[inst]
-    if id == nil then
-        id = state.next_id
-        state.next_id = id + 1
-        ids[inst] = id
-    end
-    return id
-end
-local MAX_RAW = 40000
-local MAX_NODES = 25000
-local raw, seen = {}, {}
-local truncated = false
-local function add_raw(inst)
-    if inst == nil then return end
-    local ok, is_inst = pcall(function() return typeof(inst) == "Instance" end)
-    if not ok or not is_inst then return end
-    if seen[inst] then return end
-    if #raw >= MAX_RAW then truncated = true; return end
-    seen[inst] = true
-    raw[#raw + 1] = inst
-end
-
-add_raw(game)
-local got_instances = false
-pcall(function()
-    if getinstances then
-        local arr = getinstances()
-        if arr then
-            got_instances = true
-            for _, inst in ipairs(arr) do add_raw(inst) end
-        end
-    end
-end)
-pcall(function()
-    if getnilinstances then
-        local arr = getnilinstances()
-        if arr then for _, inst in ipairs(arr) do add_raw(inst) end end
-    end
-end)
-
-local service_names = {
-    "Workspace", "Players", "Lighting", "ReplicatedFirst", "ReplicatedStorage",
-    "ServerScriptService", "ServerStorage", "StarterGui", "StarterPack", "StarterPlayer",
-    "Teams", "SoundService", "Chat", "TextChatService", "LocalizationService",
-    "PolicyService", "TestService", "MaterialService", "NetworkClient", "VirtualInputManager",
-    "GuiService", "RunService", "UserInputService", "ContextActionService", "ContentProvider",
-    "TeleportService", "HttpService", "MarketplaceService", "GroupService", "CollectionService",
-    "PathfindingService", "TweenService", "Debris", "LogService", "Stats", "VRService",
-    "HapticService", "BadgeService", "SocialService", "ExperienceService", "TextService",
-    "ProximityPromptService", "InsertService", "VoiceChatService", "CaptureService",
-    "ScriptContext", "ScriptProfilerService", "MicroProfilerService", "StudioService",
-    "AccountService", "MessageBusService", "OpenCloudService", "HttpRbxApiService",
-    "AvatarEditorService", "LinkingService", "FileManagerService", "BrowserService",
-    "NotificationService", "AdService", "AssetService", "CookiesService", "DataStoreService",
-    "JointsService", "KeyframeSequenceProvider", "Selection", "TimerService",
-    "TouchInputService", "OmniRecommendationsService", "AppUpdateService", "UGCValidationService"
-}
-local service_roots = {}
-for _, name in ipairs(service_names) do
-    pcall(function()
-        local service = game:GetService(name)
-        if service then
-            service_roots[#service_roots + 1] = service
-            add_raw(service)
-        end
-    end)
-end
-
-pcall(function()
-    local players = game:GetService("Players")
-    add_raw(players)
-    add_raw(players.LocalPlayer)
-    for _, plr in ipairs(players:GetPlayers()) do
-        add_raw(plr)
-        for _, d in ipairs(plr:GetDescendants()) do add_raw(d) end
-    end
-end)
-
--- getinstances() only knows instances the executor has already handed out as
--- userdata, so walk the real service trees as well; add_raw dedups by instance.
-for _, root in ipairs(service_roots) do
-    if #raw < MAX_RAW then
-        pcall(function()
-            for _, d in ipairs(root:GetDescendants()) do add_raw(d) end
-        end)
-    end
-end
-
-if not got_instances then
-    pcall(function()
-        for _, inst in ipairs(game:GetDescendants()) do add_raw(inst) end
-    end)
-end
-
-local nodes = {}
-local by_inst = {}
-local function ensure_node(inst)
-    local idx = by_inst[inst]
-    if idx then return idx end
-    if #nodes >= MAX_NODES then truncated = true; return nil end
-    local name, cls = "Instance", "Instance"
-    pcall(function() name = tostring(inst.Name) end)
-    pcall(function() cls = tostring(inst.ClassName) end)
-    idx = #nodes + 1
-    by_inst[inst] = idx
-    nodes[idx] = {name = name, cls = cls, parent = 0, inst = inst, id = get_instance_id(inst)}
-    return idx
-end
-
-local root_idx = ensure_node(game)
-for i = 1, #raw do
-    local inst = raw[i]
-    local idx = ensure_node(inst)
-    if idx then
-        local cur_inst = inst
-        local cur_idx = idx
-        local depth = 0
-        while depth < 64 do
-            local ok, parent = pcall(function() return cur_inst.Parent end)
-            if not ok or parent == nil then break end
-            local pidx = by_inst[parent]
-            if not pidx then pidx = ensure_node(parent) end
-            if not pidx then break end
-            nodes[cur_idx].parent = pidx
-            if pidx == cur_idx then nodes[cur_idx].parent = 0; break end
-            cur_inst = parent
-            cur_idx = pidx
-            depth = depth + 1
-        end
-    end
-end
-
-local children = {}
-for i = 1, #nodes do children[i] = {} end
-for i = 1, #nodes do
-    if i ~= root_idx then
-        local p = nodes[i].parent
-        if p > 0 and p ~= i and children[p] then
-            children[p][#children[p] + 1] = i
-        end
-    end
-end
-local root_service_order = {
-    "Workspace", "Players", "Lighting", "MaterialService", "NetworkClient",
-    "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService", "ServerStorage",
-    "StarterGui", "StarterPack", "StarterPlayer", "Teams", "SoundService", "Chat",
-    "TextChatService", "LocalizationService"
-}
-local service_priority = {}
-for i, name in ipairs(root_service_order) do
-    service_priority[name] = i
-end
-local next_priority = #root_service_order + 1
-for _, name in ipairs(service_names) do
-    if not service_priority[name] then
-        service_priority[name] = next_priority
-        next_priority = next_priority + 1
-    end
-end
-
-for i = 1, #nodes do
-    local is_root = (i == root_idx)
-    table.sort(children[i], function(a, b)
-        if is_root then
-            local pa, pb = service_priority[nodes[a].name], service_priority[nodes[b].name]
-            if pa and pb then
-                if pa ~= pb then return pa < pb end
-            elseif pa then
-                return true
-            elseif pb then
-                return false
-            end
-        end
-        local an, bn = string.lower(nodes[a].name), string.lower(nodes[b].name)
-        if an == bn then
-            local ac, bc = string.lower(nodes[a].cls), string.lower(nodes[b].cls)
-            if ac == bc then return a < b end
-            return ac < bc
-        end
-        return an < bn
-    end)
-end
-
-local out = {}
-local count = 0
-local function emit(idx, parent_out)
-    if count >= MAX_NODES then truncated = true; return end
-    local n = nodes[idx]
-    count = count + 1
-    local my = count
-    out[my] = {n.name, n.cls, parent_out, n.inst, n.id}
-    local kids = children[idx]
-    for j = 1, #kids do
-        if count >= MAX_NODES then truncated = true; break end
-        emit(kids[j], my)
-    end
-end
-emit(root_idx, 0)
-return out, truncated
-)LUAU";
+    // Embedded Lua source: EmbeddedScripts::Id::UiExplorer
 
     const int top = lua_gettop(L);
     lua_getglobal(L, "loadstring");
@@ -3871,7 +3666,8 @@ return out, truncated
         lua_settop(L, top);
         return 0;
     }
-    lua_pushlstring(L, kExplorerScript, strlen(kExplorerScript));
+    const std::string& explorerSource = EmbeddedScripts::Get(EmbeddedScripts::Id::UiExplorer);
+    lua_pushlstring(L, explorerSource.data(), explorerSource.size());
     lua_pushstring(L, "explorer_snapshot");
     if (lua_pcall(L, 2, 1, 0) != LUA_OK)
     {
@@ -4068,145 +3864,7 @@ int explorer_collect_props_lua(lua_State* L)
     if (!out)
         return 0;
 
-    static const char* kPropsScript = R"LUAU(
-local inst = ...
-local skip
-if inst.ClassName == "DataModel" then
-    -- Reading these on the client only spams the developer console.
-    skip = {
-        PrivateServerId = true,
-        PrivateServerOwnerId = true,
-        VIPServerId = true,
-        VIPServerOwnerId = true,
-    }
-end
-local props = getproperties(inst, skip)
-if type(props) ~= "table" then return {} end
-
-local function fmt_num(n)
-    if type(n) ~= "number" then return tostring(n) end
-    if n ~= n then return "0/0" end
-    if n == math.huge then return "math.huge" end
-    if n == -math.huge then return "-math.huge" end
-    return string.format("%.14g", n)
-end
-
-local function fmt_tuple(...)
-    local parts = table.pack(...)
-    local out = {}
-    for i = 1, parts.n do out[i] = fmt_num(parts[i]) end
-    return table.concat(out, ", ")
-end
-
-local function fmt_hex(c)
-    local function ch(x) return math.clamp(math.floor(x * 255 + 0.5), 0, 255) end
-    return string.format("#%02X%02X%02X", ch(c.R), ch(c.G), ch(c.B))
-end
-
-local function serialize(v)
-    local tv = typeof(v)
-    if tv == "function" or tv == "thread" or tv == "RBXScriptSignal" or tv == "RBXScriptConnection" then
-        return nil
-    end
-    if tv == "boolean" then return tostring(v), 3, v and 1 or 0, tostring(v) end
-    if tv == "string" then
-        local shown = v:gsub("\r", ""):gsub("\n.*", " ...")
-        return string.format("%q", v), 2, 0, shown
-    end
-    if tv == "number" then return fmt_num(v), 1, 0, fmt_num(v) end
-    if tv == "Vector3" then
-        local t = "Vector3.new(" .. fmt_tuple(v.X, v.Y, v.Z) .. ")"
-        return t, 1, 0, fmt_tuple(v.X, v.Y, v.Z)
-    end
-    if tv == "Vector2" then
-        local t = "Vector2.new(" .. fmt_tuple(v.X, v.Y) .. ")"
-        return t, 1, 0, fmt_tuple(v.X, v.Y)
-    end
-    if tv == "Vector3int16" then
-        local t = "Vector3int16.new(" .. tostring(v.X) .. ", " .. tostring(v.Y) .. ", " .. tostring(v.Z) .. ")"
-        return t, 1, 0, tostring(v.X) .. ", " .. tostring(v.Y) .. ", " .. tostring(v.Z)
-    end
-    if tv == "Vector2int16" then
-        local t = "Vector2int16.new(" .. tostring(v.X) .. ", " .. tostring(v.Y) .. ")"
-        return t, 1, 0, tostring(v.X) .. ", " .. tostring(v.Y)
-    end
-    if tv == "Color3" then
-        local t = "Color3.new(" .. fmt_tuple(v.R, v.G, v.B) .. ")"
-        return t, 1, 0, fmt_hex(v)
-    end
-    if tv == "BrickColor" then
-        return "BrickColor.new(" .. string.format("%q", v.Name) .. ")", 1, 0, v.Name
-    end
-    if tv == "CFrame" then
-        local x, y, z, r00, r01, r02, r10, r11, r12, r20, r21, r22 = v:GetComponents()
-        return "CFrame.new(" .. fmt_num(x) .. ", " .. fmt_num(y) .. ", " .. fmt_num(z) .. ", " ..
-            fmt_num(r00) .. ", " .. fmt_num(r01) .. ", " .. fmt_num(r02) .. ", " ..
-            fmt_num(r10) .. ", " .. fmt_num(r11) .. ", " .. fmt_num(r12) .. ", " ..
-            fmt_num(r20) .. ", " .. fmt_num(r21) .. ", " .. fmt_num(r22) .. ")", 1, 0,
-            fmt_tuple(x, y, z)
-    end
-    if tv == "UDim" then
-        local t = "UDim.new(" .. fmt_tuple(v.Scale, v.Offset) .. ")"
-        return t, 1, 0, fmt_tuple(v.Scale, v.Offset)
-    end
-    if tv == "UDim2" then
-        local t = "UDim2.new(" .. fmt_tuple(v.X.Scale, v.X.Offset, v.Y.Scale, v.Y.Offset) .. ")"
-        return t, 1, 0, fmt_tuple(v.X.Scale, v.X.Offset, v.Y.Scale, v.Y.Offset)
-    end
-    if tv == "NumberRange" then
-        local t = "NumberRange.new(" .. fmt_tuple(v.Min, v.Max) .. ")"
-        return t, 1, 0, fmt_tuple(v.Min, v.Max)
-    end
-    if tv == "Rect" then
-        local t = "Rect.new(" .. fmt_tuple(v.Min.X, v.Min.Y, v.Max.X, v.Max.Y) .. ")"
-        return t, 1, 0, fmt_tuple(v.Min.X, v.Min.Y, v.Max.X, v.Max.Y)
-    end
-    if tv == "Ray" then
-        return "Ray.new(" .. fmt_num(v.Origin.X) .. ", " .. fmt_num(v.Origin.Y) .. ", " .. fmt_num(v.Origin.Z) .. ", " ..
-            fmt_num(v.Direction.X) .. ", " .. fmt_num(v.Direction.Y) .. ", " .. fmt_num(v.Direction.Z) .. ")", 1, 0,
-            fmt_tuple(v.Origin.X, v.Origin.Y, v.Origin.Z) .. " -> " ..
-            fmt_tuple(v.Direction.X, v.Direction.Y, v.Direction.Z)
-    end
-    if tv == "EnumItem" then
-        local enum_type = tostring(v.EnumType):gsub("^Enum%.", "")
-        return "Enum." .. enum_type .. "." .. tostring(v.Name), 1, 0, tostring(v.Name)
-    end
-    if tv == "Font" then
-        local weight = tostring(v.Weight):gsub("^Enum%.FontWeight%.", "")
-        local style = tostring(v.Style):gsub("^Enum%.FontStyle%.", "")
-        local t = "Font.new(" .. string.format("%q", tostring(v.Family)) .. ", Enum.FontWeight." .. weight ..
-            ", Enum.FontStyle." .. style .. ")"
-        return t, 1, 0, tostring(v.Family)
-    end
-    if tv == "Instance" then
-        local ok, path = pcall(function() return v:GetFullName() end)
-        if ok and type(path) == "string" then return path, 0, 0, path end
-        return tostring(v), 0, 0, tostring(v)
-    end
-    local ok, text = pcall(tostring, v)
-    if ok and type(text) == "string" then return text, 0, 0, text end
-    return nil
-end
-
-local out = {}
-for name, value in pairs(props) do
-    local ignored = inst.ClassName == "DataModel" and
-        (name == "PrivateServerId" or name == "PrivateServerOwnerId" or name == "VIPServerId" or
-         name == "VIPServerOwnerId")
-    if not ignored then
-        local ok, text, kind, bval, disp = pcall(serialize, value)
-        if ok and type(text) == "string" then
-            out[#out + 1] = { tostring(name), text, kind or 0, bval or 0, disp or text }
-        end
-    end
-end
-table.sort(out, function(a, b)
-    local a_edit, b_edit = a[3] ~= 0, b[3] ~= 0
-    if a_edit ~= b_edit then return a_edit end
-    return a[1] < b[1]
-end)
-return out
-)LUAU";
+    // Embedded Lua source: EmbeddedScripts::Id::UiProperties
 
     const int top = lua_gettop(L);
     if (!explorer_push_ref(L, out->generation, out->node_id))
@@ -4226,7 +3884,8 @@ return out
         lua_settop(L, top);
         return 0;
     }
-    lua_pushlstring(L, kPropsScript, strlen(kPropsScript));
+    const std::string& propertiesSource = EmbeddedScripts::Get(EmbeddedScripts::Id::UiProperties);
+    lua_pushlstring(L, propertiesSource.data(), propertiesSource.size());
     lua_pushstring(L, "explorer_properties");
     if (lua_pcall(L, 2, 1, 0) != LUA_OK)
     {
@@ -4541,86 +4200,7 @@ void explorer_queue_delete(uint64_t generation, int node_id, std::string name)
         });
 }
 
-const char* kToolLuaHelpers = R"LUAU(
-local function get_cam()
-    local ok, cam = pcall(function() return workspace.CurrentCamera end)
-    if ok then return cam end
-    return nil
-end
-local function get_cf(o)
-    if not o then return nil end
-    local ok, cf = pcall(function() return o.CFrame end)
-    if ok and typeof(cf) == "CFrame" then return cf end
-    local ok2, piv = pcall(function() return o:GetPivot() end)
-    if ok2 and typeof(piv) == "CFrame" then return piv end
-    return nil
-end
-local function set_cf(o, cf)
-    if not o or not cf then return end
-    local ok = pcall(function() o.CFrame = cf end)
-    if not ok then pcall(function() o:PivotTo(cf) end) end
-end
-local function make_state(o)
-    local cam = get_cam()
-    if not o or not cam then return { has_target = false } end
-    local cf = get_cf(o)
-    if not cf then return { has_target = false } end
-    local pos = cf.Position
-    local okp, sv, von = pcall(function() return cam:WorldToViewportPoint(pos) end)
-    if not okp or not sv then return { has_target = false } end
-    local cam_pos = cam.CFrame.Position
-    local dist = (pos - cam_pos).Magnitude
-    local world_len = math.clamp(dist * 0.16, 1.5, 18)
-    local function proj(v)
-        local ok, p = pcall(function() return cam:WorldToViewportPoint(v) end)
-        if not ok or not p then return 0, 0 end
-        return p.X, p.Y
-    end
-    local x1, y1 = proj(pos + Vector3.new(world_len, 0, 0))
-    local x2, y2 = proj(pos + Vector3.new(0, world_len, 0))
-    local x3, y3 = proj(pos + Vector3.new(0, 0, world_len))
-    local ring_x = {}
-    local ring_y = {}
-    local ring_r = world_len * 1.05
-    for a = 1, 3 do
-        local u, v
-        if a == 1 then
-            u = Vector3.new(0, 1, 0)
-            v = Vector3.new(0, 0, 1)
-        elseif a == 2 then
-            u = Vector3.new(1, 0, 0)
-            v = Vector3.new(0, 0, 1)
-        else
-            u = Vector3.new(1, 0, 0)
-            v = Vector3.new(0, 1, 0)
-        end
-        local rx = {}
-        local ry = {}
-        for i = 0, 15 do
-            local ang = (i / 16.0) * 6.2831853
-            local pt = pos + u * (math.cos(ang) * ring_r) + v * (math.sin(ang) * ring_r)
-            local px, py = proj(pt)
-            rx[#rx + 1] = px
-            ry[#ry + 1] = py
-        end
-        ring_x[a] = rx
-        ring_y[a] = ry
-    end
-    return {
-        has_target = true,
-        class_name = tostring(o.ClassName),
-        sx = sv.X,
-        sy = sv.Y,
-        on = von and sv.Z > 0,
-        x1 = x1, y1 = y1,
-        x2 = x2, y2 = y2,
-        x3 = x3, y3 = y3,
-        ring_x = ring_x,
-        ring_y = ring_y,
-        world_len = world_len,
-    }
-end
-)LUAU";
+// Embedded Lua source: EmbeddedScripts::Id::UiToolHelpers
 
 const char* kToolPollBody = "local inst = ...\nreturn make_state(inst)";
 
@@ -4669,39 +4249,7 @@ const char* kToolScaleBody =
     "end\n"
     "return make_state(inst)";
 
-const char* kToolPickBody = R"LUAU(
-local mx, my, state = ...
-local cam = get_cam()
-if not cam then return nil, { picked = false } end
-local ok, ray = pcall(function() return cam:ViewportPointToRay(mx, my) end)
-if not ok or not ray then return nil, { picked = false } end
-local found = nil
-pcall(function()
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = {}
-    local res = workspace:Raycast(ray.Origin, ray.Direction * 5000, params)
-    if res then found = res.Instance end
-end)
-if not found then
-    pcall(function()
-        local part = workspace:FindPartOnRay(Ray.new(ray.Origin, ray.Direction * 5000))
-        if part then found = part end
-    end)
-end
-if not found then return nil, { picked = false } end
-local st = make_state(found)
-st.picked = true
-st.has_target = true
-st.full_name = tostring(found:GetFullName())
-st.class_name = tostring(found.ClassName)
-st.instance_id = 0
-if type(state) == "table" and type(state.ids) == "table" then
-    local id = state.ids[found]
-    if type(id) == "number" then st.instance_id = id end
-end
-return found, st
-)LUAU";
+// Embedded Lua source: EmbeddedScripts::Id::UiToolPick
 
 bool tool_push_selected(lua_State* L)
 {
@@ -4802,7 +4350,7 @@ bool tool_load_script(lua_State* L, int script_id, const char* body)
         return true;
     lua_settop(L, top);
 
-    const std::string source = std::string(kToolLuaHelpers) + body;
+    const std::string source = EmbeddedScripts::Get(EmbeddedScripts::Id::UiToolHelpers) + body;
     lua_getglobal(L, "loadstring");
     if (!lua_isfunction(L, -1))
     {
@@ -5087,7 +4635,7 @@ void tool_queue_pick(float mx, float my)
             if (g_tool_selection_epoch.load(std::memory_order_relaxed) != token)
                 return;
             const int top = lua_gettop(L);
-            if (tool_load_script(L, 5, kToolPickBody))
+            if (tool_load_script(L, 5, EmbeddedScripts::Get(EmbeddedScripts::Id::UiToolPick).c_str()))
             {
                 lua_pushnumber(L, mx);
                 lua_pushnumber(L, my);
