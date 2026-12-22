@@ -9,9 +9,9 @@
 #define CPPHTTPLIB_MBEDTLS_SUPPORT
 #define CPPHTTPLIB_USE_NON_BLOCKING_GETADDRINFO
 #include "core/diagnostics/health.hpp"
-#include "core/embed/embedded_scripts.hpp"
 #include "core/diagnostics/log.hpp"
 #include "core/diagnostics/secure_file.hpp"
+#include "core/embed/embedded_scripts.hpp"
 #include "core/features/feature_gates.hpp"
 #include "core/instances/instance_manager.hpp"
 #include "core/module_info.hpp"
@@ -703,8 +703,8 @@ bool RunTool(const ToolDef& tool, const json& arguments, std::string& text)
     {
         const bool last = std::chrono::steady_clock::now() >= deadline;
         std::string pollOut;
-        if (!CallLua(EmbeddedScripts::Get(EmbeddedScripts::Id::JobPoll),
-                         {LuaArg::Int(id), LuaArg::Int(last ? 1 : 0)}, pollOut, 10000))
+        if (!CallLua(EmbeddedScripts::Get(EmbeddedScripts::Id::JobPoll), {LuaArg::Int(id), LuaArg::Int(last ? 1 : 0)},
+                     pollOut, 10000))
         {
             text = pollOut;
             return false;
