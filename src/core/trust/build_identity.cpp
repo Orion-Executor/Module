@@ -24,8 +24,8 @@ uint32_t ComputePartsChecksum()
     uint32_t checksum = 0x9E3779B9u;
     for (int i = 0; i < 8; ++i)
     {
-        checksum = ((checksum ^ OrionWatermark::Parts[i]) * 16777619u + static_cast<uint32_t>(i) * 0x45D9F3Bu) &
-                   0xFFFFFFFFu;
+        checksum =
+            ((checksum ^ OrionWatermark::Parts[i]) * 16777619u + static_cast<uint32_t>(i) * 0x45D9F3Bu) & 0xFFFFFFFFu;
     }
     return checksum;
 }
@@ -129,8 +129,7 @@ std::string VersionWithBuild()
 
 uint32_t ProtocolSalt()
 {
-    return (OrionWatermark::Parts[4] ^ (OrionWatermark::Parts[5] << 1) ^ OrionWatermark::BrandTag) &
-           0xFFFFFFFFu;
+    return (OrionWatermark::Parts[4] ^ (OrionWatermark::Parts[5] << 1) ^ OrionWatermark::BrandTag) & 0xFFFFFFFFu;
 }
 
 std::string Details()
