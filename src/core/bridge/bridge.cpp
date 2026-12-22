@@ -199,7 +199,14 @@ json StateJson()
         {"version", ModuleInfo::Version},
         {"brand", ModuleInfo::BrandTitle},
         {"pid", GetCurrentProcessId()},
-        {"self", {{"id", self.id}, {"ordinal", self.ordinal}, {"username", self.username}, {"placeId", self.placeId}, {"jobId", self.jobId}, {"pid", self.pid}, {"port", self.port}}},
+        {"self",
+         {{"id", self.id},
+          {"ordinal", self.ordinal},
+          {"username", self.username},
+          {"placeId", self.placeId},
+          {"jobId", self.jobId},
+          {"pid", self.pid},
+          {"port", self.port}}},
         {"settings", SettingsJson()},
         {"update", update},
         {"emulatorAttached", EmuBridge::Api() != nullptr},
@@ -209,14 +216,8 @@ json StateJson()
 json InstanceInfoJson(const Instances::InstanceInfo& info)
 {
     return json{
-        {"id", info.id},
-        {"pid", info.pid},
-        {"port", info.port},
-        {"createdMs", info.createdMs},
-        {"ordinal", info.ordinal},
-        {"isSelf", info.isSelf},
-        {"username", info.username},
-        {"placeId", info.placeId},
+        {"id", info.id},           {"pid", info.pid},       {"port", info.port},         {"createdMs", info.createdMs},
+        {"ordinal", info.ordinal}, {"isSelf", info.isSelf}, {"username", info.username}, {"placeId", info.placeId},
         {"jobId", info.jobId},
     };
 }
@@ -257,14 +258,9 @@ json BatchJson(const Instances::DispatchBatch& b)
         });
     }
     return json{
-        {"batchId", b.batchId},
-        {"mode", ModeLabel(b.mode)},
-        {"targetCount", b.targetCount},
-        {"payloadBytes", b.payloadBytes},
-        {"startedMs", b.startedMs},
-        {"finishedMs", b.finishedMs},
-        {"finished", b.finished()},
-        {"instances", instances},
+        {"batchId", b.batchId},           {"mode", ModeLabel(b.mode)}, {"targetCount", b.targetCount},
+        {"payloadBytes", b.payloadBytes}, {"startedMs", b.startedMs},  {"finishedMs", b.finishedMs},
+        {"finished", b.finished()},       {"instances", instances},
     };
 }
 
@@ -620,7 +616,8 @@ std::string UrlEncodeComponent(const std::string& value)
     out.reserve(value.size() * 3);
     for (const unsigned char c : value)
     {
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~')
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+            c == '.' || c == '~')
             out.push_back(static_cast<char>(c));
         else
         {
@@ -638,7 +635,8 @@ bool BrowserFetchScriptBlox(const std::string& query, int page, json& out, std::
     if (query.empty())
         url = "https://scriptblox.com/api/script/fetch?page=" + std::to_string(page);
     else
-        url = "https://scriptblox.com/api/script/search?q=" + UrlEncodeComponent(query) + "&page=" + std::to_string(page) + "&mode=free";
+        url = "https://scriptblox.com/api/script/search?q=" + UrlEncodeComponent(query) +
+              "&page=" + std::to_string(page) + "&mode=free";
 
     const cpr::Response response = cpr::Get(
         cpr::Url{url},
@@ -665,7 +663,8 @@ bool BrowserFetchScriptBlox(const std::string& query, int page, json& out, std::
         return false;
     }
     const auto resultIt = root.find("result");
-    if (resultIt == root.end() || !resultIt->is_object() || !resultIt->contains("scripts") || !(*resultIt)["scripts"].is_array())
+    if (resultIt == root.end() || !resultIt->is_object() || !resultIt->contains("scripts") ||
+        !(*resultIt)["scripts"].is_array())
     {
         error = "ScriptBlox returned no results";
         return false;
@@ -851,10 +850,13 @@ json Dispatch(const std::string& method, const json& params, bool& ok, std::stri
         {
             // Matches the internal UI's Unload button (exit(0)). Delay briefly
             // so the bridge HTTP response reaches the UI before the process exits.
-            std::thread([] {
-                std::this_thread::sleep_for(std::chrono::milliseconds(350));
-                ExitProcess(0);
-            }).detach();
+            std::thread(
+                []
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(350));
+                    ExitProcess(0);
+                })
+                .detach();
             return json{{"ok", true}};
         }
 
@@ -931,8 +933,8 @@ json Dispatch(const std::string& method, const json& params, bool& ok, std::stri
         }
         if (method == "autoexec.toggle")
         {
-            const bool result = AutoExec::SetScriptEnabled(params.value("fullPath", std::string{}),
-                                                           params.value("enabled", true));
+            const bool result =
+                AutoExec::SetScriptEnabled(params.value("fullPath", std::string{}), params.value("enabled", true));
             return json{{"ok", result}};
         }
         if (method == "autoexec.save")
@@ -961,9 +963,11 @@ json Dispatch(const std::string& method, const json& params, bool& ok, std::stri
             json services = json::array();
             json functions = json::array();
             for (const char* name : BlockList::Services())
-                services.push_back(json{{"name", name ? name : ""}, {"blocked", BlockList::IsServiceBlocked(name ? name : "")}});
+                services.push_back(
+                    json{{"name", name ? name : ""}, {"blocked", BlockList::IsServiceBlocked(name ? name : "")}});
             for (const char* name : BlockList::Functions())
-                functions.push_back(json{{"name", name ? name : ""}, {"blocked", BlockList::IsFunctionBlocked(name ? name : "")}});
+                functions.push_back(
+                    json{{"name", name ? name : ""}, {"blocked", BlockList::IsFunctionBlocked(name ? name : "")}});
             return json{{"schema", status.schemaVersion},
                         {"migrated", status.migrated},
                         {"note", status.note},
@@ -1024,25 +1028,28 @@ json Dispatch(const std::string& method, const json& params, bool& ok, std::stri
             }
             if (!consoleWorker.exchange(true, std::memory_order_acq_rel))
             {
-                std::thread([]() {
-                    for (;;)
+                std::thread(
+                    []()
                     {
-                        int want = -1;
+                        for (;;)
                         {
-                            std::lock_guard<std::mutex> lock(consoleMutex);
-                            want = consoleDesired;
-                            consoleDesired = -1;
-                            if (want < 0)
+                            int want = -1;
                             {
-                                consoleWorker.store(false, std::memory_order_release);
-                                return;
+                                std::lock_guard<std::mutex> lock(consoleMutex);
+                                want = consoleDesired;
+                                consoleDesired = -1;
+                                if (want < 0)
+                                {
+                                    consoleWorker.store(false, std::memory_order_release);
+                                    return;
+                                }
                             }
+                            const orion::emu_api::Api* current = EmuBridge::Api();
+                            if (current && current->console)
+                                current->console(want);
                         }
-                        const orion::emu_api::Api* current = EmuBridge::Api();
-                        if (current && current->console)
-                            current->console(want);
-                    }
-                }).detach();
+                    })
+                    .detach();
             }
             return json{{"result", open ? 1 : 0}, {"pending", true}};
         }
@@ -1110,7 +1117,8 @@ json Dispatch(const std::string& method, const json& params, bool& ok, std::stri
             const size_t start = list.size() > 50 ? list.size() - 50 : 0;
             for (size_t i = start; i < list.size(); ++i)
                 batches.push_back(BatchJson(list[i]));
-            return json{{"self", InstanceInfoJson(Instances::GetSelf())}, {"instances", instances}, {"batches", batches}};
+            return json{
+                {"self", InstanceInfoJson(Instances::GetSelf())}, {"instances", instances}, {"batches", batches}};
         }
         if (method == "dispatch.exec")
         {
@@ -1270,9 +1278,11 @@ void HandlePost(const httplib::Request& req, httplib::Response& res)
     const json params = body.contains("params") && body["params"].is_object() ? body["params"] : json::object();
     json result = Dispatch(body["method"].get<std::string>(), params, ok, error);
     if (ok)
-        res.set_content(json{{"ok", true}, {"result", result}}.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+        res.set_content(json{{"ok", true}, {"result", result}}.dump(-1, ' ', false, json::error_handler_t::replace),
+                        "application/json");
     else
-        res.set_content(json{{"ok", false}, {"error", error}}.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+        res.set_content(json{{"ok", false}, {"error", error}}.dump(-1, ' ', false, json::error_handler_t::replace),
+                        "application/json");
 }
 
 void ServerThread()

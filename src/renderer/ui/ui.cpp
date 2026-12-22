@@ -5308,8 +5308,8 @@ bool explorer_context_menu(const tree_node_t& node, float scale, std::string& se
 
 bool module::core::graphics::ui::c_ui::has_persistent_overlay()
 {
-    const bool any_tool = g_editor_tool != editor_tool_t::none ||
-                          g_external_tool_request.load(std::memory_order_acquire) != 4;
+    const bool any_tool =
+        g_editor_tool != editor_tool_t::none || g_external_tool_request.load(std::memory_order_acquire) != 4;
     return any_tool || g_property_window_count.load(std::memory_order_relaxed) > 0 ||
            g_script_window_count.load(std::memory_order_relaxed) > 0;
 }
@@ -5352,8 +5352,7 @@ std::string external_lua_escape(const std::string& value)
     return out;
 }
 
-void external_tool_select_path(const std::vector<std::string>& parts, const std::vector<int>& indices,
-                               uint64_t token)
+void external_tool_select_path(const std::vector<std::string>& parts, const std::vector<int>& indices, uint64_t token)
 {
     module::core::graphics::ui::c_ui::queue_callback(
         [parts, indices, token](lua_State* L)
@@ -5371,20 +5370,22 @@ void external_tool_select_path(const std::vector<std::string>& parts, const std:
             src += "}\nlocal indices = {";
             for (const int idx : indices)
                 src += std::to_string(idx) + ",";
-            src +=
-                "}\nlocal cur = game\n"
-                "for i, name in ipairs(parts) do\n"
-                "if not (cur == game and name == \"game\") then\n"
-                "local nxt = nil\n"
-                "local want = indices[i]\n"
-                "if want then local okk, kids = pcall(function() return cur:GetChildren() end); if okk and type(kids) == \"table\" then local cand = kids[want + 1]; if cand and cand.Name == name then nxt = cand end end end\n"
-                "if not nxt then nxt = cur:FindFirstChild(name) end\n"
-                "if not nxt and cur == game then local ok, svc = pcall(game.GetService, game, name); if ok then nxt = svc end end\n"
-                "if not nxt then cur = nil; break end\n"
-                "cur = nxt\n"
-                "end\n"
-                "end\n"
-                "return cur";
+            src += "}\nlocal cur = game\n"
+                   "for i, name in ipairs(parts) do\n"
+                   "if not (cur == game and name == \"game\") then\n"
+                   "local nxt = nil\n"
+                   "local want = indices[i]\n"
+                   "if want then local okk, kids = pcall(function() return cur:GetChildren() end); if okk and "
+                   "type(kids) == \"table\" then local cand = kids[want + 1]; if cand and cand.Name == name then nxt = "
+                   "cand end end end\n"
+                   "if not nxt then nxt = cur:FindFirstChild(name) end\n"
+                   "if not nxt and cur == game then local ok, svc = pcall(game.GetService, game, name); if ok then nxt "
+                   "= svc end end\n"
+                   "if not nxt then cur = nil; break end\n"
+                   "cur = nxt\n"
+                   "end\n"
+                   "end\n"
+                   "return cur";
             lua_getglobal(L, "loadstring");
             if (lua_isfunction(L, -1))
             {
