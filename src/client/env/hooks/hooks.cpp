@@ -200,9 +200,12 @@ static const std::unordered_set<std::string_view> blocked_services(blocked_servi
 
 namespace
 {
+constexpr int kBlockListSchemaVersion = 4;
+
 std::shared_mutex g_blockListMutex;
 std::set<std::string, std::less<>> g_disabled_funcs;
 std::set<std::string, std::less<>> g_disabled_services;
+BlockList::Status g_blockListStatus;
 
 // Only entries that can hurt the user start blocked: sandbox escapes, purchases,
 // credential and token access, local file reads/writes, screen capture, browser
@@ -289,7 +292,7 @@ void SaveBlockListConfigLocked()
     try
     {
         nlohmann::json root;
-        root["schema"] = 4;
+        root["schema"] = kBlockListSchemaVersion;
         root["disabled_functions"] = nlohmann::json::array();
         for (const auto& name : g_disabled_funcs)
             root["disabled_functions"].push_back(name);
@@ -314,7 +317,9 @@ void LoadBlockListConfig()
     g_disabled_funcs.clear();
     g_disabled_services.clear();
 
-    int schema_version = 0;
+    BlockList::Status status;
+    status.schemaVersion = kBlockListSchemaVersion;
+    int loaded_schema = kBlockListSchemaVersion;
     const auto path = BlockListConfigPath();
     if (!path.empty())
     {
@@ -323,57 +328,187 @@ void LoadBlockListConfig()
             std::ifstream in(path, std::ios::binary);
             if (in)
             {
-                const auto root = nlohmann::json::parse(in);
-                schema_version = root.value("schema", 0);
-                const auto load = [](const nlohmann::json& value, std::set<std::string, std::less<>>& target)
+                nlohmann::json root;
+                try
                 {
-                    if (!value.is_array())
-                        return;
-                    for (const auto& item : value)
-                        if (item.is_string())
-                            target.insert(item.get<std::string>());
-                };
-                if (root.contains("disabled_functions"))
-                    load(root["disabled_functions"], g_disabled_funcs);
-                if (root.contains("disabled_services"))
-                    load(root["disabled_services"], g_disabled_services);
+                    root = nlohmann::json::parse(in);
+                }
+                catch (...)
+                {
+                    status.hadInvalid = true;
+                    status.note = "invalid JSON; defaults applied";
+                    root = nlohmann::json();
+                }
+
+                if (!root.is_null())
+                {
+                    if (!root.is_object())
+                    {
+                        status.hadInvalid = true;
+                        status.note = "root is not an object; defaults applied";
+                    }
+                    else
+                    {
+                        loaded_schema = root.value("schema", 0);
+                        if (loaded_schema < 0 || loaded_schema > kBlockListSchemaVersion)
+                        {
+                            status.incompatible = true;
+                            status.hadInvalid = true;
+                            status.schemaVersion = loaded_schema;
+                            status.note = "unsupported schema " + std::to_string(loaded_schema) +
+                                          " (supported " + std::to_string(kBlockListSchemaVersion) +
+                                          "); file left untouched";
+                        }
+                        else
+                        {
+                            const auto load = [&](const nlohmann::json& value,
+                                                  std::set<std::string, std::less<>>& target)
+                            {
+                                if (!value.is_array())
+                                {
+                                    status.hadInvalid = true;
+                                    return;
+                                }
+                                for (const auto& item : value)
+                                {
+                                    if (item.is_string())
+                                    {
+                                        const std::string name = item.get<std::string>();
+                                        if (!name.empty() && name.size() <= 128)
+                                            target.insert(name);
+                                        else
+                                            status.hadInvalid = true;
+                                    }
+                                    else
+                                    {
+                                        status.hadInvalid = true;
+                                    }
+                                }
+                            };
+                            if (root.contains("disabled_functions"))
+                                load(root["disabled_functions"], g_disabled_funcs);
+                            if (root.contains("disabled_services"))
+                                load(root["disabled_services"], g_disabled_services);
+                        }
+                    }
+                }
             }
         }
         catch (...)
         {
+            status.hadInvalid = true;
+            status.note = "failed to read config; defaults applied";
         }
     }
 
-    // Configs older than schema 4 predate the "only dangerous entries start
-    // blocked" policy. g_disabled_funcs / g_disabled_services hold entries whose
-    // block is disabled (allowed), so make sure every default-dangerous entry
-    // is NOT in those sets and therefore starts blocked. This also migrates
-    // old configs where dangerous functions like RetrieveCaptures were
-    // accidentally left unblocked.
-    if (schema_version < 4)
+    if (!status.incompatible)
     {
-        for (const char* name : kDefaultDisabledFuncNames)
-            g_disabled_funcs.erase(name);
-        for (const char* name : kDefaultDisabledServiceNames)
-            g_disabled_services.insert(name);
-    }
-    else if (schema_version == 2)
-    {
-        // Schema 2 predates CaptureService being default-off; keep the rest of
-        // the user's explicit service choices intact.
-        g_disabled_services.erase("CaptureService");
+        // Configs older than schema 4 predate the "only dangerous entries start
+        // blocked" policy. g_disabled_funcs / g_disabled_services hold entries whose
+        // block is disabled (allowed), so make sure every default-dangerous entry
+        // is NOT in those sets and therefore starts blocked.
+        if (loaded_schema < kBlockListSchemaVersion)
+        {
+            for (const char* name : kDefaultDisabledFuncNames)
+                g_disabled_funcs.erase(name);
+            for (const char* name : kDefaultDisabledServiceNames)
+                g_disabled_services.insert(name);
+        }
+        else if (loaded_schema == 2)
+        {
+            // Schema 2 predates CaptureService being default-off; keep the rest of
+            // the user's explicit service choices intact.
+            g_disabled_services.erase("CaptureService");
+        }
+
+        // Schemas before 4 were written while AvatarEditorService and friends were
+        // hard-blocked, so existing configs carry them as "blocked" even though
+        // they are default-off now. Make sure the default-dangerous services stay
+        // blocked unless the user explicitly re-enabled the block in a schema >= 4
+        // config (Settings > Blocklist).
+        if (loaded_schema < kBlockListSchemaVersion)
+        {
+            for (const char* name : kDefaultDisabledServiceNames)
+                g_disabled_services.erase(name);
+        }
+
+        // Drop names that are not in the current blocklist (e.g. from an older
+        // client build) and surface them as conflicts instead of silently keeping
+        // dead toggles around.
+        for (auto it = g_disabled_funcs.begin(); it != g_disabled_funcs.end();)
+        {
+            if (blocked_funcs.find(*it) == blocked_funcs.end())
+            {
+                status.unknownFunctions.push_back(*it);
+                it = g_disabled_funcs.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        for (auto it = g_disabled_services.begin(); it != g_disabled_services.end();)
+        {
+            if (blocked_services.find(*it) == blocked_services.end())
+            {
+                status.unknownServices.push_back(*it);
+                it = g_disabled_services.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+
+        const bool migrated = loaded_schema < kBlockListSchemaVersion;
+        if (migrated || status.hadInvalid || !status.unknownFunctions.empty() || !status.unknownServices.empty())
+        {
+            status.migrated = migrated;
+            status.schemaVersion = kBlockListSchemaVersion;
+            SaveBlockListConfigLocked();
+
+            std::string note;
+            if (migrated)
+                note = "migrated from schema " + std::to_string(loaded_schema) + " to " +
+                       std::to_string(kBlockListSchemaVersion);
+            if (status.hadInvalid)
+                note += (note.empty() ? "" : "; ") + std::string("invalid entries repaired");
+            if (!status.unknownFunctions.empty() || !status.unknownServices.empty())
+            {
+                const size_t unknownCount = status.unknownFunctions.size() + status.unknownServices.size();
+                note += (note.empty() ? "" : "; ") + std::string("removed ") + std::to_string(unknownCount) +
+                        " unknown entr" + (unknownCount == 1 ? "y" : "ies");
+                std::string names;
+                size_t shown = 0;
+                const auto appendName = [&](const std::string& name)
+                {
+                    if (shown >= 4)
+                        return;
+                    if (!names.empty())
+                        names += ", ";
+                    names += name;
+                    ++shown;
+                };
+                for (const auto& name : status.unknownFunctions)
+                    appendName(name);
+                for (const auto& name : status.unknownServices)
+                    appendName(name);
+                if (!names.empty())
+                {
+                    if (unknownCount > shown)
+                        names += ", +" + std::to_string(unknownCount - shown) + " more";
+                    note += " (" + names + ")";
+                }
+            }
+            status.note = note;
+        }
+        else if (status.note.empty())
+        {
+            status.note = "schema " + std::to_string(kBlockListSchemaVersion) + " ok";
+        }
     }
 
-    // Schemas before 4 were written while AvatarEditorService and friends were
-    // hard-blocked, so existing configs carry them as "blocked" even though
-    // they are default-off now. Make sure the default-dangerous services stay
-    // blocked unless the user explicitly re-enabled the block in a schema >= 4
-    // config (Settings > Blocklist).
-    if (schema_version < 4)
-    {
-        for (const char* name : kDefaultDisabledServiceNames)
-            g_disabled_services.erase(name);
-    }
+    g_blockListStatus = status;
 }
 
 bool IsBlockedFunction(std::string_view name)
@@ -435,6 +570,12 @@ void SetServiceBlocked(std::string_view name, bool blocked)
     const bool changed = blocked ? g_disabled_services.erase(key) > 0 : g_disabled_services.insert(key).second;
     if (changed)
         SaveBlockListConfigLocked();
+}
+
+Status GetStatus()
+{
+    std::shared_lock<std::shared_mutex> lock(g_blockListMutex);
+    return g_blockListStatus;
 }
 } // namespace BlockList
 

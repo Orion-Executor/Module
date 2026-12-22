@@ -173,9 +173,9 @@ def static_checks() -> None:
     schemas = re.findall(r'R"J\((.*?)\)J"', block, re.S)
     schemas_ok = True
     schema_error = ""
-    if len(tool_names) < 12 or len(tool_names) != len(schemas):
+    if len(tool_names) < 15 or len(tool_names) != len(schemas):
         schemas_ok = False
-        schema_error = f"{len(tool_names)} tools vs {len(schemas)} schemas (expected at least 12)"
+        schema_error = f"{len(tool_names)} tools vs {len(schemas)} schemas (expected at least 15)"
     else:
         for name, schema in zip(tool_names, schemas):
             try:
@@ -193,6 +193,20 @@ def static_checks() -> None:
         "MCP tool names are unique",
         len(tool_names) == len(set(tool_names)),
         "duplicate tool names in kTools",
+    )
+    required_tools = {
+        "set_property",
+        "set_attributes",
+        "get_health",
+        "get_api_manifest",
+        "get_mcp_audit",
+        "execute_on_instances",
+    }
+    missing_tools = sorted(required_tools - set(tool_names))
+    check(
+        "MCP exposes health/audit/write/instance tools",
+        not missing_tools,
+        "missing: " + ", ".join(missing_tools),
     )
 
     check("local smoke Lua test exists", LOCAL_SMOKE.is_file(), str(LOCAL_SMOKE))

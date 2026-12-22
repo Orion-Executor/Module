@@ -2,13 +2,14 @@
 
 #include "core/diagnostics/health.hpp"
 #include "core/diagnostics/log.hpp"
+#include "core/diagnostics/secure_file.hpp"
 #include "core/globals.hpp"
 #include "core/module_info.hpp"
-#include "core/roblox/security/xorstr.hpp"
 #include "core/scheduler/scheduler.hpp"
 
 #include <atomic>
 #include <cstdio>
+#include <filesystem>
 #include <random>
 #include <thread>
 
@@ -37,24 +38,14 @@ std::string GenerateToken()
 
 void WriteTokenFile(const std::string& token)
 {
-    char appdata[MAX_PATH]{};
-    if (!GetEnvironmentVariableA("LOCALAPPDATA", appdata, MAX_PATH) || appdata[0] == '\0')
+    wchar_t appdata[MAX_PATH]{};
+    const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", appdata, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH)
         return;
 
-    const std::string folder = std::string(appdata) + XORSTR("\\Orion");
-    CreateDirectoryA(folder.c_str(), nullptr);
-
-    const std::string path = folder + XORSTR("\\port.token");
-    HANDLE file = CreateFileA(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE)
-    {
-        LOGF("Communication", "Could not write token file: %d", GetLastError());
-        return;
-    }
-
-    DWORD written = 0;
-    WriteFile(file, token.data(), static_cast<DWORD>(token.size()), &written, nullptr);
-    CloseHandle(file);
+    const std::filesystem::path path = std::filesystem::path(appdata) / L"Orion" / L"port.token";
+    if (!SecureFile::WritePrivateFileAtomic(path, token))
+        LOGF("Communication", "Could not write token file");
 }
 
 bool TokenMatches(const char* received, const std::string& expected)

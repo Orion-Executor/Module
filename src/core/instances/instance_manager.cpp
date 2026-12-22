@@ -8,6 +8,7 @@
 #endif
 #include "core/diagnostics/health.hpp"
 #include "core/diagnostics/log.hpp"
+#include "core/diagnostics/secure_file.hpp"
 #include "core/execution/execution_types.hpp"
 #include "core/module_info.hpp"
 #include "core/scheduler/scheduler.hpp"
@@ -312,56 +313,7 @@ bool ReadTextFileShared(const std::filesystem::path& path, std::string& out)
 
 bool WriteTextFileAtomic(const std::filesystem::path& finalPath, const std::string& content)
 {
-    std::filesystem::path tempPath = finalPath;
-    tempPath += L".tmp." + std::to_wstring(GetCurrentProcessId());
-
-    HANDLE file =
-        CreateFileW(tempPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE)
-        return false;
-
-    DWORD written = 0;
-    bool ok = content.size() <= MAXDWORD &&
-              WriteFile(file, content.data(), static_cast<DWORD>(content.size()), &written, nullptr) &&
-              written == static_cast<DWORD>(content.size());
-    if (ok)
-        FlushFileBuffers(file);
-    CloseHandle(file);
-    if (!ok)
-    {
-        DeleteFileW(tempPath.c_str());
-        return false;
-    }
-
-    bool moved = false;
-    for (int attempt = 0; attempt < 8; ++attempt)
-    {
-        if (MoveFileExW(tempPath.c_str(), finalPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-        {
-            moved = true;
-            break;
-        }
-        const DWORD error = GetLastError();
-        if (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION)
-            break;
-        Sleep(5);
-    }
-
-    if (!moved)
-    {
-        HANDLE direct =
-            CreateFileW(finalPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                        nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (direct != INVALID_HANDLE_VALUE)
-        {
-            DWORD directWritten = 0;
-            moved = WriteFile(direct, content.data(), static_cast<DWORD>(content.size()), &directWritten, nullptr) &&
-                    directWritten == static_cast<DWORD>(content.size());
-            CloseHandle(direct);
-        }
-        DeleteFileW(tempPath.c_str());
-    }
-    return moved;
+    return SecureFile::WritePrivateFileAtomic(finalPath, content);
 }
 
 uint64_t ParseHex64(const std::string& text)

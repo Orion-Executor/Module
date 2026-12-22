@@ -10,6 +10,7 @@
 #define CPPHTTPLIB_USE_NON_BLOCKING_GETADDRINFO
 #include "core/diagnostics/health.hpp"
 #include "core/diagnostics/log.hpp"
+#include "core/diagnostics/secure_file.hpp"
 #include "core/features/feature_gates.hpp"
 #include "core/instances/instance_manager.hpp"
 #include "core/module_info.hpp"
@@ -22,6 +23,8 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -41,6 +44,18 @@ using json = nlohmann::json;
 constexpr uint16_t kFirstPort = 38210;
 constexpr uint16_t kLastPort = 38229;
 constexpr size_t kMaxResultChars = 200000;
+constexpr size_t kMaxRequestsPerSecond = 120;
+constexpr size_t kAuditCapacity = 256;
+
+struct AuditEntry
+{
+    uint64_t timestampMs = 0;
+    std::string method;
+    std::string tool;
+    std::string outcome;
+    int httpStatus = 200;
+    long long durationMs = 0;
+};
 
 std::atomic<bool> g_running{false};
 std::atomic<bool> g_listenAlive{false};
@@ -50,11 +65,16 @@ std::string g_token;
 std::unique_ptr<httplib::Server> g_server;
 std::thread g_listenThread;
 std::atomic<long long> g_jobCounter{0};
+std::mutex g_auditMutex;
+std::deque<AuditEntry> g_audit;
+std::mutex g_rateMutex;
+std::deque<uint64_t> g_requestTimes;
 
 // ---------------------------------------------------------------------------
-// Token and info file. The token is generated once and kept in
-// %LOCALAPPDATA%\Orion\mcp.token so the client configuration stays valid
-// across game launches. Only this Windows user can read that folder.
+// Token and info file. A fresh token is written to
+// %LOCALAPPDATA%\Orion\mcp.token once per module process, with a DACL that
+// only grants the current Windows user access. The token stays stable while
+// this process runs so toggling the server off/on does not invalidate config.
 // ---------------------------------------------------------------------------
 std::filesystem::path DataFolder()
 {
@@ -81,30 +101,23 @@ std::string RandomHex(size_t bytes)
     return out;
 }
 
-std::string LoadOrCreateToken()
+std::string CreateProcessToken()
 {
-    const auto folder = DataFolder();
-    if (folder.empty())
-        return RandomHex(32);
-
-    std::error_code ec;
-    std::filesystem::create_directories(folder, ec);
-    const auto path = folder / L"mcp.token";
-
-    {
-        std::ifstream in(path, std::ios::binary);
-        std::string existing;
-        if (in && std::getline(in, existing) && existing.size() == 64 &&
-            existing.find_first_not_of("0123456789abcdef") == std::string::npos)
-            return existing;
-    }
-
     const std::string fresh = RandomHex(32);
     if (fresh.empty())
         return {};
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    out << fresh;
+    const auto folder = DataFolder();
+    if (!folder.empty() && !SecureFile::WritePrivateFile(folder / L"mcp.token", fresh))
+        LOG_WARN("Mcp", "Could not write mcp.token with current-user ACL");
     return fresh;
+}
+
+std::string ProcessToken()
+{
+    static std::once_flag once;
+    static std::string token;
+    std::call_once(once, [] { token = CreateProcessToken(); });
+    return token;
 }
 
 bool ConstantTimeEquals(const std::string& a, const std::string& b)
@@ -115,6 +128,56 @@ bool ConstantTimeEquals(const std::string& a, const std::string& b)
     for (size_t i = 0; i < a.size(); ++i)
         diff |= static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b[i]);
     return diff == 0;
+}
+
+uint64_t CurrentUnixMs()
+{
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+            .count());
+}
+
+bool AllowRequest()
+{
+    const uint64_t now = GetTickCount64();
+    std::lock_guard<std::mutex> lock(g_rateMutex);
+    while (!g_requestTimes.empty() && now >= g_requestTimes.front() && now - g_requestTimes.front() >= 1000)
+        g_requestTimes.pop_front();
+    if (g_requestTimes.size() >= kMaxRequestsPerSecond)
+        return false;
+    g_requestTimes.push_back(now);
+    return true;
+}
+
+void RecordAudit(const std::string& method, const std::string& tool, const std::string& outcome, int httpStatus,
+                 long long durationMs)
+{
+    AuditEntry entry;
+    entry.timestampMs = CurrentUnixMs();
+    entry.method = method;
+    entry.tool = tool;
+    entry.outcome = outcome;
+    entry.httpStatus = httpStatus;
+    entry.durationMs = durationMs;
+    {
+        std::lock_guard<std::mutex> lock(g_auditMutex);
+        g_audit.push_back(entry);
+        while (g_audit.size() > kAuditCapacity)
+            g_audit.pop_front();
+    }
+
+    char line[512]{};
+    snprintf(line, sizeof(line), "%s tool=%s outcome=%s status=%d duration=%lldms", method.c_str(), tool.c_str(),
+             outcome.c_str(), httpStatus, durationMs);
+    if (outcome == "ok" || outcome == "notification")
+        LOG_INFO("Mcp", "%s", line);
+    else
+        LOG_WARN("Mcp", "%s", line);
+}
+
+long long ElapsedMs(std::chrono::steady_clock::time_point start)
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
 }
 
 // ---------------------------------------------------------------------------
@@ -341,6 +404,64 @@ local function pathOf(inst)
     end
     return p
 end
+
+local function decodeValue(v)
+    if type(v) ~= "table" then return v end
+    local kind = v.__type or v.type
+    if kind == "Vector3" then
+        local x, y, z = v.x, v.y, v.z
+        if type(v.value) == "table" then x, y, z = v.value[1], v.value[2], v.value[3] end
+        return Vector3.new(tonumber(x) or 0, tonumber(y) or 0, tonumber(z) or 0)
+    elseif kind == "Vector2" then
+        local x, y = v.x, v.y
+        if type(v.value) == "table" then x, y = v.value[1], v.value[2] end
+        return Vector2.new(tonumber(x) or 0, tonumber(y) or 0)
+    elseif kind == "CFrame" then
+        local p = v.position or v.value or { 0, 0, 0 }
+        local c = CFrame.new(tonumber(p[1]) or 0, tonumber(p[2]) or 0, tonumber(p[3]) or 0)
+        local o = v.orientation or v.rotation
+        if type(o) == "table" then
+            c = c * CFrame.Angles(math.rad(tonumber(o[1]) or 0), math.rad(tonumber(o[2]) or 0),
+                                  math.rad(tonumber(o[3]) or 0))
+        end
+        return c
+    elseif kind == "Color3" then
+        if type(v.rgb) == "table" then
+            return Color3.fromRGB(tonumber(v.rgb[1]) or 0, tonumber(v.rgb[2]) or 0, tonumber(v.rgb[3]) or 0)
+        end
+        local c = v.value or { 0, 0, 0 }
+        local r, g, b = v.r, v.g, v.b
+        if type(c) == "table" then r, g, b = c[1], c[2], c[3] end
+        return Color3.new(tonumber(r) or 0, tonumber(g) or 0, tonumber(b) or 0)
+    elseif kind == "BrickColor" then
+        return BrickColor.new(v.name or v.value or "Medium stone grey")
+    elseif kind == "UDim" then
+        local s, o = v.scale, v.offset
+        if type(v.value) == "table" then s, o = v.value[1], v.value[2] end
+        return UDim.new(tonumber(s) or 0, tonumber(o) or 0)
+    elseif kind == "UDim2" then
+        local x, y = v.x, v.y
+        if type(v.value) == "table" then x, y = v.value[1], v.value[2] end
+        local function pair(t)
+            if type(t) == "table" then return tonumber(t[1] or t.scale) or 0, tonumber(t[2] or t.offset) or 0 end
+            return 0, 0
+        end
+        local x1, x2 = pair(x)
+        local y1, y2 = pair(y)
+        return UDim2.new(x1, x2, y1, y2)
+    elseif kind == "NumberRange" then
+        local lo, hi = v.min, v.max
+        if type(v.value) == "table" then lo, hi = v.value[1], v.value[2] end
+        return NumberRange.new(tonumber(lo) or 0, tonumber(hi) or lo or 0)
+    elseif kind == "Enum" then
+        local e = Enum[v.enum or v.enum_name or ""]
+        if not e then error("unknown Enum: " .. tostring(v.enum or v.enum_name)) end
+        local item = e[v.item or v.name or v.value or ""]
+        if not item then error("unknown Enum item: " .. tostring(v.item or v.name or v.value)) end
+        return item
+    end
+    return v
+end
 )LUA";
 
 const char* const kBodyExecute = R"LUA(
@@ -533,6 +654,110 @@ return {
     table_count = #names,
 }
 )LUA";
+
+const char* const kBodySetProperty = R"LUA(
+local args = ...
+if type(args.path) == "nil" then return { error = "path is required" } end
+if type(args.name) ~= "string" or args.name == "" then return { error = "name is required" } end
+if args.value == nil then return { error = "value is required" } end
+local inst, err = resolve(args.path)
+if not inst then return { error = err } end
+local prop = args.name
+local safe = {
+    Name = true, Value = true, Text = true, Visible = true, Transparency = true, Reflectance = true,
+    Color3 = true, Size = true, Position = true, CFrame = true, Orientation = true, Anchored = true,
+    CanCollide = true, CanTouch = true, CanQuery = true, Massless = true, WalkSpeed = true,
+    JumpPower = true, JumpHeight = true, Health = true, MaxHealth = true, Enabled = true,
+    Image = true, ImageColor3 = true, BackgroundColor3 = true, TextColor3 = true, TextSize = true,
+    ZIndex = true, LayoutOrder = true, LocalTransparencyModifier = true, Volume = true,
+    PlaybackSpeed = true, TimePosition = true, Looped = true, Brightness = true, Range = true,
+    Angle = true, Face = true, CanAutoRotate = true, RotVelocity = true, Velocity = true,
+}
+local sensitive = {
+    Parent = true, Archivable = true, Locked = true, Disabled = true, RunContext = true,
+    Source = true, HttpEnabled = true, Team = true, RespawnLocation = true, Character = true,
+}
+if not safe[prop] and not sensitive[prop] then
+    return { error = "property '" .. prop .. "' is not in the write whitelist" }
+end
+if sensitive[prop] and args.confirm ~= true then
+    return { error = "property '" .. prop .. "' is sensitive; pass confirm=true",
+             requires_confirmation = true, property = prop }
+end
+local okPrev, previous = pcall(function() return inst[prop] end)
+local decoded, value = pcall(decodeValue, args.value)
+if not decoded then return { error = tostring(value), property = prop } end
+local okSet, setErr = pcall(function() inst[prop] = value end)
+if not okSet then
+    return { error = tostring(setErr), full_name = inst:GetFullName(), class = inst.ClassName, property = prop }
+end
+local okNow, current = pcall(function() return inst[prop] end)
+return {
+    ok = true,
+    full_name = inst:GetFullName(),
+    class = inst.ClassName,
+    property = prop,
+    sensitive = sensitive[prop] == true,
+    previous = okPrev and ser(previous) or nil,
+    value = okNow and ser(current) or ser(value),
+}
+)LUA";
+
+const char* const kBodySetAttributes = R"LUA(
+local args = ...
+if type(args.path) == "nil" then return { error = "path is required" } end
+if type(args.attributes) ~= "table" then return { error = "attributes object is required" } end
+local inst, err = resolve(args.path)
+if not inst then return { error = err } end
+local existing = {}
+pcall(function() existing = inst:GetAttributes() end)
+local sensitive = false
+local keys, count = {}, 0
+local risky = { "admin", "owner", "permission", "role", "script", "internal" }
+for k, raw in pairs(args.attributes) do
+    if type(k) ~= "string" or k == "" or #k > 100 then
+        return { error = "attribute names must be strings of 1-100 characters" }
+    end
+    if string.sub(k, 1, 2) == "__" then return { error = "attribute name is reserved: " .. k } end
+    local lower = string.lower(k)
+    for _, word in ipairs(risky) do
+        if string.find(lower, word, 1, true) then sensitive = true end
+    end
+    if existing[k] ~= nil then sensitive = true end
+    count += 1
+    if count > 32 then return { error = "too many attributes (max 32)" } end
+    keys[#keys + 1] = k
+end
+if count == 0 then return { error = "attributes object is empty" } end
+if sensitive and args.confirm ~= true then
+    return { error = "attribute write is sensitive (replaces existing or uses a reserved name); pass confirm=true",
+             requires_confirmation = true }
+end
+local changed = {}
+for _, k in ipairs(keys) do
+    local decoded, value = pcall(decodeValue, args.attributes[k])
+    if not decoded then
+        return { error = tostring(value), failed_attribute = k, changed = changed }
+    end
+    local okSet, setErr = pcall(function() inst:SetAttribute(k, value) end)
+    if not okSet then
+        return { error = tostring(setErr), full_name = inst:GetFullName(), failed_attribute = k, changed = changed }
+    end
+    changed[#changed + 1] = k
+end
+local current = {}
+pcall(function()
+    for _, k in ipairs(changed) do current[k] = ser(inst:GetAttribute(k)) end
+end)
+return {
+    ok = true,
+    full_name = inst:GetFullName(),
+    class = inst.ClassName,
+    attributes = current,
+    changed = changed,
+    confirmed = sensitive,
+}
+)LUA";
 // clang-format on
 
 using NativeFn = bool (*)(const json&, std::string&);
@@ -583,6 +808,34 @@ json HealthSnapshotJson()
 bool NativeGetHealth(const json&, std::string& text)
 {
     text = HealthSnapshotJson().dump(2);
+    return true;
+}
+
+bool NativeGetMcpAudit(const json& args, std::string& text)
+{
+    int limit = 50;
+    if (args.contains("limit") && args["limit"].is_number_integer())
+        limit = (std::max)(1, (std::min)(args["limit"].get<int>(), 256));
+
+    std::deque<AuditEntry> copy;
+    {
+        std::lock_guard<std::mutex> lock(g_auditMutex);
+        const size_t start = g_audit.size() > static_cast<size_t>(limit) ? g_audit.size() - limit : 0;
+        for (size_t i = start; i < g_audit.size(); ++i)
+            copy.push_back(g_audit[i]);
+    }
+
+    json entries = json::array();
+    for (const auto& entry : copy)
+    {
+        entries.push_back({{"time_ms", entry.timestampMs},
+                           {"method", entry.method},
+                           {"tool", entry.tool},
+                           {"outcome", entry.outcome},
+                           {"status", entry.httpStatus},
+                           {"duration_ms", entry.durationMs}});
+    }
+    text = json({{"count", copy.size()}, {"capacity", kAuditCapacity}, {"entries", entries}}).dump(2);
     return true;
 }
 
@@ -815,6 +1068,18 @@ const ToolDef kTools[] = {
      "function members. Use filter to search by substring. Does not require a loaded game beyond module init.",
      R"J({"type":"object","properties":{"filter":{"type":"string","description":"Case-insensitive substring filter on API or table name"},"include_tables":{"type":"boolean","description":"Include library tables and their members, default true"},"include_members":{"type":"boolean","description":"Include table function member names, default true"}}})J",
      kBodyApiManifest, true, 15000},
+    {"set_property",
+     "Set one whitelisted writable property on an instance. Sensitive properties (Parent, Archivable, Disabled, "
+     "RunContext, Source, HttpEnabled, Team, etc.) require confirm=true. Roblox value types can be passed as "
+     "{__type='Vector3', x=..,y=..,z=..}, {__type='CFrame', position={x,y,z}, orientation={x,y,z}} (degrees), "
+     "{__type='Color3', rgb={r,g,b}} or {__type='Enum', enum='EasingStyle', item='Quad'}.",
+     R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"name":{"type":"string","description":"Property name to write"},"value":{"description":"New value (primitive or typed descriptor table)"},"confirm":{"type":"boolean","description":"Required for sensitive properties"}},"required":["path","name","value"]})J",
+     kBodySetProperty, false, 15000},
+    {"set_attributes",
+     "Set one or more attributes on an instance. Up to 32 attributes per call. Replacing an existing attribute or "
+     "using risky names (admin, owner, permission, role, script, internal) requires confirm=true.",
+     R"J({"type":"object","properties":{"path":{"description":"Dotted string or array of names","anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"attributes":{"type":"object","description":"Map of attribute name to value"},"confirm":{"type":"boolean","description":"Required when replacing existing attributes or using risky names"}},"required":["path","attributes"]})J",
+     kBodySetAttributes, false, 15000},
     {"get_health",
      "Read the module health state machine: lifecycle state (Starting/Initializing/Ready/Resetting/Degraded/Failed/"
      "Unsupported), current phase, client version, reset generation/reason and per-component heartbeat status. Works "
@@ -829,6 +1094,11 @@ const ToolDef kTools[] = {
      "messages and run logs.",
      R"J({"type":"object","properties":{"batch_id":{"type":"integer","description":"Specific batch to read"},"limit":{"type":"integer","description":"Number of newest batches, 1-50, default 5"}}})J",
      nullptr, true, 0, &NativeGetDispatchStatus},
+    {"get_mcp_audit",
+     "Read the in-memory MCP audit ring buffer: recent HTTP/RPC requests with method, tool name, outcome, HTTP "
+     "status and duration. Does not expose tokens or arguments.",
+     R"J({"type":"object","properties":{"limit":{"type":"integer","description":"Number of newest entries, 1-256, default 50"}}})J",
+     nullptr, true, 0, &NativeGetMcpAudit},
     {"execute_on_instances",
      "Dispatch a Luau script through the instance manager to the current instance, all connected instances, or "
      "selected instance ids. Returns the dispatch batch with per-instance status after waiting up to wait_ms.",
@@ -1048,8 +1318,38 @@ bool IsLoopbackHost(std::string value)
     return value == "127.0.0.1" || value == "localhost" || value == "[::1]";
 }
 
+void AuditMessage(const json& msg, const json& reply, std::chrono::steady_clock::time_point started)
+{
+    std::string method = "invalid";
+    std::string tool = "-";
+    if (msg.is_object())
+    {
+        if (msg.contains("method") && msg["method"].is_string())
+            method = msg["method"].get<std::string>();
+        if (method == "tools/call" && msg.contains("params") && msg["params"].is_object() &&
+            msg["params"].contains("name") && msg["params"]["name"].is_string())
+            tool = msg["params"]["name"].get<std::string>();
+    }
+
+    std::string outcome = "notification";
+    int status = 202;
+    if (!reply.is_null())
+    {
+        status = 200;
+        if (reply.contains("error"))
+            outcome = "rpc_error";
+        else if (reply.contains("result") && reply["result"].is_object() &&
+                 reply["result"].value("isError", false))
+            outcome = "tool_error";
+        else
+            outcome = "ok";
+    }
+    RecordAudit(method, tool, outcome, status, ElapsedMs(started));
+}
+
 void HandlePost(const httplib::Request& req, httplib::Response& res)
 {
+    const auto started = std::chrono::steady_clock::now();
     std::string token;
     {
         std::lock_guard<std::mutex> lock(g_stateMutex);
@@ -1061,6 +1361,7 @@ void HandlePost(const httplib::Request& req, httplib::Response& res)
     {
         res.status = 403;
         res.set_content("{\"error\":\"forbidden host\"}", "application/json");
+        RecordAudit("http", "-", "forbidden_host", 403, ElapsedMs(started));
         return;
     }
 
@@ -1072,6 +1373,16 @@ void HandlePost(const httplib::Request& req, httplib::Response& res)
         res.status = 401;
         res.set_header("WWW-Authenticate", "Bearer");
         res.set_content("{\"error\":\"unauthorized\"}", "application/json");
+        RecordAudit("http", "-", "unauthorized", 401, ElapsedMs(started));
+        return;
+    }
+
+    if (!AllowRequest())
+    {
+        res.status = 429;
+        res.set_header("Retry-After", "1");
+        res.set_content("{\"error\":\"rate limit exceeded\"}", "application/json");
+        RecordAudit("http", "-", "rate_limited", 429, ElapsedMs(started));
         return;
     }
 
@@ -1080,6 +1391,7 @@ void HandlePost(const httplib::Request& req, httplib::Response& res)
     {
         res.status = 400;
         res.set_content(RpcError(nullptr, -32700, "Parse error").dump(), "application/json");
+        RecordAudit("http", "-", "parse_error", 400, ElapsedMs(started));
         return;
     }
 
@@ -1088,7 +1400,9 @@ void HandlePost(const httplib::Request& req, httplib::Response& res)
         json replies = json::array();
         for (const auto& m : body)
         {
+            const auto msgStarted = std::chrono::steady_clock::now();
             json r = HandleMessage(m);
+            AuditMessage(m, r, msgStarted);
             if (!r.is_null())
                 replies.push_back(std::move(r));
         }
@@ -1101,7 +1415,9 @@ void HandlePost(const httplib::Request& req, httplib::Response& res)
         return;
     }
 
+    const auto msgStarted = std::chrono::steady_clock::now();
     json reply = HandleMessage(body);
+    AuditMessage(body, reply, msgStarted);
     if (reply.is_null())
     {
         res.status = 202;
@@ -1115,10 +1431,9 @@ void WriteInfoFile(uint16_t port)
     const auto folder = DataFolder();
     if (folder.empty())
         return;
-    std::ofstream out(folder / L"mcp.json", std::ios::binary | std::ios::trunc);
     json info = {
         {"url", "http://127.0.0.1:" + std::to_string(port) + "/mcp"}, {"port", port}, {"pid", GetCurrentProcessId()}};
-    out << info.dump(2);
+    SecureFile::WritePrivateFile(folder / L"mcp.json", info.dump(2));
 }
 
 void DeleteInfoFile()
@@ -1132,7 +1447,7 @@ void DeleteInfoFile()
 
 void StartServer()
 {
-    const std::string token = LoadOrCreateToken();
+    const std::string token = ProcessToken();
     if (token.empty())
     {
         LOGF("Mcp", "Could not create an auth token; MCP server not started");

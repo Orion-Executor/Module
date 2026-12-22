@@ -246,6 +246,9 @@
     <ClCompile Include="src\core\diagnostics\log.cpp">
       <Filter>src\core\diagnostics</Filter>
     </ClCompile>
+    <ClCompile Include="src\core\diagnostics\secure_file.cpp">
+      <Filter>src\core\diagnostics</Filter>
+    </ClCompile>
     <ClCompile Include="src\core\roblox\version_guard.cpp">
       <Filter>src\core\roblox</Filter>
     </ClCompile>
@@ -405,6 +408,9 @@
       <Filter>src\core\diagnostics</Filter>
     </ClInclude>
     <ClInclude Include="src\core\diagnostics\log.hpp">
+      <Filter>src\core\diagnostics</Filter>
+    </ClInclude>
+    <ClInclude Include="src\core\diagnostics\secure_file.hpp">
       <Filter>src\core\diagnostics</Filter>
     </ClInclude>
     <ClInclude Include="src\core\roblox\version_guard.hpp">

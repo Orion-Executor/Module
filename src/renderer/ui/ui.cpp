@@ -7654,6 +7654,29 @@ void module::core::graphics::ui::c_ui::draw()
                                 y = top + info_h + 8.0f * scale;
 
                                 {
+                                    const BlockList::Status bl_status = BlockList::GetStatus();
+                                    const bool notice = bl_status.migrated || bl_status.hadInvalid ||
+                                                        bl_status.incompatible || !bl_status.unknownFunctions.empty() ||
+                                                        !bl_status.unknownServices.empty();
+                                    if (!bl_status.note.empty())
+                                    {
+                                        const float status_w = w - card_pad * 2.0f;
+                                        const ImVec2 status_ts = GetFont()->CalcTextSizeA(
+                                            GetFontSize(), FLT_MAX, status_w, bl_status.note.c_str());
+                                        const float status_h = 35.0f * scale + status_ts.y + 12.0f * scale;
+                                        const float status_top = y;
+                                        card(status_h);
+                                        sdl->AddText(ImVec2(x + card_pad, status_top + 14.0f * scale), kTextPrimary,
+                                                     "Blocklist config");
+                                        sdl->AddText(GetFont(), GetFontSize(),
+                                                     ImVec2(x + card_pad, status_top + 35.0f * scale),
+                                                     notice ? IM_COL32(255, 200, 80, 255) : kTextMuted,
+                                                     bl_status.note.c_str(), nullptr, status_w);
+                                        y = status_top + status_h + 8.0f * scale;
+                                    }
+                                }
+
+                                {
                                     const float search_h = 38.0f * scale;
                                     SetCursorScreenPos(ImVec2(x, y));
                                     PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * scale);
