@@ -455,8 +455,7 @@ int Execution::LuaGetPerf(lua_State* L)
 
     const int memKb = lua_gc(L, LUA_GCCOUNT, 0);
     const int memRemainder = lua_gc(L, LUA_GCCOUNTB, 0);
-    const long long memoryBytes =
-        static_cast<long long>(memKb) * 1024LL + static_cast<long long>(memRemainder);
+    const long long memoryBytes = static_cast<long long>(memKb) * 1024LL + static_cast<long long>(memRemainder);
 
     lua_newtable(L);
     PushNumberField(L, "compile_ms", hasRecord ? record.compile.compileMs : 0.0);
