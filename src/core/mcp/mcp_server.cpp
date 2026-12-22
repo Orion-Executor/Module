@@ -851,7 +851,8 @@ json HealthSnapshotJson()
               {"commit", BuildIdentity::Commit()},
               {"brand", BuildIdentity::BrandId()},
               {"trust", BuildIdentity::StatusName(BuildIdentity::Status())},
-              {"intact", BuildIdentity::IsIntact()}}},
+              {"intact", BuildIdentity::IsIntact()},
+              {"trusted", BuildIdentity::IsTrusted()}}},
             {"pid", GetCurrentProcessId()}};
 }
 
@@ -1506,12 +1507,12 @@ void DeleteInfoFile()
 
 void StartServer()
 {
-    if (!BuildIdentity::IsIntact())
+    if (!BuildIdentity::IsTrusted())
     {
-        LOG_ERROR("Mcp", "Build watermark invariant failed; MCP server disabled");
+        LOG_ERROR("Mcp", "Build integrity check failed; MCP server disabled");
         g_running.store(false);
         g_listenAlive.store(false);
-        Health::SetComponent("MCP", false, "disabled: build watermark invariant failed");
+        Health::SetComponent("MCP", false, "disabled: build integrity check failed");
         return;
     }
 

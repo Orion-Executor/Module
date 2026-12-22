@@ -3,6 +3,7 @@
 #include "core/diagnostics/log.hpp"
 #include "core/features/feature_gates.hpp"
 #include "core/module_info.hpp"
+#include "core/trust/signature.hpp"
 
 #include <Windows.h>
 
@@ -39,6 +40,7 @@ struct PendingUpdate
     std::string tagName;
     std::string dllUrl;
     std::string decompilerUrl;
+    std::string sigUrl;
     std::string expectedDllSha;
     std::string expectedDecSha;
     std::filesystem::path dllPath;
@@ -194,7 +196,8 @@ std::unordered_map<std::string, std::string> ParseSha256Sums(const std::string& 
     return map;
 }
 
-bool DownloadAndSwap(const std::filesystem::path& targetPath, const std::string& url, const std::string& expectedSha)
+bool DownloadAndSwap(const std::filesystem::path& targetPath, const std::string& url, const std::string& expectedSha,
+                     const std::string& sigUrl = {})
 {
     const cpr::Response res =
         cpr::Get(cpr::Url{url}, cpr::Header{{"User-Agent", ModuleInfo::UpdaterUserAgent}}, cpr::Timeout{60000});
@@ -213,6 +216,25 @@ bool DownloadAndSwap(const std::filesystem::path& targetPath, const std::string&
                  actualSha.c_str());
             return false;
         }
+    }
+
+    if (!sigUrl.empty())
+    {
+        const cpr::Response sigRes =
+            cpr::Get(cpr::Url{sigUrl}, cpr::Header{{"User-Agent", ModuleInfo::UpdaterUserAgent}}, cpr::Timeout{15000});
+        if (sigRes.status_code != 200 || sigRes.text.empty())
+        {
+            LOGF("Updater", "Release signature download failed for %s (status=%ld)", sigUrl.c_str(),
+                 sigRes.status_code);
+            return false;
+        }
+        const Signature::VerificationResult verify = Signature::VerifyFileWithSidecar(res.text, sigRes.text);
+        if (!verify.valid)
+        {
+            LOGF("Updater", "Release signature rejected: %s", verify.reason.c_str());
+            return false;
+        }
+        LOGF("Updater", "Release signature verified (build=%s)", verify.buildId.c_str());
     }
 
     const std::filesystem::path tmpPath = targetPath.wstring() + L".tmp";
@@ -274,7 +296,7 @@ bool ApplyPendingUpdate()
 
     SetStatusMessage("Updating " + pending.tagName + "...");
 
-    bool ok = DownloadAndSwap(pending.dllPath, pending.dllUrl, pending.expectedDllSha);
+    bool ok = DownloadAndSwap(pending.dllPath, pending.dllUrl, pending.expectedDllSha, pending.sigUrl);
     if (ok && !pending.decompilerUrl.empty())
     {
         const std::filesystem::path decPath = pending.dllPath.parent_path() / ModuleInfo::DecompilerFileNameW;
@@ -355,6 +377,7 @@ void RunUpdateCheck()
     std::string dllUrl;
     std::string decompilerUrl;
     std::string sumsUrl;
+    std::string sigUrl;
     if (release.contains("assets") && release["assets"].is_array())
     {
         for (const auto& asset : release["assets"])
@@ -367,6 +390,8 @@ void RunUpdateCheck()
                 decompilerUrl = url;
             else if (name == ModuleInfo::ChecksumsAssetName)
                 sumsUrl = url;
+            else if (name == Signature::SidecarAssetName)
+                sigUrl = url;
         }
     }
 
@@ -394,10 +419,10 @@ void RunUpdateCheck()
     if (sameVersion)
     {
         const std::string currentDllSha = FileSha256Hex(dllPath);
-        if (expectedDllSha.empty() || currentDllSha.empty() || currentDllSha == expectedDllSha)
+        if (expectedDllSha.empty() || currentDllSha.empty() || currentDllSha == expectedDllSha || sigUrl.empty())
         {
-            LOGF("Updater", "Up to date (local=%s latest=%s sha=%s)", ModuleInfo::Version, tagName.c_str(),
-                 currentDllSha.c_str());
+            LOGF("Updater", "Up to date (local=%s latest=%s sha=%s sig=%s)", ModuleInfo::Version, tagName.c_str(),
+                 currentDllSha.c_str(), sigUrl.empty() ? "missing" : "present");
             EventLog::Emit("Update",
                            std::string("status=up_to_date local=") + ModuleInfo::Version + " latest=" + tagName);
             return;
@@ -406,12 +431,22 @@ void RunUpdateCheck()
              currentDllSha.c_str(), expectedDllSha.c_str());
     }
 
+    if (sigUrl.empty())
+    {
+        LOGF("Updater", "Release %s has no %s asset; refusing unverified update", tagName.c_str(),
+             Signature::SidecarAssetName);
+        EventLog::Emit("Update", "status=rejected reason=missing_signature tag=" + tagName);
+        SetStatusMessage("Update " + tagName + " rejected (missing signature)");
+        return;
+    }
+
     {
         std::lock_guard<std::mutex> lock(g_PendingMutex);
         g_Pending.available = true;
         g_Pending.tagName = tagName;
         g_Pending.dllUrl = dllUrl;
         g_Pending.decompilerUrl = decompilerUrl;
+        g_Pending.sigUrl = sigUrl;
         g_Pending.expectedDllSha = expectedDllSha;
         g_Pending.expectedDecSha = expectedDecSha;
         g_Pending.dllPath = dllPath;

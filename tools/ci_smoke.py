@@ -319,12 +319,34 @@ def static_checks() -> None:
         "getbuildinfo" in misc_text
         and "BuildIdentity::VersionWithBuild" in misc_text
         and "BuildIdentity::StatusName" in misc_text
-        and "BuildIdentity::IsIntact" in manifest_text
+        and "BuildIdentity::IsTrusted" in manifest_text
         and "BuildIdentity::VersionWithBuild" in manifest_text
         and '"trust"' in manifest_text
         and '"build"' in manifest_text
         and "executor = build" in manifest_text,
         "identifyexecutor/getexecutorversion/getbuildinfo, health and MCP metadata should carry build identity",
+    )
+    signature_text = read_text(SRC / "core" / "trust" / "signature.cpp")
+    pubkey_text = read_text(SRC / "core" / "trust" / "orion_pubkey.hpp")
+    sign_tool_text = read_text(ROOT / "tools" / "sign_release.py")
+    updater_text = read_text(SRC / "core" / "updater" / "updater.cpp")
+    workflow_text = read_text(ROOT / ".github" / "workflows" / "release.yml")
+    check(
+        "release signature verification is wired into module and updater",
+        "BEGIN PUBLIC KEY" in pubkey_text
+        and "ecdsa-p256-sha256" in sign_tool_text
+        and "mbedtls_pk_verify" in signature_text
+        and "VerifyFileWithSidecar" in signature_text
+        and "SetSignatureStatus" in signature_text
+        and "StartBackgroundVerify" in entry_text
+        and "Signature::VerifyFileWithSidecar" in updater_text
+        and "Signature::SidecarAssetName" in updater_text
+        and "missing_signature" in updater_text
+        and "ORION_SIGNING_KEY" in workflow_text
+        and "tools/sign_release.py" in workflow_text
+        and "Module.dll.sig" in workflow_text
+        and "mbedcrypto.lib" in read_text(ROOT / "third_party" / "third_party.props"),
+        "startup and updater should verify release signatures with embedded public key",
     )
     serializer_text = read_text(SRC / "client" / "env" / "libs" / "misc" / "rbxl_serializer.inl")
     config_text = read_text(SRC / "core" / "saveinstance_config.hpp")

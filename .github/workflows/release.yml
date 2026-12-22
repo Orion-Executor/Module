@@ -118,6 +118,16 @@ jobs:
             /p:OrionVersion="$ver" `
             /m /nologo /v:minimal
 
+      - name: Sign release module
+        shell: pwsh
+        env:
+          ORION_SIGNING_KEY: ${{ secrets.ORION_SIGNING_KEY }}
+          ORION_REQUIRE_SIGNING: ${{ steps.check_version.outputs.should_release }}
+        run: |
+          python -m pip install --quiet cryptography
+          $outDir = "build/bin/x64/Release"
+          python tools/sign_release.py --dll "$outDir/Module.dll" --out "$outDir/Module.dll.sig"
+
       - name: Package release assets
         shell: pwsh
         run: |
@@ -127,6 +137,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
           Copy-Item "$outDir/Module.dll" "$stageDir/Module.dll"
+          if (Test-Path "$outDir/Module.dll.sig") {
+            Copy-Item "$outDir/Module.dll.sig" "$stageDir/Module.dll.sig"
+          }
           if (Test-Path "$outDir/decompiler.exe") {
             Copy-Item "$outDir/decompiler.exe" "$stageDir/decompiler.exe"
           }
@@ -137,6 +150,10 @@ jobs:
           $hashes = @()
           $dllHash = (Get-FileHash "$stageDir/Module.dll" -Algorithm SHA256).Hash.ToLower()
           $hashes += "$dllHash  Module.dll"
+          if (Test-Path "$stageDir/Module.dll.sig") {
+            $sigHash = (Get-FileHash "$stageDir/Module.dll.sig" -Algorithm SHA256).Hash.ToLower()
+            $hashes += "$sigHash  Module.dll.sig"
+          }
           if (Test-Path "$stageDir/decompiler.exe") {
             $decHash = (Get-FileHash "$stageDir/decompiler.exe" -Algorithm SHA256).Hash.ToLower()
             $hashes += "$decHash  decompiler.exe"
@@ -145,6 +162,9 @@ jobs:
 
           Compress-Archive -Path "$stageDir/*" -DestinationPath "dist/Orion-v$ver-x64.zip" -Force
           Copy-Item "$stageDir/Module.dll" "dist/Module.dll"
+          if (Test-Path "$stageDir/Module.dll.sig") {
+            Copy-Item "$stageDir/Module.dll.sig" "dist/Module.dll.sig"
+          }
           if (Test-Path "$stageDir/decompiler.exe") {
             Copy-Item "$stageDir/decompiler.exe" "dist/decompiler.exe"
           }
@@ -161,6 +181,7 @@ jobs:
           name: Orion-v${{ steps.version.outputs.version }}-x64
           path: |
             dist/Module.dll
+            dist/Module.dll.sig
             dist/decompiler.exe
             dist/Tovek-LICENSE.txt
             dist/Orion-v${{ steps.version.outputs.version }}-x64.zip
@@ -233,6 +254,7 @@ jobs:
           make_latest: true
           files: |
             dist/Module.dll
+            dist/Module.dll.sig
             dist/decompiler.exe
             dist/Tovek-LICENSE.txt
             dist/Orion-v${{ steps.version.outputs.version }}-x64.zip

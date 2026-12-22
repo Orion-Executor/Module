@@ -12,6 +12,7 @@
 #include "core/module_info.hpp"
 #include "core/roblox/offsets/client.hpp"
 #include "core/trust/build_identity.hpp"
+#include "core/trust/signature.hpp"
 #include "core/updater/updater.hpp"
 #include "handler/tp_handler.hpp"
 #include "renderer/graphics.hpp"
@@ -95,6 +96,7 @@ void MainThread(HMODULE hModule)
     Health::RegisterComponent("Scheduler", true, 30000);
     LOGF("Module", "Execution diagnostics build started; pid=%lu", GetCurrentProcessId());
     LOGF("Module", "Build identity: %s", BuildIdentity::Details().c_str());
+    Signature::StartBackgroundVerify();
     if (!BuildIdentity::IsIntact())
     {
         LOG_ERROR("Module", "Build watermark invariant failed; running degraded");

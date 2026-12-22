@@ -24,6 +24,11 @@ bool IsIntact();
 
 TrustStatus Status();
 bool IsOfficial();
+bool IsTrusted();
+
+// Updates the trust state from the release signature verifier. Degraded and
+// Tampered states cannot be upgraded back to Official.
+void SetSignatureStatus(TrustStatus status);
 
 const std::string& BuildId();
 const std::string& Commit();

@@ -98,6 +98,29 @@ bool IsOfficial()
     return Status() == TrustStatus::Official;
 }
 
+bool IsTrusted()
+{
+    const TrustStatus status = Status();
+    return IsIntact() && status != TrustStatus::Tampered && status != TrustStatus::Degraded;
+}
+
+void SetSignatureStatus(TrustStatus status)
+{
+    if (status != TrustStatus::Official && status != TrustStatus::Unsigned &&
+        status != TrustStatus::Tampered && status != TrustStatus::Degraded)
+        return;
+    if (!IsIntact())
+    {
+        std::lock_guard<std::mutex> lock(g_Mutex);
+        g_Status = TrustStatus::Degraded;
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_Mutex);
+    if (g_Status == TrustStatus::Degraded || g_Status == TrustStatus::Tampered)
+        return;
+    g_Status = status;
+}
+
 const std::string& BuildId()
 {
     if (!g_Initialized.load(std::memory_order_acquire))
