@@ -7,6 +7,7 @@ namespace FeatureGates
 // an environment is created; changing a marker takes effect on next inject /
 // teleport, not by unloading an already-running script's library.
 bool OthEnabled();
+// Off by default; follows %APPDATA%\Orion\raknet.on.
 bool RaknetEnabled();
 // Off by default; follows %APPDATA%\Orion\net.on. Packet hooks are only
 // installed while this library is explicitly enabled.

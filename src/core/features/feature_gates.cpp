@@ -47,6 +47,12 @@ struct PolledMarker
     std::atomic<ULONGLONG> lastPollTick{0};
 };
 
+PolledMarker& RaknetMarker()
+{
+    static PolledMarker marker;
+    return marker;
+}
+
 PolledMarker& NetMarker()
 {
     static PolledMarker marker;
@@ -135,7 +141,7 @@ bool OthEnabled()
 
 bool RaknetEnabled()
 {
-    return !MarkerPresent(L"raknet.off");
+    return PollMarker(RaknetMarker(), L"raknet.on");
 }
 
 bool NetEnabled()
@@ -180,7 +186,8 @@ void SetOthEnabled(bool enabled)
 
 void SetRaknetEnabled(bool enabled)
 {
-    SetMarkerPresent(L"raknet.off", !enabled);
+    SetMarkerPresent(L"raknet.on", enabled);
+    UpdatePolledMarker(RaknetMarker(), enabled);
 }
 
 void SetNetEnabled(bool enabled)
