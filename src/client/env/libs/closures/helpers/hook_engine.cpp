@@ -489,8 +489,7 @@ static void ThrowFormattedDispatcherError(lua_State* L, int callerWhereLevel = 1
         }
         const bool isNewCC =
             cur && cur->isC && !isHookedTarget && cur->c.f != HookCDispatcher && WrappedClosures.contains(cur);
-        const bool isCStackOverflow =
-            strippedLen == 16 && std::memcmp(stripped, "C stack overflow", 16) == 0;
+        const bool isCStackOverflow = strippedLen == 16 && std::memcmp(stripped, "C stack overflow", 16) == 0;
         if (isNewCC && !isCStackOverflow)
         {
             lua_pushlstring(L, stripped, strippedLen);
@@ -595,7 +594,7 @@ struct BuiltinPcallDepthGuard
 };
 
 static inline int call_referenced_function(lua_State* L, int ref, bool allowBuiltinPcall = true,
-                                            int callerWhereLevel = 1)
+                                           int callerWhereLevel = 1)
 {
     // If the next C->Lua transition would reach LUAI_MAXCCALLS, raise from the
     // dispatcher with the caller's source:line so Luau stack walkers do not lose
@@ -939,8 +938,7 @@ int HookLuaDispatcher(lua_State* L)
 
 static const std::string& HookDispatcherBytecode()
 {
-    static const std::string bytecode =
-        Execution::CompileScript(("return __lunarium_hookfunction_dispatch(...)"));
+    static const std::string bytecode = Execution::CompileScript(("return __lunarium_hookfunction_dispatch(...)"));
     return bytecode;
 }
 
