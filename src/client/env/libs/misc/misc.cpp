@@ -1,9 +1,9 @@
 #include "client/env/libs/misc/misc.hpp"
-#include "client/env/libs/misc/decompiler_options.hpp"
 
 #include "client/env/env.hpp"
 #include "client/env/libs/closures/closures.hpp"
 #include "client/env/libs/http/http.hpp"
+#include "client/env/libs/misc/decompiler_options.hpp"
 #include "client/env/libs/reflection/reflection.hpp"
 #include "client/env/libs/script/script.hpp"
 #include "client/env/yielding/yielding.hpp"
@@ -3035,7 +3035,6 @@ void register_lib(lua_State* L)
     Environment->make_global(L, ("getobjectreferences"), getobjectreferences, Miscellaneous::funcnameinc++);
     Environment->make_global(L, ("getfunctionreferences"), getfunctionreferences, Miscellaneous::funcnameinc++);
     RegisterMessageBoxGlobal(L);
-
 }
 
 void ResetLibraryState()

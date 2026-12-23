@@ -323,7 +323,8 @@ inline std::string WrapDecompilerLine(const std::string& line, int limit, int in
 {
     if (limit <= 0 || static_cast<int>(line.size()) <= limit)
         return line;
-    if (line.find("--") != std::string::npos || line.find("[[") != std::string::npos || line.find("]]") != std::string::npos)
+    if (line.find("--") != std::string::npos || line.find("[[") != std::string::npos ||
+        line.find("]]") != std::string::npos)
         return line;
     std::string remaining = line;
     size_t leading = 0;
@@ -388,7 +389,8 @@ inline bool ShouldAppendSemicolon(const std::string& trimmed)
         EndsWithWord(trimmed, "repeat") || EndsWithWord(trimmed, "function") || EndsWithWord(trimmed, "and") ||
         EndsWithWord(trimmed, "or") || EndsWithWord(trimmed, "not") || EndsWithWord(trimmed, "in"))
         return false;
-    const bool functionHeader = (trimmed.compare(0, 9, "function ") == 0 || trimmed.compare(0, 15, "local function ") == 0);
+    const bool functionHeader =
+        (trimmed.compare(0, 9, "function ") == 0 || trimmed.compare(0, 15, "local function ") == 0);
     if (trimmed.find("function(") != std::string::npos || trimmed.find("function (") != std::string::npos)
         return false;
     if (functionHeader && trimmed.back() == ')')

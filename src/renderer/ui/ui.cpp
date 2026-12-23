@@ -6238,8 +6238,7 @@ void module::core::graphics::ui::c_ui::draw()
                 if (!resizing && resize_hover == 0)
                 {
                     SetCursorScreenPos(origin);
-                    InvisibleButton("##topbar_drag_l",
-                                    ImVec2(nav_x - nav_bar_pad - origin.x - 6.0f * scale, topbar_h));
+                    InvisibleButton("##topbar_drag_l", ImVec2(nav_x - nav_bar_pad - origin.x - 6.0f * scale, topbar_h));
                     if (IsItemActive() && IsMouseDragging(ImGuiMouseButton_Left))
                         drag_window();
                     const float drag_r_start = nav_x + nav_inner + nav_bar_pad + 6.0f * scale;
@@ -7586,8 +7585,8 @@ void module::core::graphics::ui::c_ui::draw()
                                                   "%d scripts", ry, false);
                                     ry += row_h;
                                     si_input_row("##si_decompiler_flags", "Decompiler flags",
-                                                 "Optional Tovek flag list used when decompiling",
-                                                 "optional flags", si_decompiler_flags, sizeof(si_decompiler_flags),
+                                                 "Optional Tovek flag list used when decompiling", "optional flags",
+                                                 si_decompiler_flags, sizeof(si_decompiler_flags),
                                                  si_cfg.decompilerFlags, ry, false);
                                     ry += row_h;
                                     if (toggle_row("##si_save_players", "Save Players service",

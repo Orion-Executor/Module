@@ -1,7 +1,7 @@
 #pragma once
 
-#include "core/module_info.hpp"
 #include "core/decompiler/tovek.hpp"
+#include "core/module_info.hpp"
 
 #include <lstate.h>
 #include <lualib.h>
@@ -13,7 +13,6 @@ namespace Miscellaneous
 {
 
 static int funcnameinc = 0;
-
 
 int SetIdentity(lua_State* L);
 int setthreadidentity(lua_State* L);
