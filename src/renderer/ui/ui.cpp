@@ -3381,6 +3381,15 @@ std::mutex g_tree_snapshot_mutex;
 std::shared_ptr<const tree_snapshot_t> g_tree_snapshot;
 std::atomic_bool g_tree_refresh_pending{false};
 std::atomic_bool g_tree_force_refresh{false};
+std::shared_ptr<tree_snapshot_t> g_tree_build_candidate;
+int g_tree_step_ref = LUA_NOREF;
+int g_tree_result_ref = LUA_NOREF;
+int g_tree_refs_ref = LUA_NOREF;
+lua_State* g_tree_step_owner = nullptr;
+uint64_t g_tree_build_started_tick = 0;
+int g_tree_parse_index = 1;
+int g_tree_parse_count = 0;
+bool g_tree_result_truncated = false;
 
 // Instance references for the current snapshot live in the Lua registry as a
 // table keyed by 1-based tree node id. The generation guards against callbacks
@@ -3655,57 +3664,171 @@ bool explorer_push_instance_state(lua_State* L)
     return true;
 }
 
-int tree_build_lua(lua_State* L)
+static std::string tree_lua_error(lua_State* L, const char* fallback)
 {
-    auto* snap = static_cast<tree_snapshot_t*>(lua_touserdata(L, lua_upvalueindex(1)));
-    if (!snap)
-        return 0;
+    if (!lua_isstring(L, -1))
+        return fallback;
+    size_t len = 0;
+    const char* text = lua_tolstring(L, -1, &len);
+    if (!text || len == 0)
+        return fallback;
+    return std::string(text, len);
+}
 
-    // Embedded Lua source: EmbeddedScripts::Id::UiExplorer
+void tree_reset_build(lua_State* L)
+{
+    if (L && g_tree_step_owner == L)
+    {
+        if (g_tree_step_ref != LUA_NOREF)
+            lua_unref(L, g_tree_step_ref);
+        if (g_tree_result_ref != LUA_NOREF)
+            lua_unref(L, g_tree_result_ref);
+        if (g_tree_refs_ref != LUA_NOREF)
+            lua_unref(L, g_tree_refs_ref);
+    }
+    g_tree_step_ref = LUA_NOREF;
+    g_tree_result_ref = LUA_NOREF;
+    g_tree_refs_ref = LUA_NOREF;
+    g_tree_step_owner = nullptr;
+    g_tree_build_candidate.reset();
+    g_tree_parse_index = 1;
+    g_tree_parse_count = 0;
+    g_tree_result_truncated = false;
+}
 
+void tree_publish_failure(lua_State* L, int top, const std::string& message)
+{
+    auto snap = std::make_shared<tree_snapshot_t>();
+    snap->fetched_tick = g_tree_build_started_tick ? g_tree_build_started_tick : GetTickCount64();
+    snap->build_ms = GetTickCount64() - snap->fetched_tick;
+    snap->valid = false;
+    snap->error = message.empty() ? "Explorer scan failed" : message;
+    {
+        std::lock_guard<std::mutex> lock(g_tree_snapshot_mutex);
+        g_tree_snapshot = snap;
+    }
+    tree_reset_build(L);
+    g_tree_refresh_pending.store(false);
+    lua_settop(L, top);
+}
+
+void tree_step_lua(lua_State* L)
+{
     const int top = lua_gettop(L);
-    lua_getglobal(L, "loadstring");
-    if (!lua_isfunction(L, -1))
+    if (g_tree_step_owner != L)
     {
-        snap->error = "loadstring is unavailable";
-        lua_settop(L, top);
-        return 0;
-    }
-    const std::string& explorerSource = EmbeddedScripts::Get(EmbeddedScripts::Id::UiExplorer);
-    lua_pushlstring(L, explorerSource.data(), explorerSource.size());
-    lua_pushstring(L, "explorer_snapshot");
-    if (lua_pcall(L, 2, 1, 0) != LUA_OK)
-    {
-        const char* err = lua_tostring(L, -1);
-        snap->error = err ? err : "Explorer script failed to compile";
-        lua_settop(L, top);
-        return 0;
-    }
-    if (!lua_isfunction(L, -1))
-    {
-        snap->error = "Explorer script did not compile";
-        lua_settop(L, top);
-        return 0;
-    }
-    explorer_push_instance_state(L);
-    if (lua_pcall(L, 1, 2, 0) != LUA_OK)
-    {
-        const char* err = lua_tostring(L, -1);
-        snap->error = err ? err : "Explorer scan failed";
-        lua_settop(L, top);
-        return 0;
-    }
-    if (!lua_istable(L, -2))
-    {
-        snap->error = "Explorer script returned no table";
-        lua_settop(L, top);
-        return 0;
+        g_tree_step_ref = LUA_NOREF;
+        g_tree_result_ref = LUA_NOREF;
+        g_tree_refs_ref = LUA_NOREF;
+        g_tree_step_owner = nullptr;
+        g_tree_build_candidate.reset();
+        g_tree_parse_index = 1;
+        g_tree_parse_count = 0;
+        g_tree_result_truncated = false;
     }
 
-    const int table_idx = lua_gettop(L) - 1;
-    const int truncated_idx = lua_gettop(L);
-    const int count = static_cast<int>(lua_objlen(L, table_idx));
-    snap->nodes.reserve(static_cast<size_t>(count));
+    auto queue_next = []()
+    {
+        if (g_tree_refresh_pending.load(std::memory_order_acquire))
+            module::core::graphics::ui::c_ui::queue_callback([](lua_State* next) { tree_step_lua(next); });
+    };
+
+    if (g_tree_result_ref == LUA_NOREF)
+    {
+        if (g_tree_step_ref == LUA_NOREF)
+        {
+            g_tree_build_candidate = std::make_shared<tree_snapshot_t>();
+            g_tree_build_started_tick = GetTickCount64();
+            g_tree_build_candidate->fetched_tick = g_tree_build_started_tick;
+
+            lua_getglobal(L, "loadstring");
+            if (!lua_isfunction(L, -1))
+            {
+                tree_publish_failure(L, top, "loadstring is unavailable");
+                return;
+            }
+            const std::string& explorerSource = EmbeddedScripts::Get(EmbeddedScripts::Id::UiExplorer);
+            lua_pushlstring(L, explorerSource.data(), explorerSource.size());
+            lua_pushstring(L, "explorer_snapshot");
+            if (lua_pcall(L, 2, 1, 0) != LUA_OK)
+            {
+                std::string message = tree_lua_error(L, "Explorer script failed to compile");
+                tree_publish_failure(L, top, message);
+                return;
+            }
+            if (!lua_isfunction(L, -1))
+            {
+                tree_publish_failure(L, top, "Explorer script did not compile");
+                return;
+            }
+            explorer_push_instance_state(L);
+            if (lua_pcall(L, 1, 1, 0) != LUA_OK)
+            {
+                std::string message = tree_lua_error(L, "Explorer scan failed");
+                tree_publish_failure(L, top, message);
+                return;
+            }
+            if (!lua_isfunction(L, -1))
+            {
+                tree_publish_failure(L, top, "Explorer script returned no step function");
+                return;
+            }
+            g_tree_step_ref = lua_ref(L, -1);
+            g_tree_step_owner = L;
+            lua_settop(L, top);
+        }
+
+        lua_getref(L, g_tree_step_ref);
+        if (lua_pcall(L, 0, 2, 0) != LUA_OK)
+        {
+            std::string message = tree_lua_error(L, "Explorer scan failed");
+            tree_publish_failure(L, top, message);
+            return;
+        }
+
+        if (lua_isnil(L, -2))
+        {
+            lua_settop(L, top);
+            queue_next();
+            return;
+        }
+
+        if (!lua_istable(L, -2))
+        {
+            tree_publish_failure(L, top, "Explorer script returned no table");
+            return;
+        }
+
+        lua_pushvalue(L, -2);
+        g_tree_result_ref = lua_ref(L, -1);
+        lua_pop(L, 1);
+        g_tree_result_truncated = lua_toboolean(L, -1) != 0;
+        lua_newtable(L);
+        g_tree_refs_ref = lua_ref(L, -1);
+        lua_pop(L, 1);
+        lua_settop(L, top);
+        if (g_tree_step_ref != LUA_NOREF)
+        {
+            lua_unref(L, g_tree_step_ref);
+            g_tree_step_ref = LUA_NOREF;
+        }
+        if (!g_tree_build_candidate)
+            g_tree_build_candidate = std::make_shared<tree_snapshot_t>();
+        g_tree_parse_index = 1;
+        g_tree_step_owner = L;
+        lua_getref(L, g_tree_result_ref);
+        g_tree_parse_count = static_cast<int>(lua_objlen(L, -1));
+        lua_pop(L, 1);
+        if (g_tree_build_candidate->fetched_tick == 0)
+            g_tree_build_candidate->fetched_tick = GetTickCount64();
+        g_tree_build_candidate->nodes.reserve(static_cast<size_t>(g_tree_parse_count));
+    }
+
+    lua_getref(L, g_tree_result_ref);
+    const int table_idx = lua_gettop(L);
+    lua_getref(L, g_tree_refs_ref);
+    const int refs_idx = lua_gettop(L);
+    auto snap = g_tree_build_candidate ? g_tree_build_candidate : std::make_shared<tree_snapshot_t>();
     const auto read_field = [&](int item_idx, int field_idx) -> std::string
     {
         lua_rawgeti(L, item_idx, field_idx);
@@ -3720,14 +3843,16 @@ int tree_build_lua(lua_State* L)
         lua_pop(L, 1);
         return value;
     };
-    lua_newtable(L);
-    const int refs_idx = lua_gettop(L);
-    for (int i = 1; i <= count; ++i)
+
+    const auto parse_started = std::chrono::steady_clock::now();
+    while (g_tree_parse_index <= g_tree_parse_count)
     {
+        const int i = g_tree_parse_index;
         lua_rawgeti(L, table_idx, i);
         if (!lua_istable(L, -1))
         {
             lua_pop(L, 1);
+            g_tree_parse_index = i + 1;
             continue;
         }
         const int item_idx = lua_gettop(L);
@@ -3767,46 +3892,48 @@ int tree_build_lua(lua_State* L)
         else
             lua_pop(L, 1);
         lua_pop(L, 1);
+        g_tree_parse_index = i + 1;
+        if ((i % 32) == 0)
+        {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+                                     std::chrono::steady_clock::now() - parse_started)
+                                     .count();
+            if (elapsed >= 3000)
+                break;
+        }
     }
-    snap->truncated = lua_toboolean(L, truncated_idx) != 0;
+    lua_settop(L, top);
+    if (g_tree_parse_index <= g_tree_parse_count)
+    {
+        queue_next();
+        return;
+    }
+
+    lua_getref(L, g_tree_refs_ref);
     lua_pushlightuserdata(L, &g_explorer_ref_key);
-    lua_pushvalue(L, refs_idx);
+    lua_pushvalue(L, -2);
     lua_settable(L, LUA_REGISTRYINDEX);
+    lua_pop(L, 1);
+    snap->truncated = g_tree_result_truncated;
     const uint64_t generation = g_explorer_generation.load(std::memory_order_relaxed) + 1;
     g_explorer_generation.store(generation, std::memory_order_release);
     snap->generation = generation;
     snap->valid = true;
+    snap->build_ms = GetTickCount64() - g_tree_build_started_tick;
+    {
+        std::lock_guard<std::mutex> lock(g_tree_snapshot_mutex);
+        g_tree_snapshot = snap;
+    }
+    tree_reset_build(L);
+    g_tree_refresh_pending.store(false);
     lua_settop(L, top);
-    return 0;
 }
 
 void tree_request_refresh()
 {
     if (g_tree_refresh_pending.exchange(true))
         return;
-    module::core::graphics::ui::c_ui::queue_callback(
-        [](lua_State* L)
-        {
-            auto snap = std::make_shared<tree_snapshot_t>();
-            snap->fetched_tick = GetTickCount64();
-            const int top = lua_gettop(L);
-            lua_pushlightuserdata(L, snap.get());
-            lua_pushcclosure(L, tree_build_lua, ("explorer_build"), 1);
-            if (lua_pcall(L, 0, 0, 0) != LUA_OK)
-            {
-                const char* error = lua_tostring(L, -1);
-                snap->valid = false;
-                snap->error = error ? error : "Explorer scan failed";
-                lua_pop(L, 1);
-            }
-            lua_settop(L, top);
-            snap->build_ms = GetTickCount64() - snap->fetched_tick;
-            {
-                std::lock_guard<std::mutex> lock(g_tree_snapshot_mutex);
-                g_tree_snapshot = snap;
-            }
-            g_tree_refresh_pending.store(false);
-        });
+    module::core::graphics::ui::c_ui::queue_callback([](lua_State* L) { tree_step_lua(L); });
 }
 
 std::shared_ptr<const tree_snapshot_t> tree_get_snapshot()
@@ -5577,7 +5704,7 @@ void module::core::graphics::ui::c_ui::draw()
         {
             auto snap_now = tree_get_snapshot();
             const bool force_refresh = g_tree_force_refresh.exchange(false);
-            if (force_refresh || !snap_now || explorer_now - last_explorer_request_tick > 3500)
+            if (force_refresh || !snap_now || explorer_now - last_explorer_request_tick > 15000)
             {
                 last_explorer_request_tick = explorer_now;
                 tree_request_refresh();
