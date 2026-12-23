@@ -3895,9 +3895,9 @@ void tree_step_lua(lua_State* L)
         g_tree_parse_index = i + 1;
         if ((i % 32) == 0)
         {
-            const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
-                                     std::chrono::steady_clock::now() - parse_started)
-                                     .count();
+            const auto elapsed =
+                std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - parse_started)
+                    .count();
             if (elapsed >= 3000)
                 break;
         }
