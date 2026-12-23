@@ -1077,65 +1077,66 @@ void host_thread()
                     return;
                 }
                 env->CreateCoreWebView2Controller(
-                    st.host, new ControllerCreatedHandler(
-                                 [](HRESULT ccode, ICoreWebView2Controller* controller)
-                                 {
-                                     State& st2 = S();
-                                     LOGF("Monaco", "controller callback hr=0x%08X controller=%d",
-                                          static_cast<unsigned>(ccode), controller != nullptr);
-                                     if (FAILED(ccode) || !controller)
-                                     {
-                                         fail("controller creation failed");
-                                         return;
-                                     }
-                                     // The handler receives a borrowed pointer; WebView2 drops its
-                                     // own reference when Invoke returns. Without AddRef the
-                                     // controller dies immediately and navigation never starts.
-                                     controller->AddRef();
-                                     st2.controller = controller;
-                                     ICoreWebView2Controller2* controller2 = nullptr;
-                                     if (SUCCEEDED(controller->QueryInterface(IID_PPV_ARGS(&controller2))) && controller2)
-                                     {
-                                         const COREWEBVIEW2_COLOR transparent{0, 0, 0, 0};
-                                         controller2->put_DefaultBackgroundColor(transparent);
-                                         controller2->Release();
-                                     }
-                                     RECT initial{0, 0, 800, 600};
-                                     controller->put_Bounds(initial);
-                                     controller->put_IsVisible(TRUE);
-                                     ICoreWebView2* webview = nullptr;
-                                     if (FAILED(controller->get_CoreWebView2(&webview)) || !webview)
-                                     {
-                                         fail("CoreWebView2 missing");
-                                         return;
-                                     }
-                                     st2.webview = webview;
-                                     EventRegistrationToken token{};
-                                     webview->add_WebMessageReceived(new MessageHandler(on_web_message), &token);
-                                     webview->add_NavigationCompleted(
-                                         new NavigationHandler(
-                                             [](HRESULT hr, BOOL success)
-                                             {
-                                                 LOGF("Monaco", "navigation completed hr=0x%08X success=%d",
-                                                      static_cast<unsigned>(hr), success);
-                                             }),
-                                         &token);
-                                     std::wstring monaco_dir;
-                                     if (map_local_monaco(webview, monaco_dir))
-                                     {
-                                         LOGF("Monaco", "loading local Monaco bundle from %ls", monaco_dir.c_str());
-                                         const HRESULT nav = webview->Navigate(L"https://orion.local/editor.html");
-                                         LOGF("Monaco", "Navigate hr=0x%08X", static_cast<unsigned>(nav));
-                                     }
-                                     else
-                                     {
-                                         LOGF("Monaco", "local bundle missing; using embedded fallback");
-                                         const HRESULT nav = webview->NavigateToString(kHtml);
-                                         LOGF("Monaco", "NavigateToString hr=0x%08X", static_cast<unsigned>(nav));
-                                     }
-                                     find_widget();
-                                     SetTimer(st2.host, kCaptureTimer, kCaptureIntervalMs, nullptr);
-                                 }));
+                    st.host,
+                    new ControllerCreatedHandler(
+                        [](HRESULT ccode, ICoreWebView2Controller* controller)
+                        {
+                            State& st2 = S();
+                            LOGF("Monaco", "controller callback hr=0x%08X controller=%d", static_cast<unsigned>(ccode),
+                                 controller != nullptr);
+                            if (FAILED(ccode) || !controller)
+                            {
+                                fail("controller creation failed");
+                                return;
+                            }
+                            // The handler receives a borrowed pointer; WebView2 drops its
+                            // own reference when Invoke returns. Without AddRef the
+                            // controller dies immediately and navigation never starts.
+                            controller->AddRef();
+                            st2.controller = controller;
+                            ICoreWebView2Controller2* controller2 = nullptr;
+                            if (SUCCEEDED(controller->QueryInterface(IID_PPV_ARGS(&controller2))) && controller2)
+                            {
+                                const COREWEBVIEW2_COLOR transparent{0, 0, 0, 0};
+                                controller2->put_DefaultBackgroundColor(transparent);
+                                controller2->Release();
+                            }
+                            RECT initial{0, 0, 800, 600};
+                            controller->put_Bounds(initial);
+                            controller->put_IsVisible(TRUE);
+                            ICoreWebView2* webview = nullptr;
+                            if (FAILED(controller->get_CoreWebView2(&webview)) || !webview)
+                            {
+                                fail("CoreWebView2 missing");
+                                return;
+                            }
+                            st2.webview = webview;
+                            EventRegistrationToken token{};
+                            webview->add_WebMessageReceived(new MessageHandler(on_web_message), &token);
+                            webview->add_NavigationCompleted(new NavigationHandler(
+                                                                 [](HRESULT hr, BOOL success)
+                                                                 {
+                                                                     LOGF("Monaco",
+                                                                          "navigation completed hr=0x%08X success=%d",
+                                                                          static_cast<unsigned>(hr), success);
+                                                                 }),
+                                                             &token);
+                            std::wstring monaco_dir;
+                            if (map_local_monaco(webview, monaco_dir))
+                            {
+                                LOGF("Monaco", "loading local Monaco bundle from %ls", monaco_dir.c_str());
+                                const HRESULT nav = webview->Navigate(L"https://orion.local/editor.html");
+                                LOGF("Monaco", "Navigate hr=0x%08X", static_cast<unsigned>(nav));
+                            }
+                            else
+                            {
+                                LOGF("Monaco", "local bundle missing; using embedded fallback");
+                                const HRESULT nav = webview->NavigateToString(kHtml);
+                                LOGF("Monaco", "NavigateToString hr=0x%08X", static_cast<unsigned>(nav));
+                            }
+                            find_widget();
+                            SetTimer(st2.host, kCaptureTimer, kCaptureIntervalMs, nullptr);
+                        }));
             }));
     if (FAILED(hr))
         fail("CreateCoreWebView2EnvironmentWithOptions failed");

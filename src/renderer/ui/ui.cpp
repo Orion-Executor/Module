@@ -1084,8 +1084,7 @@ void game_console_trim_locked()
     constexpr size_t kMaxEntries = 800;
     if (g_game_console_entries.size() > kMaxEntries)
         g_game_console_entries.erase(g_game_console_entries.begin(),
-                                     g_game_console_entries.end() -
-                                         static_cast<std::ptrdiff_t>(kMaxEntries));
+                                     g_game_console_entries.end() - static_cast<std::ptrdiff_t>(kMaxEntries));
 }
 
 void add_game_console_notice(const std::string& kind, const std::string& text)
@@ -1157,14 +1156,15 @@ void game_console_poll_async()
         since = g_game_console_since;
         epoch = g_game_console_epoch.load(std::memory_order_acquire);
     }
-    std::thread([since, epoch]()
-                {
-                    const std::string args = nlohmann::json{{"since", since}, {"limit", 200}}.dump();
-                    std::string text;
-                    if (Mcp::RunToolDirect("get_console", args, text))
-                        parse_game_console_response(text, since, epoch);
-                    g_game_console_fetching.store(false, std::memory_order_release);
-                })
+    std::thread(
+        [since, epoch]()
+        {
+            const std::string args = nlohmann::json{{"since", since}, {"limit", 200}}.dump();
+            std::string text;
+            if (Mcp::RunToolDirect("get_console", args, text))
+                parse_game_console_response(text, since, epoch);
+            g_game_console_fetching.store(false, std::memory_order_release);
+        })
         .detach();
 }
 
@@ -1181,31 +1181,32 @@ void game_console_clear_async()
         g_game_console_clearing.store(false, std::memory_order_release);
         return;
     }
-    std::thread([epoch]()
+    std::thread(
+        [epoch]()
+        {
+            std::string text;
+            if (!Mcp::RunToolDirect("get_console", "{\"since\":0,\"limit\":1}", text))
+            {
+                g_game_console_clearing.store(false, std::memory_order_release);
+                return;
+            }
+            const nlohmann::json parsed = nlohmann::json::parse(text, nullptr, false);
+            if (parsed.is_discarded() || !parsed.is_object())
+            {
+                g_game_console_clearing.store(false, std::memory_order_release);
+                return;
+            }
+            const uint64_t latest = parsed.value("latest_seq", static_cast<uint64_t>(0));
+            {
+                std::lock_guard<std::mutex> lock(g_game_console_mutex);
+                if (g_game_console_epoch.load(std::memory_order_acquire) == epoch)
                 {
-                    std::string text;
-                    if (!Mcp::RunToolDirect("get_console", "{\"since\":0,\"limit\":1}", text))
-                    {
-                        g_game_console_clearing.store(false, std::memory_order_release);
-                        return;
-                    }
-                    const nlohmann::json parsed = nlohmann::json::parse(text, nullptr, false);
-                    if (parsed.is_discarded() || !parsed.is_object())
-                    {
-                        g_game_console_clearing.store(false, std::memory_order_release);
-                        return;
-                    }
-                    const uint64_t latest = parsed.value("latest_seq", static_cast<uint64_t>(0));
-                    {
-                        std::lock_guard<std::mutex> lock(g_game_console_mutex);
-                        if (g_game_console_epoch.load(std::memory_order_acquire) == epoch)
-                        {
-                            g_game_console_since = latest;
-                            g_game_console_entries.clear();
-                        }
-                    }
-                    g_game_console_clearing.store(false, std::memory_order_release);
-                })
+                    g_game_console_since = latest;
+                    g_game_console_entries.clear();
+                }
+            }
+            g_game_console_clearing.store(false, std::memory_order_release);
+        })
         .detach();
 }
 
@@ -2878,12 +2879,11 @@ bool execute_primary_btn(const char* id, float height, float scale)
     const bool clicked = ImGui::InvisibleButton(id, ImVec2(width, height));
     const bool hovered = ImGui::IsItemHovered();
 
-    gradient_round_rect(dl, p, ImVec2(p.x + width, p.y + height),
-                        hovered ? kExecHoverTop : kExecTop, hovered ? kExecHoverBottom : kExecBottom, 8.0f);
+    gradient_round_rect(dl, p, ImVec2(p.x + width, p.y + height), hovered ? kExecHoverTop : kExecTop,
+                        hovered ? kExecHoverBottom : kExecBottom, 8.0f);
     dl->AddRect(p, ImVec2(p.x + width, p.y + height), kAccentBorder, 8.0f);
 
-    draw_vec_icon(dl, vec_icon::play, ImVec2(p.x + pad_x + icon_sz * 0.5f, p.y + height * 0.5f), icon_sz,
-                  kOnAccent);
+    draw_vec_icon(dl, vec_icon::play, ImVec2(p.x + pad_x + icon_sz * 0.5f, p.y + height * 0.5f), icon_sz, kOnAccent);
     dl->AddText(ImVec2(p.x + pad_x + icon_sz + gap, p.y + (height - text_sz.y) * 0.5f), kOnAccent, label);
     return clicked;
 }
@@ -3364,14 +3364,13 @@ bool browser_button(const char* id, const char* label, float w, float h, bool pr
 
     if (primary && enabled)
     {
-        gradient_round_rect(dl, p, ImVec2(p.x + w, p.y + h),
-                            mix_color(kExecTop, kExecHoverTop, t), mix_color(kExecBottom, kExecHoverBottom, t), round);
+        gradient_round_rect(dl, p, ImVec2(p.x + w, p.y + h), mix_color(kExecTop, kExecHoverTop, t),
+                            mix_color(kExecBottom, kExecHoverBottom, t), round);
         dl->AddRect(p, ImVec2(p.x + w, p.y + h), kAccentBorder, round);
     }
     else
     {
-        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h),
-                          enabled ? mix_color(kRaisedBg, kBgHover, t) : kInputBg, round);
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), enabled ? mix_color(kRaisedBg, kBgHover, t) : kInputBg, round);
         dl->AddRect(p, ImVec2(p.x + w, p.y + h), mix_color(kBorder, kAccentBorder, t), round);
     }
 
@@ -5894,7 +5893,7 @@ void module::core::graphics::ui::c_ui::draw()
             add_tab(f.name, f.content);
     }
 
-    static int active_view = 0; // 0 Editor, 1 Console, 2 Settings, 3 Script Browser, 5 Explorer
+    static int active_view = 0;               // 0 Editor, 1 Console, 2 Settings, 3 Script Browser, 5 Explorer
     static size_t instances_batch_offset = 0; // 0 = latest dispatch batch
     static bool auto_scroll = true;
     static char log_filter[64] = "";
@@ -6120,26 +6119,24 @@ void module::core::graphics::ui::c_ui::draw()
 
             // ── Top bar ──
             {
-                dl->AddRectFilled(ImVec2(origin.x, origin.y), ImVec2(origin.x + size.x, origin.y + topbar_h),
-                                  kTitlebar, shell_round, ImDrawFlags_RoundCornersTop);
+                dl->AddRectFilled(ImVec2(origin.x, origin.y), ImVec2(origin.x + size.x, origin.y + topbar_h), kTitlebar,
+                                  shell_round, ImDrawFlags_RoundCornersTop);
                 const float brand_sz = 13.0f * scale;
                 float brand_x = origin.x + 14.0f * scale;
                 if (c_ui::orion_mark_atlas)
                 {
                     const float mark_h = 16.0f * scale;
-                    const float mark_w = mark_h * static_cast<float>(orion_mark_width) /
-                                         static_cast<float>(orion_mark_height);
+                    const float mark_w =
+                        mark_h * static_cast<float>(orion_mark_width) / static_cast<float>(orion_mark_height);
                     dl->AddImage(reinterpret_cast<ImTextureID>(c_ui::orion_mark_atlas),
                                  ImVec2(brand_x, origin.y + (topbar_h - mark_h) * 0.5f),
-                                 ImVec2(brand_x + mark_w, origin.y + (topbar_h + mark_h) * 0.5f),
-                                 ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), kTextPrimary);
+                                 ImVec2(brand_x + mark_w, origin.y + (topbar_h + mark_h) * 0.5f), ImVec2(0.0f, 0.0f),
+                                 ImVec2(1.0f, 1.0f), kTextPrimary);
                     brand_x += mark_w + 8.0f * scale;
                 }
-                const ImVec2 brand_ts =
-                    GetFont()->CalcTextSizeA(brand_sz, FLT_MAX, 0.0f, ModuleInfo::ExecutorName);
-                dl->AddText(GetFont(), brand_sz,
-                            ImVec2(brand_x, origin.y + (topbar_h - brand_ts.y) * 0.5f), kTextSecondary,
-                            ModuleInfo::ExecutorName);
+                const ImVec2 brand_ts = GetFont()->CalcTextSizeA(brand_sz, FLT_MAX, 0.0f, ModuleInfo::ExecutorName);
+                dl->AddText(GetFont(), brand_sz, ImVec2(brand_x, origin.y + (topbar_h - brand_ts.y) * 0.5f),
+                            kTextSecondary, ModuleInfo::ExecutorName);
 
                 // Center navigation: flat tab strip with a thin active underline.
                 const char* nav_labels[5] = {"Editor", "Console", "Scripts", "Explorer", "Settings"};
@@ -6245,8 +6242,8 @@ void module::core::graphics::ui::c_ui::draw()
             {
                 dl->AddRectFilled(ImVec2(origin.x, body_y), win_max, kSidebarBg, shell_round,
                                   ImDrawFlags_RoundCornersBottomLeft);
-                dl->AddLine(ImVec2(origin.x + sidebar_w - 0.5f, body_y),
-                            ImVec2(origin.x + sidebar_w - 0.5f, win_max.y), kBorder, 1.0f);
+                dl->AddLine(ImVec2(origin.x + sidebar_w - 0.5f, body_y), ImVec2(origin.x + sidebar_w - 0.5f, win_max.y),
+                            kBorder, 1.0f);
                 dl->AddRectFilled(ImVec2(main_x, body_y), win_max, kPaneBg, shell_round,
                                   ImDrawFlags_RoundCornersBottomRight);
             }
@@ -6398,8 +6395,7 @@ void module::core::graphics::ui::c_ui::draw()
                         const char* mode_label = all_mode ? "All" : "Current";
                         SetCursorScreenPos(ImVec2(bx, by + 1.0f * scale));
                         if (chip_btn("##exec_mode", mode_label, scale))
-                            g_execute_mode =
-                                all_mode ? Instances::DispatchMode::Current : Instances::DispatchMode::All;
+                            g_execute_mode = all_mode ? Instances::DispatchMode::Current : Instances::DispatchMode::All;
                         if (IsItemHovered())
                         {
                             SetTooltip("Execution target: %s (click to cycle All / Current)",
@@ -6517,10 +6513,8 @@ void module::core::graphics::ui::c_ui::draw()
 
                     // ── Game console ──
                     {
-                        const ImVec2 gc_min(m_org.x + 12.0f * scale,
-                                            m_org.y + body_h - gc_height - gc_bottom);
-                        const ImVec2 gc_max(m_org.x + main_w - 12.0f * scale,
-                                            gc_min.y + gc_height);
+                        const ImVec2 gc_min(m_org.x + 12.0f * scale, m_org.y + body_h - gc_height - gc_bottom);
+                        const ImVec2 gc_max(m_org.x + main_w - 12.0f * scale, gc_min.y + gc_height);
                         const float header_h = 30.0f * scale;
                         mdl->AddRectFilled(gc_min, gc_max, kBgBlack, 12.0f * scale);
                         mdl->AddRect(gc_min, gc_max, kBorder, 12.0f * scale);
@@ -6529,8 +6523,7 @@ void module::core::graphics::ui::c_ui::draw()
                         mdl->AddLine(ImVec2(gc_min.x + 1.0f * scale, gc_min.y + header_h - 0.5f),
                                      ImVec2(gc_max.x - 1.0f * scale, gc_min.y + header_h - 0.5f), kBorder, 1.0f);
                         mdl->AddText(GetFont(), 10.5f * scale,
-                                     ImVec2(gc_min.x + 12.0f * scale,
-                                            gc_min.y + (header_h - 10.5f * scale) * 0.5f),
+                                     ImVec2(gc_min.x + 12.0f * scale, gc_min.y + (header_h - 10.5f * scale) * 0.5f),
                                      kTextMuted, "OUTPUT");
 
                         const float toggle_sz = 22.0f * scale;
@@ -6562,8 +6555,8 @@ void module::core::graphics::ui::c_ui::draw()
 
                         const float clear_w = 46.0f * scale;
                         const float clear_h = 20.0f * scale;
-                        SetCursorScreenPos(ImVec2(toggle_x - 6.0f * scale - clear_w,
-                                                  gc_min.y + (header_h - clear_h) * 0.5f));
+                        SetCursorScreenPos(
+                            ImVec2(toggle_x - 6.0f * scale - clear_w, gc_min.y + (header_h - clear_h) * 0.5f));
                         if (browser_button("##gc_clear", "Clear", clear_w, clear_h, false))
                             game_console_clear_async();
 
@@ -7161,13 +7154,12 @@ void module::core::graphics::ui::c_ui::draw()
                                     PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.102f, 0.102f, 0.102f, 1.0f));
                                     PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.141f, 0.141f, 0.141f, 1.0f));
                                     SetNextItemWidth(field_w);
-                                    InputTextWithHint("##fps_custom", "Custom", fps_custom_buf,
-                                                      sizeof(fps_custom_buf),
+                                    InputTextWithHint("##fps_custom", "Custom", fps_custom_buf, sizeof(fps_custom_buf),
                                                       ImGuiInputTextFlags_CharsDecimal);
                                     PopStyleColor(3);
                                     PopStyleVar(2);
-                                    SetCursorScreenPos(ImVec2(field_x + field_w + 8.0f * scale,
-                                                              ry + (row_h - chip_h) * 0.5f));
+                                    SetCursorScreenPos(
+                                        ImVec2(field_x + field_w + 8.0f * scale, ry + (row_h - chip_h) * 0.5f));
                                     if (chip_btn("##fps_apply", "Apply", scale, true) && fps_custom_buf[0] != '\0')
                                     {
                                         char* end = nullptr;
@@ -7768,8 +7760,7 @@ void module::core::graphics::ui::c_ui::draw()
                                         const float tag_h = 16.0f * scale;
                                         const ImVec2 tp(x + card_pad, ry + (ae_row_h - tag_h) * 0.5f);
                                         sdl->AddRectFilled(tp, ImVec2(tp.x + tag_w, tp.y + tag_h),
-                                                           sc.placeId == 0 ? kRaisedBg : kAccentSubtle,
-                                                           3.0f * scale);
+                                                           sc.placeId == 0 ? kRaisedBg : kAccentSubtle, 3.0f * scale);
                                         sdl->AddRect(tp, ImVec2(tp.x + tag_w, tp.y + tag_h),
                                                      sc.placeId == 0 ? kBorder : kAccentBorder, 3.0f * scale);
                                         sdl->AddText(ImVec2(tp.x + 5.0f * scale, tp.y + (tag_h - tag_sz.y) * 0.5f),
@@ -8657,8 +8648,8 @@ void module::core::graphics::ui::c_ui::draw()
                                 {
                                     tdl->AddRectFilled(rmin, rmax, mix_color(kRaisedBg, kAccent, 0.14f), 4.0f * scale);
                                     tdl->AddRectFilled(ImVec2(rmin.x, rmin.y + 2.0f * scale),
-                                                       ImVec2(rmin.x + 2.0f * scale, rmax.y - 2.0f * scale),
-                                                       kAccent, 1.0f * scale);
+                                                       ImVec2(rmin.x + 2.0f * scale, rmax.y - 2.0f * scale), kAccent,
+                                                       1.0f * scale);
                                 }
                                 else if (hovered)
                                     tdl->AddRectFilled(rmin, rmax, IM_COL32(255, 255, 255, 14));
@@ -10159,8 +10150,8 @@ void module::core::graphics::ui::c_ui::draw()
                             }
                             else if (hover_t > 0.01f)
                             {
-                                ldl->AddRectFilled(r_min, r_max,
-                                                   mix_color(kSidebarBg, kTextPrimary, 0.055f * hover_t), 8.0f * scale);
+                                ldl->AddRectFilled(r_min, r_max, mix_color(kSidebarBg, kTextPrimary, 0.055f * hover_t),
+                                                   8.0f * scale);
                             }
 
                             draw_lua_logo(ldl, ImVec2(p.x + 18.0f * scale, p.y + row_h * 0.5f), 5.0f * scale,
