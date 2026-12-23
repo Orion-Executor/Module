@@ -334,7 +334,10 @@ void Message(const char* source, const char* text)
 
 void Log_Level(LogLevel level, const char* source, const char* fmt, ...)
 {
-    if (!LogFile::ShouldLog(level))
+    // The in-memory module log buffer (internal UI Console tab / bridge
+    // logs.list) always records Info+ entries; only Logs.log on disk is gated
+    // by %APPDATA%\Orion\logs.on.
+    if (level == LogLevel::Off || static_cast<uint8_t>(level) < static_cast<uint8_t>(LogFile::GetLevel()))
         return;
 
     char msg[2048]{};
@@ -430,9 +433,6 @@ void Emit(const char* event, const std::string& detail)
 
 void Log_Internal(const char* source, const char* fmt, ...)
 {
-    if (!LogFile::ShouldLog(LogLevel::Info))
-        return;
-
     char msg[2048]{};
     va_list args;
     va_start(args, fmt);

@@ -180,6 +180,7 @@ json SettingsJson()
         {"logs", FeatureGates::Logs()},
         {"oth", FeatureGates::OthEnabled()},
         {"raknet", FeatureGates::RaknetEnabled()},
+        {"net", FeatureGates::NetEnabled()},
         {"autoUpdate", FeatureGates::AutoUpdateEnabled()},
         {"toggleKey", c_graphics::get_toggle_key_name(c_graphics::get_toggle_key())},
         {"toggleKeyVk", static_cast<unsigned>(c_graphics::get_toggle_key())},
@@ -801,6 +802,8 @@ json Dispatch(const std::string& method, const json& params, bool& ok, std::stri
                     FeatureGates::SetOthEnabled(value);
                 else if (key == "raknet")
                     FeatureGates::SetRaknetEnabled(value);
+                else if (key == "net")
+                    FeatureGates::SetNetEnabled(value);
                 else if (key == "autoUpdate")
                     FeatureGates::SetAutoUpdateEnabled(value);
                 else

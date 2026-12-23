@@ -3,12 +3,12 @@
 <head>
     <meta charset="utf-8">
     <style type="text/css">
-        html, body { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; background: #0C0D10 !important; box-sizing: border-box; }
+        html, body { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; background: transparent !important; box-sizing: border-box; }
         /* Subpixel AA makes light-on-dark text render noticeably heavier, which read
            as fake-bold code. Grayscale AA keeps the regular weight looking regular. */
         html, body, .monaco-editor { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
         #container { width: 100%; height: 100%; position: absolute; top: 0; left: 0; right: 0; bottom: 0; }
-        .monaco-editor, .monaco-editor-background, .monaco-editor .margin { background: #0C0D10 !important; }
+        .monaco-editor, .monaco-editor-background, .monaco-editor .margin { background: transparent !important; }
     </style>
     <script src="https://orion.local/vs/loader.min.js"></script>
 </head>
@@ -361,35 +361,48 @@
                     window.chrome.webview.postMessage({ type: 'text', value: value });
             });
 
-            // First paint only: the host pushes the real palette as soon as it hears 'ready'.
+            // First paint: OrionUI Dark palette with a transparent editor surface.
             monaco.editor.defineTheme('OrionTheme', {
                 base: 'vs-dark',
                 inherit: true,
                 rules: [
-                    { token: '', foreground: 'E8E8E8' },
-                    { token: 'comment', foreground: '8C8C8C', fontStyle: 'italic' },
+                    { token: '', foreground: 'FFFFFF' },
+                    { token: 'comment', foreground: '6B6B6B', fontStyle: 'italic' },
                     { token: 'keyword', foreground: 'C792EA' },
                     { token: 'string', foreground: 'A5D6A7' },
                     { token: 'number', foreground: 'F2B482' },
-                    { token: 'type', foreground: '7FD4C9' }
+                    { token: 'type', foreground: '7FD4C9' },
+                    { token: 'operator', foreground: 'ABABAB' }
                 ],
                 colors: {
-                    'editor.background': '#0C0D10',
-                    'editor.foreground': '#E8E8E8',
-                    'editorLineNumber.foreground': '#5C5C5C',
-                    'editorLineNumber.activeForeground': '#ABABAB',
-                    'editor.lineHighlightBackground': '#14161B',
-                    // #RRGGBBAA: violet at 40% alpha. The old '#33FFFFFF' parsed
-                    // as opaque (51,255,255) cyan, which buried the selected text.
-                    'editor.selectionBackground': '#7C5CFF66',
-                    'editor.inactiveSelectionBackground': '#7C5CFF33',
-                    'editor.selectionHighlightBackground': '#7C5CFF26',
-                    'editorSuggestWidget.selectedBackground': '#7C5CFF',
-                    'list.hoverBackground': '#7C5CFF33',
-                    'list.activeSelectionBackground': '#7C5CFF',
-                    'editorSnippetTabstopHighlightBackground': '#7C5CFF99',
-                    'editorSnippetTabstopUnfocusedHighlightBackground': '#7C5CFF40',
-                    'editorSnippetFinalTabstopHighlightBackground': '#7C5CFF99'
+                    'editor.background': '#00000000',
+                    'editor.foreground': '#FFFFFF',
+                    'editorLineNumber.foreground': '#6B6B6B',
+                    'editorLineNumber.activeForeground': '#FFFFFF',
+                    'editor.lineHighlightBackground': '#00000000',
+                    'editor.lineHighlightBorder': '#00000000',
+                    'editor.selectionBackground': '#8C8C8C8C',
+                    'editor.inactiveSelectionBackground': '#8C8C8C47',
+                    'editor.selectionHighlightBackground': '#FFFFFF1F',
+                    'editorCursor.foreground': '#FFFFFF',
+                    'editorIndentGuide.background': '#27272799',
+                    'editorIndentGuide.activeBackground': '#272727',
+                    'editorWidget.background': '#101010',
+                    'editorWidget.border': '#272727',
+                    'editorHoverWidget.background': '#101010',
+                    'editorHoverWidget.border': '#272727',
+                    'editorSuggestWidget.background': '#101010',
+                    'editorSuggestWidget.border': '#272727',
+                    'editorSuggestWidget.foreground': '#FFFFFF',
+                    'editorSuggestWidget.selectedBackground': '#1B1B1B',
+                    'editorSuggestWidget.highlightForeground': '#FFFFFF',
+                    'list.hoverBackground': '#1A1A1A',
+                    'list.activeSelectionBackground': '#1B1B1B',
+                    'scrollbarSlider.background': '#FFFFFF33',
+                    'scrollbarSlider.hoverBackground': '#FFFFFF55',
+                    'scrollbarSlider.activeBackground': '#FFFFFF80',
+                    'editorBracketMatch.background': '#FFFFFF1F',
+                    'editorBracketMatch.border': '#FFFFFF'
                 }
             });
             monaco.editor.setTheme('OrionTheme');

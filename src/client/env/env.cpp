@@ -87,23 +87,8 @@ static int SetSharedGlobal(lua_State* L)
     lua_pop(L, 1);
     return 0;
 }
-// Feeds LogService output (print/warn/error and the Orion banner) into the
-// in-module Output tab. The bootstrap script removes this global after
-// capturing it in a local closure.
-static int PushOutput(lua_State* L)
-{
-    size_t Length = 0;
-    const char* Message = luaL_checklstring(L, 1, &Length);
-    const char* Kind = luaL_optstring(L, 2, "output");
-    LogLevel Level = LogLevel::Info;
-    if (Kind && (strcmp(Kind, "warn") == 0 || strcmp(Kind, "warning") == 0))
-        Level = LogLevel::Warn;
-    else if (Kind && strcmp(Kind, "error") == 0)
-        Level = LogLevel::Error;
-    const std::string text(Message ? Message : "", Length);
-    log_mgr.add_log(text, LogLevelColor(Level), Level, "Lua", text.c_str());
-    return 0;
-}
+// LogService output is shown in the editor Console panel (MCP get_console),
+// not in the module Console tab, which must only carry module logs.
 void EnvironmentAPI::make_aliases(lua_State* L, lua_CFunction func, int id, std::initializer_list<const char*> aliases)
 {
     for (const char* alias : aliases)
@@ -766,9 +751,6 @@ void EnvironmentAPI::initalizeEnvironment(lua_State* L)
     lua_setglobal(L, ("__orion_set_shared"));
     lua_pushcclosure(L, SetRequireBypass, ("__orion_require_bypass"), 0);
     lua_setglobal(L, ("__orion_require_bypass"));
-    lua_pushcclosure(L, PushOutput, ("__orion_output"), 0);
-    lua_setglobal(L, ("__orion_output"));
-
     // Signal library (Lua bootstrap)
     // Embedded Lua source: EmbeddedScripts::Id::EnvSignal
     // Embedded Lua source: EmbeddedScripts::Id::EnvWebsocket
@@ -779,9 +761,8 @@ void EnvironmentAPI::initalizeEnvironment(lua_State* L)
 
     // Embedded Lua source: EmbeddedScripts::Id::EnvTimeFilter
 
-    // Mirrors Roblox console output into Orion's Output tab. Runs before the
-    // banner so the banner itself is visible there too.
-    // Embedded Lua source: EmbeddedScripts::Id::EnvOutput
+    // Game (LogService) output is read by the editor Console panel through
+    // MCP get_console; it is not mirrored into the module Console tab.
 
     // Injected last so it runs after the libraries above exist: prints a
     // one-line banner whenever the module (re)initialises on a place, so the
@@ -811,7 +792,6 @@ void EnvironmentAPI::initalizeEnvironment(lua_State* L)
     task_scheduler::RequestExecutionSync(EmbeddedScripts::Get(EmbeddedScripts::Id::EnvTimeFilter));
     task_scheduler::RequestExecutionSync(EmbeddedScripts::Get(EmbeddedScripts::Id::EnvJson));
     task_scheduler::RequestExecutionSync(EmbeddedScripts::Get(EmbeddedScripts::Id::EnvActorEvents));
-    task_scheduler::RequestExecutionSync(EmbeddedScripts::Get(EmbeddedScripts::Id::EnvOutput));
     task_scheduler::RequestExecutionSync(EmbeddedScripts::Get(EmbeddedScripts::Id::EnvBanner));
     ApplyLuauFlags();
 }

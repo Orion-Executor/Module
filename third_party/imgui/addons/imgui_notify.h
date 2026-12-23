@@ -264,6 +264,16 @@ namespace ImGui
 		if (notifications.empty())
 			return;
 
+		for (size_t i = 0; i < notifications.size();)
+		{
+			if (notifications[i].get_phase() == ImGuiToastPhase_Expired)
+				RemoveNotification(static_cast<int>(i));
+			else
+				++i;
+		}
+		if (notifications.empty())
+			return;
+
 		ImDrawList* dl = GetForegroundDrawList();
 		notification_draw_lists.push_back(dl);
 
@@ -272,130 +282,55 @@ namespace ImGui
 		if (!font || base <= 0.f)
 			return;
 
-		const float title_sz = base * 0.80f;
-		const float content_sz = base * 0.93f;
-		const float card_w = base * 19.5f;
-		const float pad_x = base * 0.95f;
-		const float pad_top = base * 0.76f;
-		const float pad_bottom = base * 0.78f;
-		const float dot_r = base * 0.20f;
-		const float dot_gap = base * 0.52f;
-		const float text_x_off = pad_x + dot_r * 2.0f + dot_gap;
-		const float inner_w = card_w - text_x_off - pad_x;
-		const float row_h = title_sz * 1.25f;
-		const float content_gap = base * 0.30f;
-		const float progress_gap = base * 0.48f;
-		const float progress_h = base * 0.17f;
-		const float round = base * 0.70f;
-		const float margin_right = base * 1.25f;
-		const float margin_top = base * 1.05f;
-		const float card_gap = base * 0.55f;
+		const float title_sz = base * 0.78f;
+		const float content_sz = base * 0.90f;
+		const float card_w = base * 18.0f;
+		const float pad_x = base * 0.85f;
+		const float pad_y = base * 0.62f;
+		const float inner_w = card_w - pad_x * 2.0f;
+		const float margin_left = base * 1.15f;
+		const float margin_bottom = base * 1.15f;
+		const float gap = base * 0.42f;
+		const float round = base * 0.55f;
 
-		float cursor_y = margin_top;
-		for (size_t i = 0; i < notifications.size();)
+		float cursor_y = vp_size.y - margin_bottom;
+		for (int idx = static_cast<int>(notifications.size()) - 1; idx >= 0; --idx)
 		{
-			ImGuiToast* current_toast = &notifications[i];
-			if (current_toast->get_phase() == ImGuiToastPhase_Expired)
-			{
-				RemoveNotification(static_cast<int>(i));
-				continue;
-			}
-
-			const char* title = current_toast->get_title();
+			ImGuiToast* toast = &notifications[idx];
+			const char* title = toast->get_title();
 			if (!title || !title[0])
-				title = current_toast->get_default_title();
-			const char* content = current_toast->get_content();
-			const float opacity = current_toast->get_fade_percent();
+				title = toast->get_default_title();
+			const char* content = toast->get_content();
+			const bool has_title = title && title[0];
 			const bool has_content = content && content[0];
-			const ImVec2 content_size =
-				has_content ? font->CalcTextSizeA(content_sz, FLT_MAX, inner_w, content, nullptr) : ImVec2(0.0f, 0.0f);
-			const float card_h = pad_top + row_h + (has_content ? content_gap + content_size.y : 0.0f) + progress_gap +
-								 progress_h + pad_bottom;
-
-			float card_x = vp_size.x - margin_right - card_w;
-			if (card_x < base * 0.5f)
-				card_x = base * 0.5f;
-			// Smooth slide-in from the left (ease-out cubic) alongside the fade.
-			{
-				const uint64_t slide_elapsed = current_toast->get_elapsed_time();
-				float t = slide_elapsed >= 200 ? 1.0f : static_cast<float>(slide_elapsed) / 200.0f;
-				const float ease = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
-				card_x -= base * 1.15f * (1.0f - ease);
-			}
-			const float card_y = cursor_y;
+			const ImVec2 content_size = has_content
+				? font->CalcTextSizeA(content_sz, FLT_MAX, inner_w, content, nullptr)
+				: ImVec2(0.0f, 0.0f);
+			const float title_h = has_title ? title_sz * 1.2f : 0.0f;
+			const float title_gap = (has_title && has_content) ? base * 0.14f : 0.0f;
+			const float card_h = pad_y * 2.0f + title_h + title_gap + (has_content ? content_size.y : 0.0f);
+			const float card_x = margin_left;
+			const float card_y = cursor_y - card_h;
+			if (card_y < base * 0.8f)
+				break;
+			const float opacity = toast->get_fade_percent();
 			const ImVec2 pmin(card_x, card_y);
 			const ImVec2 pmax(card_x + card_w, card_y + card_h);
-
-			dl->AddRectFilled(ImVec2(pmin.x, pmin.y + base * 0.16f), ImVec2(pmax.x, pmax.y + base * 0.16f),
-							  ToastAlpha(IM_COL32(0, 0, 0, 110), opacity), round);
-			dl->AddRectFilled(pmin, pmax, ToastAlpha(IM_COL32(17, 17, 20, 248), opacity), round);
-			dl->AddRect(pmin, pmax, ToastAlpha(IM_COL32(56, 56, 62, 255), opacity), round, 0, 1.0f);
-
-			ImU32 dot_color = IM_COL32(224, 226, 232, 255);
-			switch (current_toast->get_type())
+			dl->AddRectFilled(pmin, pmax, ToastAlpha(IM_COL32(12, 12, 12, 240), opacity), round);
+			dl->AddRect(pmin, pmax, ToastAlpha(IM_COL32(39, 39, 39, 255), opacity), round, 0, 1.0f);
+			float ty = card_y + pad_y;
+			if (has_title)
 			{
-			case ImGuiToastType_Success:
-				dot_color = IM_COL32(86, 196, 124, 255);
-				break;
-			case ImGuiToastType_Warning:
-				dot_color = IM_COL32(240, 190, 110, 255);
-				break;
-			case ImGuiToastType_Error:
-				dot_color = IM_COL32(236, 112, 104, 255);
-				break;
-			case ImGuiToastType_Info:
-			default:
-				break;
-			}
-
-			const ImVec2 dot_pos(card_x + pad_x + dot_r, card_y + pad_top + row_h * 0.5f);
-			dl->AddCircleFilled(dot_pos, dot_r * 1.7f, ToastAlpha(dot_color, opacity * 0.16f), 20);
-			dl->AddCircleFilled(dot_pos, dot_r, ToastAlpha(dot_color, opacity), 20);
-
-			if (title && title[0])
-			{
-				dl->AddText(font, title_sz, ImVec2(card_x + text_x_off, card_y + pad_top + (row_h - title_sz) * 0.5f),
-							ToastAlpha(IM_COL32(154, 158, 168, 255), opacity), title);
+				dl->AddText(font, title_sz, ImVec2(card_x + pad_x, ty),
+					ToastAlpha(IM_COL32(171, 171, 171, 255), opacity), title);
+				ty += title_h + title_gap;
 			}
 			if (has_content)
 			{
-				dl->AddText(font, content_sz, ImVec2(card_x + text_x_off, card_y + pad_top + row_h + content_gap),
-							ToastAlpha(IM_COL32(240, 241, 244, 255), opacity), content, nullptr, inner_w);
+				dl->AddText(font, content_sz, ImVec2(card_x + pad_x, ty),
+					ToastAlpha(IM_COL32(245, 245, 245, 255), opacity), content, nullptr, inner_w);
 			}
-
-			const float track_x0 = card_x + pad_x;
-			const float track_x1 = card_x + card_w - pad_x;
-			const float track_w = track_x1 - track_x0;
-			const float track_y = card_y + card_h - pad_bottom - progress_h;
-			dl->AddRectFilled(ImVec2(track_x0, track_y), ImVec2(track_x1, track_y + progress_h),
-							  ToastAlpha(IM_COL32(255, 255, 255, 22), opacity), progress_h * 0.5f);
-
-			const uint64_t elapsed = current_toast->get_elapsed_time();
-			const uint64_t life = static_cast<uint64_t>(NOTIFY_FADE_IN_OUT_TIME) +
-								  static_cast<uint64_t>(current_toast->get_dismiss_time()) +
-								  static_cast<uint64_t>(NOTIFY_FADE_IN_OUT_TIME);
-			float frac = 1.0f;
-			if (life > 0)
-			{
-				frac = 1.0f - static_cast<float>(elapsed) / static_cast<float>(life);
-				if (frac < 0.f)
-					frac = 0.f;
-				if (frac > 1.f)
-					frac = 1.f;
-			}
-			if (frac > 0.f && track_w > 0.f)
-			{
-				float draw_w = track_w * frac;
-				if (draw_w < progress_h)
-					draw_w = progress_h;
-				if (draw_w > track_w)
-					draw_w = track_w;
-				dl->AddRectFilled(ImVec2(track_x0, track_y), ImVec2(track_x0 + draw_w, track_y + progress_h),
-								  ToastAlpha(dot_color, opacity * 0.78f), progress_h * 0.5f);
-			}
-
-			cursor_y += card_h + card_gap;
-			++i;
+			cursor_y = card_y - gap;
 		}
 	}
 }

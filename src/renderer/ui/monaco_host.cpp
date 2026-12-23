@@ -86,8 +86,8 @@ constexpr int kHostOffscreenY = -32000;
 const wchar_t* kHtml = LR"HTML(<!DOCTYPE html>
 <html><head><meta charset="utf-8">
 <style>
-html,body{margin:0;height:100%;background:#0c0d10;overflow:hidden}
-.monaco-editor,.monaco-editor-background,.monaco-editor .margin{background:#0c0d10!important}
+html,body{margin:0;height:100%;background:transparent;overflow:hidden}
+.monaco-editor,.monaco-editor-background,.monaco-editor .margin{background:transparent!important}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.39.0/min/vs/loader.min.js"></script>
 </head><body><div id="c" style="width:100%;height:100%"></div>
@@ -96,10 +96,13 @@ var suppress=false, timer=null;
 function post(o){ if(window.chrome&&chrome.webview) chrome.webview.postMessage(JSON.stringify(o)); }
 require.config({paths:{vs:'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.39.0/min/vs'}});
 require(['vs/editor/editor.main'], function(){
-  monaco.editor.defineTheme('orion',{base:'vs-dark',inherit:true,rules:[],colors:{
-    'editor.background':'#0c0d10','editorGutter.background':'#0c0d10','editorLineNumber.foreground':'#4b4f5a',
-    'editorLineNumber.activeForeground':'#c8ccd6','editor.selectionBackground':'#7C5CFF66','editor.inactiveSelectionBackground':'#7C5CFF33',
-    'editor.lineHighlightBackground':'#14161b','editorCursor.foreground':'#f3f4f7'}});
+  monaco.editor.defineTheme('orion',{base:'vs-dark',inherit:true,rules:[
+    {token:'',foreground:'FFFFFF'},{token:'comment',foreground:'6B6B6B',fontStyle:'italic'},
+    {token:'keyword',foreground:'C792EA'},{token:'string',foreground:'A5D6A7'},
+    {token:'number',foreground:'F2B482'},{token:'type',foreground:'7FD4C9'},{token:'operator',foreground:'ABABAB'}],colors:{
+    'editor.background':'#00000000','editorGutter.background':'#00000000','editorLineNumber.foreground':'#6B6B6B',
+    'editorLineNumber.activeForeground':'#FFFFFF','editor.selectionBackground':'#8C8C8C8C','editor.inactiveSelectionBackground':'#8C8C8C47',
+    'editor.lineHighlightBackground':'#00000000','editorCursor.foreground':'#FFFFFF'}});
   var ed = monaco.editor.create(document.getElementById('c'), {
     value:'', language:'lua', theme:'orion', automaticLayout:true, minimap:{enabled:false},
     fontFamily:'Cascadia Mono, Consolas, monospace', fontSize:13, scrollBeyondLastLine:false,
@@ -342,7 +345,7 @@ const EmbeddedMonacoEntry kEmbeddedMonaco[] = {
     {107, L"vs\\base\\browser\\ui\\codicons\\codicon\\codicon.ttf"},
 };
 
-const char* const kEmbeddedMonacoStamp = "monaco-0.39.0-orion-1";
+const char* const kEmbeddedMonacoStamp = "monaco-0.39.0-orion-3";
 
 bool ensure_directory(const std::wstring& path)
 {
@@ -608,11 +611,30 @@ bool map_local_monaco(ICoreWebView2* webview, std::wstring& folder)
         candidates.push_back(exeDir + L"monaco");
     for (const auto& candidate : candidates)
     {
-        if (GetFileAttributesW((candidate + L"\\editor.html").c_str()) != INVALID_FILE_ATTRIBUTES)
+        if (GetFileAttributesW((candidate + L"\\editor.html").c_str()) == INVALID_FILE_ATTRIBUTES)
+            continue;
+        // An extracted bundle carries bundle.version; skip stale copies so a
+        // newer Module.dll refreshes editor.html. Manual folders without the
+        // stamp file still override the embedded bundle.
+        const std::wstring stampPath = candidate + L"\\bundle.version";
+        if (GetFileAttributesW(stampPath.c_str()) != INVALID_FILE_ATTRIBUTES)
         {
-            folder = candidate;
-            break;
+            std::string stamp;
+            HANDLE h = CreateFileW(stampPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h != INVALID_HANDLE_VALUE)
+            {
+                char buf[128]{};
+                DWORD got = 0;
+                if (ReadFile(h, buf, sizeof(buf) - 1, &got, nullptr))
+                    stamp.assign(buf, got);
+                CloseHandle(h);
+            }
+            if (stamp != kEmbeddedMonacoStamp)
+                continue;
         }
+        folder = candidate;
+        break;
     }
     if (folder.empty())
     {
@@ -1071,6 +1093,13 @@ void host_thread()
                                      // controller dies immediately and navigation never starts.
                                      controller->AddRef();
                                      st2.controller = controller;
+                                     ICoreWebView2Controller2* controller2 = nullptr;
+                                     if (SUCCEEDED(controller->QueryInterface(IID_PPV_ARGS(&controller2))) && controller2)
+                                     {
+                                         const COREWEBVIEW2_COLOR transparent{0, 0, 0, 0};
+                                         controller2->put_DefaultBackgroundColor(transparent);
+                                         controller2->Release();
+                                     }
                                      RECT initial{0, 0, 800, 600};
                                      controller->put_Bounds(initial);
                                      controller->put_IsVisible(TRUE);
