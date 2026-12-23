@@ -78,9 +78,6 @@ bool ReadScriptFile(const std::filesystem::path& Path, std::string& OutSource)
     OutSource.assign(std::istreambuf_iterator<char>(File), std::istreambuf_iterator<char>());
     if (File.bad())
         return false;
-
-    // Notepad and other Windows editors may save UTF-8 with a BOM; the Luau
-    // lexer would treat it as part of the first token.
     if (OutSource.size() >= 3 && static_cast<unsigned char>(OutSource[0]) == 0xEF &&
         static_cast<unsigned char>(OutSource[1]) == 0xBB && static_cast<unsigned char>(OutSource[2]) == 0xBF)
         OutSource.erase(0, 3);
@@ -104,21 +101,18 @@ void AutoExec::Initialize()
 {
     if (Shared::workspace_folder.empty())
         return;
-
-    // The autoexec folder lives next to the workspace folder, e.g.
-    // %APPDATA%\Orion\autoexec beside %APPDATA%\Orion\workspace.
     Shared::autoexecute_folder = Shared::workspace_folder.parent_path() / ModuleInfo::AutoExecSubdir;
 
     std::error_code Ec;
     std::filesystem::create_directories(Shared::autoexecute_folder, Ec);
     if (Ec)
     {
-        LOG_ERROR("AutoExec", "Failed to create %s: %s", PathToUtf8(Shared::autoexecute_folder).c_str(),
+        LOG_ERROR("AutoExec", "Could not create %s: %s", PathToUtf8(Shared::autoexecute_folder).c_str(),
                   Ec.message().c_str());
         return;
     }
-
-    LOGF("AutoExec", "Watching %s for .txt/.lua/.luau scripts", PathToUtf8(Shared::autoexecute_folder).c_str());
+    //pretty useless eh
+   // LOGF("AutoExec", "", PathToUtf8(Shared::autoexecute_folder).c_str());
 }
 
 std::size_t AutoExec::RunForCurrentGame(uint64_t placeId)
@@ -146,7 +140,7 @@ std::size_t AutoExec::RunForCurrentGame(uint64_t placeId)
             std::string Source;
             if (!ReadScriptFile(ScriptPath, Source))
             {
-                LOG_WARN("AutoExec", "Skipping unreadable or empty script: %s", FileNameForLog(ScriptPath).c_str());
+                LOG_WARN("AutoExec", "UNREADABLE %s", FileNameForLog(ScriptPath).c_str());
                 continue;
             }
 
@@ -157,7 +151,7 @@ std::size_t AutoExec::RunForCurrentGame(uint64_t placeId)
 
         if (Queued > 0)
         {
-            LOGF("AutoExec", "Queued %zu auto-exec script(s) for this game (placeId=%llu)", Queued,
+            LOGF("AutoExec", "Queued %zu for (placeId=%llu)", Queued,
                  static_cast<unsigned long long>(placeId));
             module::core::graphics::ui::c_ui::queue_toast(
                 "AutoExec", std::to_string(Queued) + (Queued == 1 ? " script queued" : " scripts queued"));
