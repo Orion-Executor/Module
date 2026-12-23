@@ -993,8 +993,7 @@ inline bool hex_to_bytes(const std::string& hex, std::vector<uint8_t>& out)
     return true;
 }
 
-inline bool raw_hash_algorithm(const char* algorithm, const char* data, size_t dataLength,
-                               std::vector<uint8_t>& out)
+inline bool raw_hash_algorithm(const char* algorithm, const char* data, size_t dataLength, std::vector<uint8_t>& out)
 {
     if (!algorithm)
         return false;
@@ -1367,7 +1366,7 @@ inline int random(lua_State* L)
 }
 
 inline bool hmac_digest(const char* algorithm, const char* key, size_t keyLen, const char* data, size_t dataLen,
-                       std::vector<uint8_t>& out)
+                        std::vector<uint8_t>& out)
 {
     size_t blockSize = 0;
     if (_stricmp(algorithm, ("md5")) == 0 || _stricmp(algorithm, ("sha1")) == 0 ||

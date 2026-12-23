@@ -6,10 +6,9 @@
 #include "core/globals.hpp"
 #include "utils/utils.hpp"
 
-#include <imgui.h>
-
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <imgui.h>
 
 #pragma comment(lib, "d3dcompiler")
 
@@ -1302,9 +1301,9 @@ int L_ShaderCreate(lua_State* L)
                             "vs_4_0", 0, 0, &vsBlob, &errorBlob);
     if (FAILED(hr))
     {
-        std::string message = errorBlob ? std::string(static_cast<const char*>(errorBlob->GetBufferPointer()),
-                                                      errorBlob->GetBufferSize())
-                                        : std::string("vertex shader compilation failed");
+        std::string message =
+            errorBlob ? std::string(static_cast<const char*>(errorBlob->GetBufferPointer()), errorBlob->GetBufferSize())
+                      : std::string("vertex shader compilation failed");
         if (errorBlob)
             errorBlob->Release();
         luaL_error(L, ("Shader vertex compile error: %s"), message.c_str());
@@ -1320,9 +1319,9 @@ int L_ShaderCreate(lua_State* L)
                     &psBlob, &errorBlob);
     if (FAILED(hr))
     {
-        std::string message = errorBlob ? std::string(static_cast<const char*>(errorBlob->GetBufferPointer()),
-                                                      errorBlob->GetBufferSize())
-                                        : std::string("pixel shader compilation failed");
+        std::string message =
+            errorBlob ? std::string(static_cast<const char*>(errorBlob->GetBufferPointer()), errorBlob->GetBufferSize())
+                      : std::string("pixel shader compilation failed");
         if (errorBlob)
             errorBlob->Release();
         if (vsBlob)

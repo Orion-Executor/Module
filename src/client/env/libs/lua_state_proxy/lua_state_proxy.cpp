@@ -1,8 +1,7 @@
 #include "client/env/libs/lua_state_proxy/lua_state_proxy.hpp"
 
-#include "client/env/libs/actor/actor.hpp"
-
 #include "client/env/env.hpp"
+#include "client/env/libs/actor/actor.hpp"
 #include "core/execution/execution.hpp"
 #include "core/globals.hpp"
 #include "core/roblox/offsets/update.hpp"
@@ -280,8 +279,7 @@ int ProxyEvent_Fire(lua_State* L)
         {
             std::lock_guard<std::mutex> qlock(Shared::YieldQueueMutex);
             Shared::YieldQueue.emplace(
-                [target, args]()
-                { FireEventTargetSafe(target.vmMain, target.signalRef, target.fireRef, args.get()); });
+                [target, args]() { FireEventTargetSafe(target.vmMain, target.signalRef, target.fireRef, args.get()); });
         }
     }
     return 0;

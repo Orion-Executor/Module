@@ -446,10 +446,9 @@ void ResetLibraryState(lua_State* L)
     g_enabled.store(false, std::memory_order_release);
 
     std::lock_guard<std::mutex> lock(Raknet::callbackQueueMutex);
-    Raknet::callbackQueue.erase(
-        std::remove_if(Raknet::callbackQueue.begin(), Raknet::callbackQueue.end(),
-                       [](const Raknet::QueuedCallback& qc) { return qc.isNet; }),
-        Raknet::callbackQueue.end());
+    Raknet::callbackQueue.erase(std::remove_if(Raknet::callbackQueue.begin(), Raknet::callbackQueue.end(),
+                                               [](const Raknet::QueuedCallback& qc) { return qc.isNet; }),
+                                Raknet::callbackQueue.end());
 }
 
 void register_lib(lua_State* L)

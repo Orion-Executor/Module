@@ -1137,7 +1137,7 @@ static void render_instruction(module::core::graphics::ui::ui_instruction_t* ins
             if (SliderInt(inst->slider_title.c_str(), &it->second, static_cast<int>(inst->slider_min),
                           static_cast<int>(inst->slider_max)))
                 module::core::graphics::ui::c_ui::fire_callback_float(inst->slider_callback,
-                                                                    static_cast<float>(it->second));
+                                                                      static_cast<float>(it->second));
         }
         else
         {
