@@ -22,7 +22,16 @@ int regex_match(lua_State* L)
     const char* contents = luaL_checkstring(L, 2);
     std::string str(contents);
     std::smatch match;
-    if (std::regex_search(str, match, obj->pattern))
+    bool found = false;
+    try
+    {
+        found = std::regex_search(str, match, obj->pattern);
+    }
+    catch (const std::regex_error& e)
+    {
+        luaL_error(L, "Regex:Match failed: %s", e.what());
+    }
+    if (found)
     {
         // Volt/Kiss: one-based inclusive byte positions plus Captures where
         // Captures[1] is the full match, numbered groups start at 2, and a
@@ -63,13 +72,23 @@ int regex_matchmany(lua_State* L)
         luaL_error(L, ("invalid Regex object"));
     const char* contents = luaL_checkstring(L, 2);
     std::string str(contents);
+    std::vector<std::string> matches;
+    try
+    {
+        auto begin = std::sregex_iterator(str.begin(), str.end(), obj->pattern);
+        auto end = std::sregex_iterator();
+        for (auto it = begin; it != end; ++it)
+            matches.push_back((*it)[0].str());
+    }
+    catch (const std::regex_error& e)
+    {
+        luaL_error(L, "Regex:MatchMany failed: %s", e.what());
+    }
     lua_newtable(L);
     int idx = 1;
-    auto begin = std::sregex_iterator(str.begin(), str.end(), obj->pattern);
-    auto end = std::sregex_iterator();
-    for (auto it = begin; it != end; ++it)
+    for (const auto& m : matches)
     {
-        lua_pushstring(L, (*it)[0].str().c_str());
+        lua_pushlstring(L, m.data(), m.size());
         lua_rawseti(L, -2, idx++);
     }
     return 1;
@@ -84,8 +103,16 @@ int regex_replace(lua_State* L)
     const char* contents = luaL_checkstring(L, 2);
     const char* replacement = luaL_checkstring(L, 3);
     // Replace changes every match, not just the first one.
-    std::string result = std::regex_replace(std::string(contents), obj->pattern, std::string(replacement));
-    lua_pushstring(L, result.c_str());
+    std::string result;
+    try
+    {
+        result = std::regex_replace(std::string(contents), obj->pattern, std::string(replacement));
+    }
+    catch (const std::regex_error& e)
+    {
+        luaL_error(L, "Regex:Replace failed: %s", e.what());
+    }
+    lua_pushlstring(L, result.data(), result.size());
     return 1;
 }
 
@@ -190,8 +217,10 @@ int regex_new(lua_State* L)
     }
     catch (const std::regex_error& e)
     {
+        const std::string err = e.what();
         obj->magic = 0;
-        lua_pushfstring(L, ("Regex.new: invalid pattern: %s"), e.what());
+        obj->~RegexObject();
+        lua_pushfstring(L, ("Regex.new: invalid pattern: %s"), err.c_str());
         lua_error(L);
     }
 
