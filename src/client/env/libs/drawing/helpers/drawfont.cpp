@@ -221,6 +221,60 @@ bool ParseGlyphRanges(lua_State* L, int tableIdx, std::vector<ImWchar>& out)
     return true;
 }
 
+ImFont* RegisterFontBytesImpl(const char* data, size_t dataLen, float pixelSize)
+{
+    if (!data || dataLen == 0 || !LooksLikeFont(data, dataLen))
+        return nullptr;
+    if (!std::isfinite(pixelSize) || pixelSize <= 0.0f)
+        pixelSize = 24.0f;
+    if (pixelSize > kMaxPixelSize)
+        pixelSize = kMaxPixelSize;
+
+    float probeSurface = 0.0f;
+    {
+        ImFontAtlas probe;
+        void* probeData = IM_ALLOC(dataLen);
+        if (!probeData)
+            return nullptr;
+        memcpy(probeData, data, dataLen);
+        const bool valid = TryBuildProbe(probe, probeData, dataLen, pixelSize, nullptr);
+        if (!valid)
+            return nullptr;
+        probeSurface = (float)probe.TexWidth * (float)probe.TexHeight;
+    }
+
+    ImFont* font = nullptr;
+    {
+        std::unique_lock<std::shared_mutex> lock(g_fontMutex);
+        if (!ImGuiReady())
+            return nullptr;
+        ImGuiIO& io = ImGui::GetIO();
+        if (g_registeredFonts >= kMaxRegisteredFonts)
+            return nullptr;
+        const float atlasSurface = (float)io.Fonts->TexWidth * (float)io.Fonts->TexHeight;
+        if (atlasSurface + probeSurface > kMaxAtlasSide * kMaxAtlasSide)
+            return nullptr;
+
+        void* fontData = IM_ALLOC(dataLen);
+        if (!fontData)
+            return nullptr;
+        memcpy(fontData, data, dataLen);
+        ImFontConfig cfg;
+        font = io.Fonts->AddFontFromMemoryTTF(fontData, (int)dataLen, pixelSize, &cfg);
+        if (!font)
+        {
+            IM_FREE(fontData);
+            return nullptr;
+        }
+        if (!io.Fonts->Build())
+            return nullptr;
+        ++g_registeredFonts;
+        if (io.BackendRendererUserData)
+            ImGui_ImplDX11_InvalidateDeviceObjects();
+    }
+    return font;
+}
+
 int L_DF_Register(lua_State* L)
 {
     size_t dataLen = 0;
@@ -431,4 +485,9 @@ void RegisterDrawFontGlobal(lua_State* L)
     lua_setfield(L, -2, ("Register"));
     lua_setglobal(L, ("DrawFont"));
 }
+ImFont* RegisterFontBytes(const char* data, size_t len, float pixelSize)
+{
+    return RegisterFontBytesImpl(data, len, pixelSize);
+}
+
 } // namespace Drawing

@@ -120,6 +120,7 @@
     <ClCompile Include="src\client\env\libs\lua_state_proxy\lua_state_proxy.cpp" />
     <ClCompile Include="src\client\env\libs\metatable\metatable.cpp" />
     <ClCompile Include="src\client\env\libs\misc\misc.cpp" />
+    <ClCompile Include="src\client\env\libs\net\net.cpp" />
     <ClCompile Include="src\client\env\libs\luaui\luaui.cpp" />
     <ClCompile Include="src\client\env\libs\oth\oth.cpp" />
     <ClCompile Include="src\client\env\libs\raknet\raknet.cpp" />

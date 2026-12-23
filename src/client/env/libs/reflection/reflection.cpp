@@ -1222,10 +1222,10 @@ int isscriptable(lua_State* L)
     uintptr_t resolvedInstance = 0, prop = 0;
     if (!resolve_property(L, resolvedInstance, prop) || !prop)
     {
-        // Property does not exist on this object's class. Return nil instead
-        // of false, which means the property exists but is hidden.
-        lua_pushnil(L);
-        return 1;
+        // Volt: an invalid property name raises an error. false still means the
+        // property exists on this class but is hidden.
+        luaL_argerror(L, 2, ("invalid property"));
+        return 0;
     }
 
     lua_pushboolean(L, read_scriptable_flag(prop) ? 1 : 0);

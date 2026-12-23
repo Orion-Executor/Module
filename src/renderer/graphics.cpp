@@ -838,6 +838,11 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
     }
 
     graphics->d3d11_devicecontext->OMSetRenderTargets(1, &graphics->d3d11_rendertargetview, nullptr);
+    {
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        Drawing::RenderShaders(graphics->d3d11_device, graphics->d3d11_devicecontext, static_cast<int>(display.x),
+                               static_cast<int>(display.y), static_cast<float>(ImGui::GetTime()));
+    }
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 
     fontLock.unlock();

@@ -268,6 +268,8 @@ void EnsurePaintHandleMeta(lua_State* L)
     lua_newtable(L);
     lua_pushcfunction(L, L_PH_Connect, ("Connect"));
     lua_setfield(L, -2, ("Connect"));
+    lua_pushcfunction(L, L_PH_Once, ("Once"));
+    lua_setfield(L, -2, ("Once"));
     lua_pushcfunction(L, L_PH_Disconnect, ("Disconnect"));
     lua_setfield(L, -2, ("Disconnect"));
     lua_pushcfunction(L, L_PH_Clear, ("Clear"));
@@ -285,32 +287,39 @@ void EnsurePaintHandleMeta(lua_State* L)
 
 namespace DrawingImmediate
 {
-int L_PH_Connect(lua_State* L)
+static int once_wrapper(lua_State* L)
 {
-    PaintHandle* ph = GetPaintHandle(L, 1);
-    if (!ph)
-    {
-        luaL_error(L, ("Connect: invalid PaintHandle"));
+    bool* fired = static_cast<bool*>(lua_touserdata(L, lua_upvalueindex(2)));
+    if (!fired || *fired)
         return 0;
-    }
+    *fired = true;
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_call(L, 0, LUA_MULTRET);
+    return lua_gettop(L);
+}
 
-    luaL_checktype(L, 2, LUA_TFUNCTION);
-
-    lua_pushvalue(L, 2);
-    int ref = lua_ref(L, -1);
+static int FinishPaintConnection(lua_State* L, PaintHandle* ph, int callbackIdx)
+{
+    callbackIdx = lua_absindex(L, callbackIdx);
+    lua_pushvalue(L, callbackIdx);
+    const int ref = lua_ref(L, -1);
     lua_pop(L, 1);
 
-    int id = g_NextConnId++;
+    const int id = g_NextConnId++;
     ph->connections.push_back({id, ref});
-
     {
         std::lock_guard<std::mutex> lk(g_PaintMutex);
         g_PaintCallbacks.push_back({ref, ph->zIndex});
     }
 
     lua_newtable(L);
+    const int connIdx = lua_gettop(L);
+    lua_pushboolean(L, 1);
+    lua_setfield(L, connIdx, ("Connected"));
+
     lua_pushvalue(L, 1);
     lua_pushinteger(L, id);
+    lua_pushvalue(L, connIdx);
     lua_pushcclosure(
         L,
         [](lua_State* L) -> int
@@ -319,6 +328,10 @@ int L_PH_Connect(lua_State* L)
             int connId = (int)lua_tointeger(L, lua_upvalueindex(2));
             if (!handle)
                 return 0;
+            lua_pushvalue(L, lua_upvalueindex(3));
+            lua_pushboolean(L, 0);
+            lua_setfield(L, -2, ("Connected"));
+            lua_pop(L, 1);
 
             for (auto it = handle->connections.begin(); it != handle->connections.end(); ++it)
             {
@@ -343,9 +356,38 @@ int L_PH_Connect(lua_State* L)
             }
             return 0;
         },
-        "Disconnect", 2);
-    lua_setfield(L, -2, "Disconnect");
+        "Disconnect", 3);
+    lua_setfield(L, connIdx, ("Disconnect"));
     return 1;
+}
+
+int L_PH_Connect(lua_State* L)
+{
+    PaintHandle* ph = GetPaintHandle(L, 1);
+    if (!ph)
+    {
+        luaL_error(L, ("Connect: invalid PaintHandle"));
+        return 0;
+    }
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    return FinishPaintConnection(L, ph, 2);
+}
+
+int L_PH_Once(lua_State* L)
+{
+    PaintHandle* ph = GetPaintHandle(L, 1);
+    if (!ph)
+    {
+        luaL_error(L, ("Once: invalid PaintHandle"));
+        return 0;
+    }
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    lua_pushvalue(L, 2);
+    bool* fired = static_cast<bool*>(lua_newuserdata(L, sizeof(bool)));
+    *fired = false;
+    lua_pushcclosure(L, once_wrapper, "Once", 2);
+    const int wrapperIdx = lua_gettop(L);
+    return FinishPaintConnection(L, ph, wrapperIdx);
 }
 
 int L_PH_Disconnect(lua_State* L)
@@ -438,6 +480,38 @@ int L_GetPaint(lua_State* L)
 namespace DrawingImmediate
 {
 // Line(from: Vector2, to: Vector2, color: Color3, thickness: number?)
+inline float ReadOpacity(lua_State* L, int idx, float def = 1.0f)
+{
+    if (lua_isnoneornil(L, idx))
+        return def;
+    if (!lua_isnumber(L, idx))
+        return def;
+    float v = (float)lua_tonumber(L, idx);
+    if (!std::isfinite(v))
+        return def;
+    if (v < 0.0f)
+        v = 0.0f;
+    if (v > 1.0f)
+        v = 1.0f;
+    return v;
+}
+
+inline ImFont* PickImmediateFont(int index)
+{
+    if (ImGui::GetCurrentContext())
+    {
+        auto& fonts = ImGui::GetIO().Fonts->Fonts;
+        if (fonts.Size > 0)
+        {
+            if (index < 0 || index >= fonts.Size)
+                index = 0;
+            return fonts[index];
+        }
+    }
+    return nullptr;
+}
+
+// Line(from: Vector2, to: Vector2, color: Color3, opacity?: number, thickness?: number)
 int L_Line(lua_State* L)
 {
     if (!CheckPaint(L))
@@ -452,13 +526,14 @@ int L_Line(lua_State* L)
 
     float r = 1, g = 1, b = 1;
     ReadColor3(L, 3, r, g, b);
-    float thickness = (float)luaL_optnumber(L, 4, 1.0f);
+    const float opacity = ReadOpacity(L, 4, 1.0f);
+    const float thickness = (float)luaL_optnumber(L, 5, 1.0f);
 
-    GetDL()->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), PackColor(r, g, b, 1.0f), thickness);
+    GetDL()->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), PackColor(r, g, b, opacity), thickness);
     return 0;
 }
 
-// Circle(position: Vector2, radius: number, color: Color3, thickness: number?, numSides: int?)
+// Circle(center: Vector2, radius: number, color: Color3, opacity?: number, sides?: number, thickness?: number)
 int L_Circle(lua_State* L)
 {
     if (!CheckPaint(L))
@@ -471,17 +546,18 @@ int L_Circle(lua_State* L)
         return 0;
     }
 
-    float radius = (float)luaL_checknumber(L, 2);
+    const float radius = (float)luaL_checknumber(L, 2);
     float r = 1, g = 1, b = 1;
     ReadColor3(L, 3, r, g, b);
-    float thickness = (float)luaL_optnumber(L, 4, 1.0f);
-    int segments = (int)luaL_optinteger(L, 5, 24);
+    const float opacity = ReadOpacity(L, 4, 1.0f);
+    const int segments = (int)luaL_optinteger(L, 5, 24);
+    const float thickness = (float)luaL_optnumber(L, 6, 1.0f);
 
-    GetDL()->AddCircle(ImVec2(px, py), radius, PackColor(r, g, b, 1.0f), segments, thickness);
+    GetDL()->AddCircle(ImVec2(px, py), radius, PackColor(r, g, b, opacity), segments, thickness);
     return 0;
 }
 
-// FilledCircle(position: Vector2, radius: number, color: Color3, numSides: int?)
+// FilledCircle(center: Vector2, radius: number, color: Color3, sides?: number, opacity?: number)
 int L_FilledCircle(lua_State* L)
 {
     if (!CheckPaint(L))
@@ -494,16 +570,17 @@ int L_FilledCircle(lua_State* L)
         return 0;
     }
 
-    float radius = (float)luaL_checknumber(L, 2);
+    const float radius = (float)luaL_checknumber(L, 2);
     float r = 1, g = 1, b = 1;
     ReadColor3(L, 3, r, g, b);
-    int segments = (int)luaL_optinteger(L, 4, 24);
+    const int segments = (int)luaL_optinteger(L, 4, 24);
+    const float opacity = ReadOpacity(L, 5, 1.0f);
 
-    GetDL()->AddCircleFilled(ImVec2(px, py), radius, PackColor(r, g, b, 1.0f), segments);
+    GetDL()->AddCircleFilled(ImVec2(px, py), radius, PackColor(r, g, b, opacity), segments);
     return 0;
 }
 
-// Triangle(pointA: Vector2, pointB: Vector2, pointC: Vector2, color: Color3, filled: bool?, thickness: number?)
+// Triangle(a,b,c: Vector2, color: Color3, opacity?: number, thickness?: number)
 int L_Triangle(lua_State* L)
 {
     if (!CheckPaint(L))
@@ -518,17 +595,14 @@ int L_Triangle(lua_State* L)
 
     float r = 1, g = 1, b = 1;
     ReadColor3(L, 4, r, g, b);
-    bool filled = lua_toboolean(L, 5) != 0;
-    float thickness = (float)luaL_optnumber(L, 6, 1.0f);
+    const float opacity = ReadOpacity(L, 5, 1.0f);
+    const float thickness = (float)luaL_optnumber(L, 6, 1.0f);
 
-    if (filled)
-        GetDL()->AddTriangleFilled(ImVec2(ax, ay), ImVec2(bx, by), ImVec2(cx, cy), PackColor(r, g, b, 1.0f));
-    else
-        GetDL()->AddTriangle(ImVec2(ax, ay), ImVec2(bx, by), ImVec2(cx, cy), PackColor(r, g, b, 1.0f), thickness);
+    GetDL()->AddTriangle(ImVec2(ax, ay), ImVec2(bx, by), ImVec2(cx, cy), PackColor(r, g, b, opacity), thickness);
     return 0;
 }
 
-// FilledTriangle(pointA: Vector2, pointB: Vector2, pointC: Vector2, color: Color3)
+// FilledTriangle(a,b,c: Vector2, color: Color3, opacity?: number)
 int L_FilledTriangle(lua_State* L)
 {
     if (!CheckPaint(L))
@@ -543,12 +617,13 @@ int L_FilledTriangle(lua_State* L)
 
     float r = 1, g = 1, b = 1;
     ReadColor3(L, 4, r, g, b);
+    const float opacity = ReadOpacity(L, 5, 1.0f);
 
-    GetDL()->AddTriangleFilled(ImVec2(ax, ay), ImVec2(bx, by), ImVec2(cx, cy), PackColor(r, g, b, 1.0f));
+    GetDL()->AddTriangleFilled(ImVec2(ax, ay), ImVec2(bx, by), ImVec2(cx, cy), PackColor(r, g, b, opacity));
     return 0;
 }
 
-// Rectangle(position: Vector2, size: Vector2, color: Color3, filled: bool?, thickness: number?, rounding: number?)
+// Rectangle(topLeft: Vector2, size: Vector2, color: Color3, opacity?: number, rounding?: number, thickness?: number)
 int L_Rectangle(lua_State* L)
 {
     if (!CheckPaint(L))
@@ -563,19 +638,15 @@ int L_Rectangle(lua_State* L)
 
     float r = 1, g = 1, b = 1;
     ReadColor3(L, 3, r, g, b);
-    bool filled = lua_toboolean(L, 4) != 0;
-    float thickness = (float)luaL_optnumber(L, 5, 1.0f);
-    float rounding = (float)luaL_optnumber(L, 6, 0.0f);
+    const float opacity = ReadOpacity(L, 4, 1.0f);
+    const float rounding = (float)luaL_optnumber(L, 5, 0.0f);
+    const float thickness = (float)luaL_optnumber(L, 6, 1.0f);
 
-    ImVec2 pmin(px, py), pmax(px + sx, py + sy);
-    if (filled)
-        GetDL()->AddRectFilled(pmin, pmax, PackColor(r, g, b, 1.0f), rounding);
-    else
-        GetDL()->AddRect(pmin, pmax, PackColor(r, g, b, 1.0f), rounding, 0, thickness);
+    GetDL()->AddRect(ImVec2(px, py), ImVec2(px + sx, py + sy), PackColor(r, g, b, opacity), rounding, 0, thickness);
     return 0;
 }
 
-// FilledRectangle(position: Vector2, size: Vector2, color: Color3, rounding: number?)
+// FilledRectangle(topLeft: Vector2, size: Vector2, color: Color3, opacity?: number, rounding?: number)
 int L_FilledRectangle(lua_State* L)
 {
     if (!CheckPaint(L))
@@ -590,13 +661,14 @@ int L_FilledRectangle(lua_State* L)
 
     float r = 1, g = 1, b = 1;
     ReadColor3(L, 3, r, g, b);
-    float rounding = (float)luaL_optnumber(L, 4, 0.0f);
+    const float opacity = ReadOpacity(L, 4, 1.0f);
+    const float rounding = (float)luaL_optnumber(L, 5, 0.0f);
 
-    GetDL()->AddRectFilled(ImVec2(px, py), ImVec2(px + sx, py + sy), PackColor(r, g, b, 1.0f), rounding);
+    GetDL()->AddRectFilled(ImVec2(px, py), ImVec2(px + sx, py + sy), PackColor(r, g, b, opacity), rounding);
     return 0;
 }
 
-// Quad(pointA-D: Vector2, color: Color3, filled: bool?, thickness: number?)
+// Quad(a,b,c,d: Vector2, color: Color3, opacity?: number, thickness?: number)
 int L_Quad(lua_State* L)
 {
     if (!CheckPaint(L))
@@ -612,19 +684,15 @@ int L_Quad(lua_State* L)
 
     float r = 1, g = 1, b = 1;
     ReadColor3(L, 5, r, g, b);
-    bool filled = lua_toboolean(L, 6) != 0;
-    float thickness = (float)luaL_optnumber(L, 7, 1.0f);
+    const float opacity = ReadOpacity(L, 6, 1.0f);
+    const float thickness = (float)luaL_optnumber(L, 7, 1.0f);
 
-    if (filled)
-        GetDL()->AddQuadFilled(ImVec2(ax, ay), ImVec2(bx, by), ImVec2(cx, cy), ImVec2(dx, dy),
-                               PackColor(r, g, b, 1.0f));
-    else
-        GetDL()->AddQuad(ImVec2(ax, ay), ImVec2(bx, by), ImVec2(cx, cy), ImVec2(dx, dy), PackColor(r, g, b, 1.0f),
-                         thickness);
+    GetDL()->AddQuad(ImVec2(ax, ay), ImVec2(bx, by), ImVec2(cx, cy), ImVec2(dx, dy), PackColor(r, g, b, opacity),
+                     thickness);
     return 0;
 }
 
-// FilledQuad(pointA-D: Vector2, color: Color3)
+// FilledQuad(a,b,c,d: Vector2, color: Color3, opacity?: number)
 int L_FilledQuad(lua_State* L)
 {
     if (!CheckPaint(L))
@@ -640,12 +708,13 @@ int L_FilledQuad(lua_State* L)
 
     float r = 1, g = 1, b = 1;
     ReadColor3(L, 5, r, g, b);
+    const float opacity = ReadOpacity(L, 6, 1.0f);
 
-    GetDL()->AddQuadFilled(ImVec2(ax, ay), ImVec2(bx, by), ImVec2(cx, cy), ImVec2(dx, dy), PackColor(r, g, b, 1.0f));
+    GetDL()->AddQuadFilled(ImVec2(ax, ay), ImVec2(bx, by), ImVec2(cx, cy), ImVec2(dx, dy), PackColor(r, g, b, opacity));
     return 0;
 }
 
-// DrawingText(position: Vector2, text: string, color: Color3, size: number?)
+// Text(position: Vector2, font: number, size: number, color: Color3, opacity: number, text: string, center: boolean)
 int L_Text(lua_State* L)
 {
     if (!CheckPaint(L))
@@ -654,24 +723,32 @@ int L_Text(lua_State* L)
     float px, py;
     if (!ReadVector2(L, 1, px, py))
     {
-        luaL_error(L, ("DrawingText: invalid Vector2 position"));
+        luaL_error(L, ("Text: invalid Vector2 position"));
         return 0;
     }
-
-    const char* text = luaL_checkstring(L, 2);
+    const int fontIndex = (int)luaL_optinteger(L, 2, 0);
+    const float fontSize = (float)luaL_optnumber(L, 3, 14.0f);
     float r = 1, g = 1, b = 1;
-    ReadColor3(L, 3, r, g, b);
-    float fontSize = (float)luaL_optnumber(L, 4, 14.0f);
+    ReadColor3(L, 4, r, g, b);
+    const float opacity = ReadOpacity(L, 5, 1.0f);
+    const char* text = luaL_checkstring(L, 6);
+    const bool center = lua_toboolean(L, 7) != 0;
 
-    ImFont* font = ImGui::GetIO().Fonts->Fonts.Size > 0 ? ImGui::GetIO().Fonts->Fonts[0] : nullptr;
+    ImFont* font = PickImmediateFont(fontIndex);
+    if (center && font)
+    {
+        const ImVec2 size = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
+        px -= size.x * 0.5f;
+    }
     if (font)
-        GetDL()->AddText(font, fontSize, ImVec2(px, py), PackColor(r, g, b, 1.0f), text);
+        GetDL()->AddText(font, fontSize, ImVec2(px, py), PackColor(r, g, b, opacity), text);
     else
-        GetDL()->AddText(ImVec2(px, py), PackColor(r, g, b, 1.0f), text);
+        GetDL()->AddText(ImVec2(px, py), PackColor(r, g, b, opacity), text);
     return 0;
 }
 
-// OutlinedText(position: Vector2, text: string, color: Color3, outlineColor: Color3, size: number?)
+// OutlinedText(position: Vector2, font: number, size: number, color: Color3, opacity: number,
+//              outlineColor: Color3, outlineOpacity: number, text: string, center: boolean)
 int L_OutlinedText(lua_State* L)
 {
     if (!CheckPaint(L))
@@ -683,38 +760,41 @@ int L_OutlinedText(lua_State* L)
         luaL_error(L, ("OutlinedText: invalid Vector2 position"));
         return 0;
     }
-
-    const char* text = luaL_checkstring(L, 2);
-
+    const int fontIndex = (int)luaL_optinteger(L, 2, 0);
+    const float fontSize = (float)luaL_optnumber(L, 3, 14.0f);
     float r = 1, g = 1, b = 1;
-    ReadColor3(L, 3, r, g, b);
-    ImU32 col = PackColor(r, g, b, 1.0f);
+    ReadColor3(L, 4, r, g, b);
+    const float opacity = ReadOpacity(L, 5, 1.0f);
+    ImU32 col = PackColor(r, g, b, opacity);
 
     float or_ = 0, og = 0, ob = 0;
-    ReadColor3(L, 4, or_, og, ob);
-    ImU32 ocol = PackColor(or_, og, ob, 1.0f);
+    ReadColor3(L, 6, or_, og, ob);
+    const float outlineOpacity = ReadOpacity(L, 7, 1.0f);
+    ImU32 ocol = PackColor(or_, og, ob, outlineOpacity);
 
-    float fontSize = (float)luaL_optnumber(L, 5, 14.0f);
-    ImFont* font = ImGui::GetIO().Fonts->Fonts.Size > 0 ? ImGui::GetIO().Fonts->Fonts[0] : nullptr;
+    const char* text = luaL_checkstring(L, 8);
+    const bool center = lua_toboolean(L, 9) != 0;
 
+    ImFont* font = PickImmediateFont(fontIndex);
+    if (center && font)
+    {
+        const ImVec2 size = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
+        px -= size.x * 0.5f;
+    }
     const float ox = 1.0f, oy = 1.0f;
 
-    if (font)
+    auto add = [&](float x, float y, ImU32 color)
     {
-        GetDL()->AddText(font, fontSize, ImVec2(px - ox, py), ocol, text);
-        GetDL()->AddText(font, fontSize, ImVec2(px + ox, py), ocol, text);
-        GetDL()->AddText(font, fontSize, ImVec2(px, py - oy), ocol, text);
-        GetDL()->AddText(font, fontSize, ImVec2(px, py + oy), ocol, text);
-        GetDL()->AddText(font, fontSize, ImVec2(px, py), col, text);
-    }
-    else
-    {
-        GetDL()->AddText(ImVec2(px - ox, py), ocol, text);
-        GetDL()->AddText(ImVec2(px + ox, py), ocol, text);
-        GetDL()->AddText(ImVec2(px, py - oy), ocol, text);
-        GetDL()->AddText(ImVec2(px, py + oy), ocol, text);
-        GetDL()->AddText(ImVec2(px, py), col, text);
-    }
+        if (font)
+            GetDL()->AddText(font, fontSize, ImVec2(x, y), color, text);
+        else
+            GetDL()->AddText(ImVec2(x, y), color, text);
+    };
+    add(px - ox, py, ocol);
+    add(px + ox, py, ocol);
+    add(px, py - oy, ocol);
+    add(px, py + oy, ocol);
+    add(px, py, col);
     return 0;
 }
 } // namespace DrawingImmediate

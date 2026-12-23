@@ -8,6 +8,9 @@ namespace FeatureGates
 // teleport, not by unloading an already-running script's library.
 bool OthEnabled();
 bool RaknetEnabled();
+// Off by default; follows %APPDATA%\Orion\net.on. Packet hooks are only
+// installed while this library is explicitly enabled.
+bool NetEnabled();
 
 // Runtime gates polled from a cached marker check (at most twice a second):
 // Logs() follows %APPDATA%\Orion\logs.on, AutoUpdateEnabled() follows
@@ -25,6 +28,7 @@ bool FpsOverlayEnabled();
 
 void SetOthEnabled(bool enabled);
 void SetRaknetEnabled(bool enabled);
+void SetNetEnabled(bool enabled);
 void SetLogsEnabled(bool enabled);
 void SetInternalUIEnabled(bool enabled);
 void SetAutoUpdateEnabled(bool enabled);

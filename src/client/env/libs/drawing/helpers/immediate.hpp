@@ -49,6 +49,7 @@ void RenderOverlay();
 void ClearAll();
 
 int L_PH_Connect(lua_State* L);
+int L_PH_Once(lua_State* L);
 int L_PH_Disconnect(lua_State* L);
 int L_PH_Clear(lua_State* L);
 

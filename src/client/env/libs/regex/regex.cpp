@@ -24,9 +24,16 @@ int regex_match(lua_State* L)
     std::smatch match;
     if (std::regex_search(str, match, obj->pattern))
     {
-        // Match returns { Captures = { whole, group1, ... } }, the shape debUNC
-        // and other executors use, instead of the plain match string.
+        // Volt/Kiss: one-based inclusive byte positions plus Captures where
+        // Captures[1] is the full match, numbered groups start at 2, and a
+        // group that did not participate is false.
         lua_newtable(L);
+        const auto position = match.position(0);
+        const auto length = match.length(0);
+        lua_pushinteger(L, static_cast<lua_Integer>(position) + 1);
+        lua_setfield(L, -2, "Start");
+        lua_pushinteger(L, static_cast<lua_Integer>(position + length));
+        lua_setfield(L, -2, "End");
         lua_newtable(L);
         int outIndex = 1;
         for (size_t i = 0; i < match.size(); ++i)
@@ -35,7 +42,10 @@ int regex_match(lua_State* L)
                 std::find(obj->nonCapturing.begin(), obj->nonCapturing.end(), (int)i) != obj->nonCapturing.end())
                 continue;
 
-            lua_pushstring(L, match[i].str().c_str());
+            if (match[i].matched)
+                lua_pushlstring(L, match[i].str().data(), match[i].str().size());
+            else
+                lua_pushboolean(L, 0);
             lua_rawseti(L, -2, outIndex++);
         }
         lua_setfield(L, -2, "Captures");
@@ -83,6 +93,14 @@ int regex_index(lua_State* L)
 {
 
     const char* key = luaL_checkstring(L, 2);
+    if (strcmp(key, ("Pattern")) == 0)
+    {
+        auto* obj = reinterpret_cast<RegexObject*>(lua_touserdata(L, 1));
+        if (!obj || obj->magic != REGEX_MAGIC)
+            luaL_error(L, ("invalid Regex object"));
+        lua_pushlstring(L, obj->patternStr.data(), obj->patternStr.size());
+        return 1;
+    }
     if (strcmp(key, ("Match")) == 0)
     {
         lua_pushcfunction(L, regex_match, ("Match"));
@@ -209,6 +227,8 @@ void register_lib(lua_State* L)
     lua_newtable(L);
     Environment->make_table_function(L, ("new"), regex_new, Regex::funcnameinc++);
     Environment->make_table_function(L, ("Escape"), regex_escape, Regex::funcnameinc++);
+    lua_getfield(L, -1, ("Escape"));
+    lua_setfield(L, -2, ("escape"));
     lua_setglobal(L, ("Regex"));
 }
 } // namespace Regex

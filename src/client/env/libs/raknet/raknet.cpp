@@ -404,6 +404,26 @@ static std::vector<int> CollectRefs(const std::vector<LuaCallbacks>& cbs)
     return refs;
 }
 
+static void QueueNetEvent(bool isSend, const uint8_t* data, uint32_t size, PacketPriority priority,
+                          PacketReliability reliability, char channel)
+{
+    if (!data || size == 0 || !Net::ShouldQueue(isSend))
+        return;
+    QueuedCallback qc;
+    qc.ref = LUA_NOREF;
+    qc.data.assign(data, data + size);
+    qc.size = size;
+    qc.priority = priority;
+    qc.reliability = reliability;
+    qc.orderingChannel = channel;
+    qc.isSend = isSend;
+    qc.isNet = true;
+    std::lock_guard<std::mutex> lock(callbackQueueMutex);
+    if (callbackQueue.size() >= 4096)
+        return;
+    callbackQueue.push_back(std::move(qc));
+}
+
 // Called during scheduler tick on Shared::ExploitThread (has capabilities).
 void ProcessCallbacks(lua_State* L)
 {
@@ -422,6 +442,13 @@ void ProcessCallbacks(lua_State* L)
     int origTop = lua_gettop(L);
     for (auto& qc : batch)
     {
+        if (qc.isNet)
+        {
+            Net::DispatchQueued(L, qc.isSend, qc.data.data(), static_cast<uint32_t>(qc.data.size()),
+                                static_cast<int>(qc.priority), static_cast<int>(qc.reliability),
+                                static_cast<int>(static_cast<unsigned char>(qc.orderingChannel)));
+            continue;
+        }
         if (!lua_checkstack(L, 4))
             break;
         lua_State* cbThread = lua_newthread(L);
@@ -594,6 +621,7 @@ int64_t __fastcall rakpeerSendSharedHook(int64_t* _this, int64_t* bitStream, Pac
             }
         }
     }
+    QueueNetEvent(true, packetBytes, packetSize, priority, reliability, orderingChannel);
     return original_raknet_send(_this, bitStream, priority, reliability, orderingChannel, systemIdentifier, Broadcast,
                                 ForceReceiptNumber, unk);
 }
@@ -639,6 +667,7 @@ void* __fastcall rakpeerReceiveHook(int64_t* _this)
             }
         }
     }
+    QueueNetEvent(false, packetBytes, packetSize, MEDIUM_PRIORITY, RELIABLE_ORDERED, 0);
     return packet;
 }
 void InitializeHook(uintptr_t Peer)
@@ -801,6 +830,7 @@ static bool HandleRbxOutgoingPacket(const char* tag, uint64_t a2, uint64_t a3, u
             }
         }
     }
+    QueueNetEvent(true, localBuf, copyLen, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
     return false;
 }
 uint64_t __fastcall rbxConnSendRawHook(void* _this, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6)
@@ -848,6 +878,7 @@ static void HandleRbxIncomingPacket(const uint8_t* data, uint32_t size)
             }
         }
     }
+    QueueNetEvent(false, data, size, MEDIUM_PRIORITY, RELIABLE_ORDERED, 0);
 }
 static uintptr_t __fastcall rbxConnRecvHook(uintptr_t _this, uintptr_t outVec)
 {

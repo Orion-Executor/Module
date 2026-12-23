@@ -71,3 +71,6 @@ end
 Signal.Destroy = Signal.DisconnectAll
 Signal = Signal
 getgenv().Signal = Signal
+getgenv().VoltSignal = Signal
+getgenv().PsmSignal = Signal
+getgenv().RealSignal = Signal

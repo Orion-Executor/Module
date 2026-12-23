@@ -43,6 +43,7 @@ static std::mutex g_actorMapMutex;
 static std::unordered_map<global_State*, uintptr_t> g_actorPtrByGlobal;
 static std::unordered_map<global_State*, lua_State*> g_actorMainThread;
 static std::unordered_map<uintptr_t, lua_State*> g_actorStateByPtr;
+static std::unordered_map<global_State*, int> g_actorExecEnvRefs;
 
 static lua_State* TryGetLuaStateSafe(uintptr_t ScriptContext, uintptr_t InstancePtr)
 {
@@ -424,6 +425,16 @@ int run_on_actor(lua_State* L)
     FileDialog::register_lib(NL);
     Actor::register_lib(NL);
 
+    {
+        // Keep the sandboxed executor environment so LuaStateProxy:Execute
+        // can run source with the same globals on this actor's state.
+        lua_pushvalue(NL, LUA_GLOBALSINDEX);
+        const int envRef = lua_ref(NL, -1);
+        lua_pop(NL, 1);
+        std::lock_guard<std::mutex> lock(g_actorMapMutex);
+        g_actorExecEnvRefs[ActorState->global] = envRef;
+    }
+
     // Inject isparallel Lua wrapper (overrides C-level with coroutine-aware version)
     // The loaded code must run in Roblox's VM, which decodes client opcodes.
 
@@ -776,6 +787,115 @@ static int comm_fire(lua_State* L)
     return 0;
 }
 
+static int comm_internal_handler(lua_State* L)
+{
+    int commId = (int)lua_tointeger(L, lua_upvalueindex(1));
+    int nargs = lua_gettop(L);
+    if (nargs < 0)
+        nargs = 0;
+    DispatchFire(commId, L, 1, nargs);
+    return 0;
+}
+
+static int comm_connect(lua_State* L)
+{
+    int cbIdx = 0;
+    if (lua_isfunction(L, 2))
+        cbIdx = 2;
+    else if (lua_isfunction(L, 1))
+        cbIdx = 1;
+    else
+        luaL_checktype(L, 1, LUA_TFUNCTION);
+
+    lua_pushvalue(L, lua_upvalueindex(1)); // channel table
+    lua_getfield(L, -1, "Event");
+    lua_remove(L, -2); // Event
+    if (lua_isnil(L, -1))
+    {
+        lua_pop(L, 1);
+        return 0;
+    }
+    lua_getfield(L, -1, "Connect");
+    if (!lua_isfunction(L, -1))
+    {
+        lua_pop(L, 2);
+        return 0;
+    }
+    lua_pushvalue(L, -2); // Event as self
+    lua_pushvalue(L, cbIdx);
+    if (lua_pcall(L, 2, 1, 0) != LUA_OK)
+    {
+        lua_error(L);
+        return 0;
+    }
+    lua_remove(L, -2); // drop Event, keep connection
+    return 1;
+}
+
+static void AttachCommChannelAPI(lua_State* L, int tableIdx, int commId)
+{
+    const int top = lua_gettop(L);
+    tableIdx = lua_absindex(L, tableIdx);
+
+    lua_pushvalue(L, tableIdx);
+    lua_pushcclosure(L, comm_connect, "Channel.connect", 1);
+    lua_setfield(L, tableIdx, "connect");
+    lua_pushvalue(L, tableIdx);
+    lua_pushcclosure(L, comm_connect, "Channel.Connect", 1);
+    lua_setfield(L, tableIdx, "Connect");
+
+    // Internal BindableEvent: mirrors the channel into Roblox's own event type
+    // and routes BindableEvent:Fire back into the cross-VM dispatcher.
+    lua_getglobal(L, "Instance");
+    if (lua_istable(L, -1))
+    {
+        lua_getfield(L, -1, "new");
+        lua_remove(L, -2);
+        if (lua_isfunction(L, -1))
+        {
+            lua_pushstring(L, "BindableEvent");
+            if (lua_pcall(L, 1, 1, 0) == LUA_OK)
+            {
+                const int instIdx = lua_gettop(L);
+                lua_pushvalue(L, instIdx);
+                lua_setfield(L, tableIdx, "Internal");
+
+                lua_getfield(L, instIdx, "Event");
+                if (!lua_isnil(L, -1))
+                {
+                    lua_getfield(L, -1, "Connect");
+                    if (lua_isfunction(L, -1))
+                    {
+                        lua_pushvalue(L, -2); // Event self
+                        lua_pushinteger(L, commId);
+                        lua_pushcclosure(L, comm_internal_handler, "ChannelInternal", 1);
+                        if (lua_pcall(L, 2, 0, 0) != LUA_OK)
+                            lua_pop(L, 1);
+                    }
+                    else
+                    {
+                        lua_pop(L, 1);
+                    }
+                }
+                lua_pop(L, 1); // Event
+            }
+            else
+            {
+                lua_pop(L, 1); // error
+            }
+        }
+        else
+        {
+            lua_pop(L, 1);
+        }
+    }
+    else
+    {
+        lua_pop(L, 1);
+    }
+    lua_settop(L, top);
+}
+
 int create_comm_channel(lua_State* L)
 {
     int commId;
@@ -839,6 +959,8 @@ int create_comm_channel(lua_State* L)
     lua_pushcclosure(L, comm_fire, "CommFire", 1);
     lua_setfield(L, objIdx, "Fire");
 
+    AttachCommChannelAPI(L, objIdx, commId);
+
     lua_pushinteger(L, commId);
     lua_pushvalue(L, objIdx);
     return 2;
@@ -857,15 +979,15 @@ int get_comm_channel(lua_State* L)
     int mainChannelRef = LUA_NOREF;
     int existingProxyRef = LUA_NOREF;
     bool isSameVm = false;
+    bool missing = false;
     {
         std::lock_guard<std::mutex> lock(commMutex);
         auto it = commIdToData.find(commId);
         if (it == commIdToData.end())
         {
-            lua_pushnil(L);
-            return 1;
+            missing = true;
         }
-        if (L->global == it->second.mainL->global)
+        else if (L->global == it->second.mainL->global)
         {
             isSameVm = true;
             mainChannelRef = it->second.channelRef;
@@ -881,6 +1003,11 @@ int get_comm_channel(lua_State* L)
                 }
             }
         }
+    }
+    if (missing)
+    {
+        luaL_error(L, "get_comm_channel: invalid channel id");
+        return 0;
     }
 
     if (isSameVm)
@@ -930,6 +1057,8 @@ int get_comm_channel(lua_State* L)
     lua_pushinteger(L, commId);
     lua_pushcclosure(L, comm_fire, "CommFire", 1);
     lua_setfield(L, proxyIdx, "Fire");
+
+    AttachCommChannelAPI(L, proxyIdx, commId);
 
     lua_pushvalue(L, proxyIdx);
     const int proxyRef = lua_ref(L, -1);
@@ -1016,6 +1145,115 @@ int getdeletedactors(lua_State* L)
         lua_rawseti(L, -2, ++idx);
     }
     return 1;
+}
+
+bool GetActorPtrByState(lua_State* state, uintptr_t& outActorPtr)
+{
+    outActorPtr = 0;
+    if (!state || !CheckMemory(reinterpret_cast<uintptr_t>(state)) || state->tt != LUA_TTHREAD)
+        return false;
+    if (state->userdata && !state->userdata->Actor.expired())
+    {
+        auto locked = state->userdata->Actor.lock();
+        const uintptr_t ptr = reinterpret_cast<uintptr_t>(locked.get());
+        if (ptr)
+        {
+            outActorPtr = ptr;
+            return true;
+        }
+    }
+    std::lock_guard<std::mutex> lock(g_actorMapMutex);
+    auto it = g_actorPtrByGlobal.find(state->global);
+    if (it == g_actorPtrByGlobal.end() || !it->second)
+        return false;
+    outActorPtr = it->second;
+    return true;
+}
+
+bool PushActorExecEnv(lua_State* actorState, lua_State* targetThread)
+{
+    if (!actorState || !targetThread || !actorState->global || actorState->global != targetThread->global)
+        return false;
+    int envRef = LUA_NOREF;
+    {
+        std::lock_guard<std::mutex> lock(g_actorMapMutex);
+        auto it = g_actorExecEnvRefs.find(actorState->global);
+        if (it == g_actorExecEnvRefs.end())
+            return false;
+        envRef = it->second;
+    }
+    if (envRef == LUA_NOREF)
+        return false;
+    lua_getref(targetThread, envRef);
+    if (!lua_istable(targetThread, -1))
+    {
+        lua_pop(targetThread, 1);
+        return false;
+    }
+    lua_replace(targetThread, LUA_GLOBALSINDEX);
+    return true;
+}
+
+void RegisterActorState(uintptr_t actorPtr, lua_State* state)
+{
+    if (!actorPtr || !state || !CheckMemory(reinterpret_cast<uintptr_t>(state)) || state->tt != LUA_TTHREAD)
+        return;
+    std::lock_guard<std::mutex> lock(g_actorMapMutex);
+    g_actorPtrByGlobal[state->global] = actorPtr;
+    g_actorMainThread[state->global] = state;
+    g_actorStateByPtr[actorPtr] = state;
+}
+
+void CollectActorStates(std::vector<std::pair<uintptr_t, lua_State*>>& out)
+{
+    out.clear();
+    std::lock_guard<std::mutex> lock(g_actorMapMutex);
+    std::unordered_set<lua_State*> seen;
+    for (const auto& kv : g_actorStateByPtr)
+    {
+        lua_State* state = kv.second;
+        if (!state || !seen.insert(state).second)
+            continue;
+        if (!CheckMemory(reinterpret_cast<uintptr_t>(state)) || state->tt != LUA_TTHREAD)
+            continue;
+        out.emplace_back(kv.first, state);
+    }
+    for (const auto& kv : g_actorPtrByGlobal)
+    {
+        auto it = g_actorMainThread.find(kv.first);
+        if (it == g_actorMainThread.end())
+            continue;
+        lua_State* state = it->second;
+        if (!state || !seen.insert(state).second)
+            continue;
+        if (!CheckMemory(reinterpret_cast<uintptr_t>(state)) || state->tt != LUA_TTHREAD)
+            continue;
+        out.emplace_back(kv.second, state);
+    }
+}
+
+bool PushActorInstance(lua_State* L, uintptr_t actorPtr)
+{
+    if (!L || !actorPtr || !CheckMemory(actorPtr))
+        return false;
+
+    lua_pushlightuserdata(L, reinterpret_cast<void*>(Roblox::PushInstance));
+    lua_rawget(L, LUA_REGISTRYINDEX);
+    if (!lua_istable(L, -1))
+    {
+        lua_pop(L, 1);
+        return false;
+    }
+
+    lua_pushlightuserdata(L, reinterpret_cast<void*>(actorPtr));
+    lua_rawget(L, -2);
+    lua_remove(L, -2);
+    if (lua_isnil(L, -1))
+    {
+        lua_pop(L, 1);
+        return false;
+    }
+    return true;
 }
 
 int getactorfromthread(lua_State* L)
@@ -1135,6 +1373,7 @@ void ResetLibraryState()
         g_actorPtrByGlobal.clear();
         g_actorMainThread.clear();
         g_actorStateByPtr.clear();
+        g_actorExecEnvRefs.clear();
     }
     {
         std::lock_guard<std::mutex> lock(commMutex);

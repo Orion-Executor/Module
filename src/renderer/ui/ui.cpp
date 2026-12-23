@@ -498,6 +498,7 @@ void module::core::graphics::ui::lua_cursor_screen_pos(float& x, float& y)
 
 static std::unordered_map<std::string, bool> checkbox_states;
 static std::unordered_map<std::string, float> slider_states;
+static std::unordered_map<std::string, int> slider_int_states;
 static std::unordered_map<std::string, int> combo_states;
 static std::unordered_map<std::string, int> listbox_states;
 
@@ -1104,9 +1105,11 @@ static void render_instruction(module::core::graphics::ui::ui_instruction_t* ins
     case module::core::graphics::ui::ui_instruction_t::CHECKBOX:
     {
         std::string id = window_name + ("/") + inst->checkbox_title;
-        bool& s = checkbox_states[id];
-        if (Checkbox(inst->checkbox_title.c_str(), &s))
-            module::core::graphics::ui::c_ui::fire_callback_bool(inst->checkbox_callback, s);
+        auto it = checkbox_states.find(id);
+        if (it == checkbox_states.end())
+            it = checkbox_states.emplace(id, inst->checkbox_value).first;
+        if (Checkbox(inst->checkbox_title.c_str(), &it->second))
+            module::core::graphics::ui::c_ui::fire_callback_bool(inst->checkbox_callback, it->second);
         break;
     }
     case module::core::graphics::ui::ui_instruction_t::INPUT:
@@ -1126,9 +1129,24 @@ static void render_instruction(module::core::graphics::ui::ui_instruction_t* ins
     case module::core::graphics::ui::ui_instruction_t::SLIDER:
     {
         std::string id = window_name + ("/") + inst->slider_title;
-        float& v = slider_states[id];
-        if (SliderFloat(inst->slider_title.c_str(), &v, inst->slider_min, inst->slider_max))
-            module::core::graphics::ui::c_ui::fire_callback_float(inst->slider_callback, v);
+        if (inst->slider_int)
+        {
+            auto it = slider_int_states.find(id);
+            if (it == slider_int_states.end())
+                it = slider_int_states.emplace(id, static_cast<int>(inst->slider_value)).first;
+            if (SliderInt(inst->slider_title.c_str(), &it->second, static_cast<int>(inst->slider_min),
+                          static_cast<int>(inst->slider_max)))
+                module::core::graphics::ui::c_ui::fire_callback_float(inst->slider_callback,
+                                                                    static_cast<float>(it->second));
+        }
+        else
+        {
+            auto it = slider_states.find(id);
+            if (it == slider_states.end())
+                it = slider_states.emplace(id, inst->slider_value).first;
+            if (SliderFloat(inst->slider_title.c_str(), &it->second, inst->slider_min, inst->slider_max))
+                module::core::graphics::ui::c_ui::fire_callback_float(inst->slider_callback, it->second);
+        }
         break;
     }
     case module::core::graphics::ui::ui_instruction_t::LISTBOX:
@@ -2157,6 +2175,7 @@ void module::core::graphics::ui::c_ui::draw_lua_ui()
         // their matching EndPopup.
         using Type = module::core::graphics::ui::ui_instruction_t::Type;
         int popupSkip = 0;
+        int collapseSkip = 0;
         bool tabBarOpen = false;
         bool tabOpen = false;
         bool tabSelected = false;
@@ -2207,6 +2226,30 @@ void module::core::graphics::ui::c_ui::draw_lua_ui()
                 }
                 continue;
             }
+            if (inst->type == Type::TREE_NODE_BEGIN)
+            {
+                if (collapseSkip > 0)
+                {
+                    ++collapseSkip;
+                }
+                else if (!TreeNode(inst->treename_title.c_str()))
+                {
+                    collapseSkip = 1;
+                }
+                continue;
+            }
+            if (inst->type == Type::TREE_NODE_END)
+            {
+                if (collapseSkip > 1)
+                    --collapseSkip;
+                else if (collapseSkip == 1)
+                    collapseSkip = 0;
+                else
+                    TreePop();
+                continue;
+            }
+            if (collapseSkip > 0)
+                continue;
             render_instruction(inst, window_name);
             if (isPopupBegin && !g_popupOpenStack.empty() && !g_popupOpenStack.back())
                 popupSkip = 1;

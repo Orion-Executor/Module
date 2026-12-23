@@ -9,6 +9,13 @@
 #include <string>
 #include <vector>
 
+namespace Net
+{
+bool ShouldQueue(bool isSend);
+void DispatchQueued(lua_State* L, bool isSend, const uint8_t* data, uint32_t size, int priority, int reliability,
+                    int channel);
+} // namespace Net
+
 namespace Raknet
 {
 static int funcnameinc = 0;
@@ -122,6 +129,7 @@ struct QueuedCallback
     PacketReliability reliability;
     char orderingChannel;
     bool isSend;
+    bool isNet = false;
 };
 
 inline std::mutex callbackQueueMutex;

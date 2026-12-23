@@ -4,6 +4,28 @@ do
     local NULLVAL = setmetatable({}, { __tostring = function() return "null" end })
     local ArrayMT = { __jsonKind = "array" }
     local ObjectMT = { __jsonKind = "object" }
+    local orders = setmetatable({}, { __mode = "k" })
+    local function orderedKeys(t)
+        local out = {}
+        local seen = {}
+        local order = orders[t]
+        if order then
+            for i = 1, #order do
+                local k = order[i]
+                if not seen[k] and rawget(t, k) ~= nil then
+                    seen[k] = true
+                    out[#out + 1] = k
+                end
+            end
+        end
+        for k in pairs(t) do
+            if not seen[k] then
+                seen[k] = true
+                out[#out + 1] = k
+            end
+        end
+        return out
+    end
     local json = { null = NULLVAL }
 
     local function clampDepth(v)
@@ -134,12 +156,22 @@ do
             elseif c == "{" then
                 pos = pos + 1
                 local t = setmetatable({}, ObjectMT)
+                local order = {}
+                local seenKeys = {}
                 skipWs()
-                if peek() == 125 then pos = pos + 1 return t end
+                if peek() == 125 then
+                    pos = pos + 1
+                    orders[t] = order
+                    return t
+                end
                 while true do
                     skipWs()
                     if peek() ~= 34 then err("expected string key") end
                     local k = parseString()
+                    if not seenKeys[k] then
+                        seenKeys[k] = true
+                        order[#order + 1] = k
+                    end
                     skipWs()
                     if peek() ~= 58 then err("expected ':'") end
                     pos = pos + 1
@@ -150,6 +182,7 @@ do
                     elseif nb == 125 then pos = pos + 1 break
                     else err("expected ',' or '}'") end
                 end
+                orders[t] = order
                 return t
             elseif c == "[" then
                 pos = pos + 1
@@ -323,8 +356,7 @@ do
                     result = "[" .. table.concat(parts, ",") .. "]"
                 end
             else
-                local keys = {}
-                for k in pairs(v) do keys[#keys + 1] = k end
+                local keys = orderedKeys(v)
                 if opts.sortKeys then table.sort(keys, function(a, b) return tostring(a) < tostring(b) end) end
                 local parts = {}
                 for _, k in ipairs(keys) do
@@ -439,15 +471,15 @@ do
     json.keys = function(t)
         if type(t) ~= "table" then error("json.keys expects a table", 2) end
         local out = setmetatable({}, ArrayMT)
-        local i = 0
-        for k in pairs(t) do i = i + 1 out[i] = k end
+        local keys = orderedKeys(t)
+        for i = 1, #keys do out[i] = keys[i] end
         return out
     end
     json.values = function(t)
         if type(t) ~= "table" then error("json.values expects a table", 2) end
         local out = setmetatable({}, ArrayMT)
-        local i = 0
-        for _, v in pairs(t) do i = i + 1 out[i] = v end
+        local keys = orderedKeys(t)
+        for i = 1, #keys do out[i] = rawget(t, keys[i]) end
         return out
     end
     json.getPath = function(obj, path, defaultValue)

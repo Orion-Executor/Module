@@ -7,6 +7,19 @@ function Signal.new()
     return self
 end
 
+-- Internal readonly signals share the connection list with a private firing
+-- handle; the public side exposes Connect/Once/Wait but no Fire.
+local ReadOnlySignalMethods = {}
+
+function Signal.newReadOnly()
+    local internal = Signal.new()
+    local public = { _connections = internal._connections }
+    return setmetatable(public, {
+        __index = ReadOnlySignalMethods,
+        __metatable = "The metatable is locked",
+    }), internal
+end
+
 function Signal:Connect(callback)
     if type(callback) ~= "function" then
         error("Signal:Connect expects a function", 2)
@@ -91,6 +104,11 @@ end
 
 Signal.Destroy = Signal.DisconnectAll
 
+ReadOnlySignalMethods.Connect = Signal.Connect
+ReadOnlySignalMethods.Once = Signal.Once
+ReadOnlySignalMethods.Wait = Signal.Wait
+
 getgenv().Signal = Signal
 getgenv().VoltSignal = Signal
+getgenv().PsmSignal = Signal
 getgenv().RealSignal = Signal

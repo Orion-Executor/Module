@@ -17,6 +17,7 @@ struct ProxyData
     lua_State* state = nullptr;
     int id = 0;
     bool isActorState = false;
+    uintptr_t actorPtr = 0;
 };
 
 extern std::atomic<int> g_NextId;
@@ -31,7 +32,8 @@ int L_GetLuaState(lua_State* L);
 int L_GetGameState(lua_State* L);
 int L_GetActorStates(lua_State* L);
 
-void PushProxyForState(lua_State* L, lua_State* target, bool isActor);
+void PushProxyForState(lua_State* L, lua_State* target, bool isActor, uintptr_t actorPtr = 0);
 
 void register_lib(lua_State* L);
+void ResetLibraryState();
 } // namespace LuaStateProxy

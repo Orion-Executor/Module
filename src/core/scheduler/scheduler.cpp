@@ -6,7 +6,9 @@
 #include "client/env/libs/drawing/drawing.hpp"
 #include "client/env/libs/drawing/helpers/immediate.hpp"
 #include "client/env/libs/luaui/luaui.hpp"
+#include "client/env/libs/lua_state_proxy/lua_state_proxy.hpp"
 #include "client/env/libs/misc/misc.hpp"
+#include "client/env/libs/net/net.hpp"
 #include "client/env/libs/oth/oth.hpp"
 #include "client/env/libs/raknet/raknet.hpp"
 #include "client/env/libs/reflection/reflection.hpp"
@@ -832,6 +834,7 @@ void Reset(const char* Reason = "unknown")
     Closures::ResetLibraryState();
     Signals::ResetLibraryState();
     Reflection::ResetLibraryState();
+    LuaStateProxy::ResetLibraryState();
     Actor::ResetLibraryState();
     Miscellaneous::ResetLibraryState();
     Oth::ResetLibrary();
@@ -874,6 +877,7 @@ void Reset(const char* Reason = "unknown")
         Shared::ExecutorClosures.clear();
     }
     Raknet::ResetHook(false);
+    Net::ResetLibraryState(nullptr);
 
     // ImGui belongs to the render thread; this runs on the game thread.
     module::core::graphics::ui::c_ui::queue_toast("Teleport Handler", "Cleanup done");
@@ -1188,7 +1192,7 @@ static bool ExecuteGameImpl()
     g_StepPhase.store("DrawingImmediate::Render", std::memory_order_release);
     DrawingImmediate::Render(Shared::ExploitThread);
     g_StepPhase.store("Raknet", std::memory_order_release);
-    if (FeatureGates::RaknetEnabled())
+    if (FeatureGates::RaknetEnabled() || FeatureGates::NetEnabled())
     {
         if (!Raknet::hooked)
         {

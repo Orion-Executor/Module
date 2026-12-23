@@ -10,6 +10,7 @@
 #include <Luau/Compiler.h>
 #include <cpr/cpr.h>
 #include <lgc.h>
+#include <lobject.h>
 #include <lstate.h>
 #include <ltable.h>
 #include <luacode.h>
@@ -3094,6 +3095,10 @@ inline int filtergc(lua_State* L)
         int wantConstantCount = 0;
         bool hasIsVariadic = false, wantVariadic = false;
         int scriptIdx = 0, constantsIdx = 0, upvaluesIdx = 0;
+        int environmentIdx = 0;
+        bool hasStartLine = false;
+        int wantStartLine = 0;
+        const char* requiredSource = nullptr;
         const char* requiredHash = nullptr;
         bool hasHash = false;
 
@@ -3173,6 +3178,26 @@ inline int filtergc(lua_State* L)
             lua_getfield(L, filterOptions, "Script");
             if (!lua_isnil(L, -1))
                 scriptIdx = lua_gettop(L);
+            else
+                lua_pop(L, 1);
+
+            lua_getfield(L, filterOptions, "Environment");
+            if (lua_istable(L, -1))
+                environmentIdx = lua_gettop(L);
+            else
+                lua_pop(L, 1);
+
+            lua_getfield(L, filterOptions, "StartLine");
+            if (lua_isnumber(L, -1))
+            {
+                hasStartLine = true;
+                wantStartLine = static_cast<int>(lua_tointeger(L, -1));
+            }
+            lua_pop(L, 1);
+
+            lua_getfield(L, filterOptions, "Source");
+            if (lua_isstring(L, -1))
+                requiredSource = lua_tostring(L, -1);
             else
                 lua_pop(L, 1);
 
@@ -3273,6 +3298,35 @@ inline int filtergc(lua_State* L)
                     protoHashCache.emplace(proto, hash);
                 }
                 passed = requiredHash && hash == requiredHash;
+            }
+
+            if (passed && (hasStartLine || requiredSource))
+            {
+                int line = -1;
+                char shortBuf[64];
+                const char* sourceName = "[C]";
+                if (!isCClosure && currentClosure->l.p)
+                {
+                    const Proto* p = currentClosure->l.p;
+                    line = p->linedefined;
+                    if (p->source)
+                        sourceName = luaO_chunkid(shortBuf, sizeof(shortBuf), getstr(p->source), p->source->len);
+                    else
+                        sourceName = "";
+                }
+                if (hasStartLine && line != wantStartLine)
+                    passed = false;
+                if (passed && requiredSource && std::strcmp(sourceName, requiredSource) != 0)
+                    passed = false;
+            }
+
+            if (passed && environmentIdx)
+            {
+                PushGCObjectRaw(L, gcObj, LUA_TFUNCTION);
+                const int funcIdx = lua_gettop(L);
+                lua_getfenv(L, funcIdx);
+                passed = FilterGCUtils::lua_equal_tuff(L, -1, environmentIdx);
+                lua_pop(L, 2);
             }
 
             if (passed && constantsIdx)

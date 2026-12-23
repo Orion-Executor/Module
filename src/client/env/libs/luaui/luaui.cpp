@@ -35,6 +35,7 @@ constexpr const char* kWindowMeta = "ImGuiWindow";
 // Callback refs owned by each window, so destroy can release them.
 std::mutex g_refMutex;
 std::unordered_map<std::string, std::vector<int>> g_windowRefs;
+std::unordered_map<std::string, int> g_openWindows;
 
 // Immediate-mode layer: Begin/End select a window, OnRender rebuilds it every
 // frame, and note_frame publishes per-frame read-only values.
@@ -207,6 +208,8 @@ int window_destroy(lua_State* L)
 {
     WindowUD* w = get_window(L, 1);
     if (!w)
+        luaL_argerror(L, 1, ("ImGuiWindow expected"));
+    if (!w->alive)
         return 0;
     {
         std::lock_guard<std::mutex> lock(module::core::graphics::ui::ui_queue_mutex);
@@ -229,6 +232,15 @@ int window_destroy(lua_State* L)
             g_windowRefs.erase(it);
         }
     }
+    {
+        std::lock_guard<std::mutex> lock(g_refMutex);
+        auto it = g_openWindows.find(w->name);
+        if (it != g_openWindows.end())
+        {
+            if (--it->second <= 0)
+                g_openWindows.erase(it);
+        }
+    }
     w->alive = false;
     return 0;
 }
@@ -239,10 +251,20 @@ int window_method(lua_State* L)
 {
     WindowUD* w = get_window(L, 1);
     const char* key = lua_tostring(L, lua_upvalueindex(1));
-    if (!w || !key || !w->alive)
+    if (!w)
+        luaL_argerror(L, 1, ("ImGuiWindow expected"));
+    if (!key)
+        return 0;
+    if (!w->alive)
     {
-        lua_pushnil(L);
-        return 1;
+        if (strcmp(key, ("destroy")) == 0 || strcmp(key, ("Destroy")) == 0)
+        {
+            lua_pushvalue(L, 1);
+            window_destroy(L);
+            return 0;
+        }
+        luaL_error(L, ("ImGuiWindow has been destroyed"));
+        return 0;
     }
 
     if (strcmp(key, ("Text")) == 0)
@@ -264,7 +286,8 @@ int window_method(lua_State* L)
     {
         ui_instruction_t inst = base(w, ui_instruction_t::CHECKBOX);
         inst.checkbox_title = opt_str(L, 2);
-        const int ref = callback_ref(L, 3);
+        inst.checkbox_value = lua_toboolean(L, 3) != 0;
+        const int ref = callback_ref(L, lua_isfunction(L, 4) ? 4 : 3);
         inst.checkbox_callback = ref;
         enqueue(w, inst);
         keep_ref(w, ref);
@@ -273,8 +296,11 @@ int window_method(lua_State* L)
     {
         ui_instruction_t inst = base(w, ui_instruction_t::INPUT);
         inst.input_title = opt_str(L, 2);
-        inst.input_text = lua_isstring(L, 3) ? lua_tostring(L, 3) : "";
-        const int ref = callback_ref(L, lua_isstring(L, 3) ? 4 : 3);
+        if (!lua_isnoneornil(L, 3))
+            inst.input_text = luaL_checkstring(L, 3);
+        else
+            inst.input_text = "";
+        const int ref = callback_ref(L, lua_isfunction(L, 4) ? 4 : 3);
         inst.input_callback = ref;
         enqueue(w, inst);
         keep_ref(w, ref);
@@ -282,10 +308,12 @@ int window_method(lua_State* L)
     else if (strcmp(key, ("SliderFloat")) == 0 || strcmp(key, ("SliderInt")) == 0)
     {
         ui_instruction_t inst = base(w, ui_instruction_t::SLIDER);
-        inst.slider_title = opt_str(L, 2);
-        inst.slider_min = (float)luaL_optnumber(L, 3, 0.0);
-        inst.slider_max = (float)luaL_optnumber(L, 4, 1.0);
-        const int ref = callback_ref(L, 5);
+        inst.slider_title = luaL_checkstring(L, 2);
+        inst.slider_value = (float)luaL_checknumber(L, 3);
+        inst.slider_min = (float)luaL_checknumber(L, 4);
+        inst.slider_max = (float)luaL_checknumber(L, 5);
+        inst.slider_int = strcmp(key, ("SliderInt")) == 0;
+        const int ref = callback_ref(L, 6);
         inst.slider_callback = ref;
         enqueue(w, inst);
         keep_ref(w, ref);
@@ -313,15 +341,12 @@ int window_method(lua_State* L)
     else if (strcmp(key, ("ColorPicker")) == 0)
     {
         ui_instruction_t inst = base(w, ui_instruction_t::COLOR_PICKER);
-        inst.text_title = opt_str(L, 2);
-        if (lua_isnumber(L, 3))
-        {
-            inst.color[0] = (float)lua_tonumber(L, 3);
-            inst.color[1] = (float)luaL_optnumber(L, 4, 1.0);
-            inst.color[2] = (float)luaL_optnumber(L, 5, 1.0);
-            inst.color[3] = (float)luaL_optnumber(L, 6, 1.0);
-        }
-        const int ref = callback_ref(L, lua_isnumber(L, 3) ? 7 : 3);
+        inst.text_title = luaL_checkstring(L, 2);
+        inst.color[0] = (float)luaL_optnumber(L, 3, 1.0);
+        inst.color[1] = (float)luaL_optnumber(L, 4, 1.0);
+        inst.color[2] = (float)luaL_optnumber(L, 5, 1.0);
+        inst.color[3] = (float)luaL_optnumber(L, 6, 1.0);
+        const int ref = callback_ref(L, lua_isfunction(L, 7) ? 7 : 3);
         inst.color_callback = ref;
         enqueue(w, inst);
         keep_ref(w, ref);
@@ -341,12 +366,17 @@ int window_method(lua_State* L)
         enqueue(w, base(w, ui_instruction_t::SPACING));
     else if (strcmp(key, ("CollapsingHeader")) == 0)
     {
-        ui_instruction_t inst = base(w, ui_instruction_t::TREE_NODE);
-        inst.treename_title = opt_str(L, 2);
-        const int ref = callback_ref(L, 3);
-        inst.treenode_callback = ref;
-        enqueue(w, inst);
-        keep_ref(w, ref);
+        ui_instruction_t begin = base(w, ui_instruction_t::TREE_NODE_BEGIN);
+        begin.treename_title = opt_str(L, 2);
+        enqueue(w, begin);
+        if (lua_isfunction(L, 3))
+        {
+            lua_pushvalue(L, 3);
+            lua_pushvalue(L, 1);
+            if (lua_pcall(L, 1, 0, 0) != LUA_OK)
+                lua_pop(L, 1);
+        }
+        enqueue(w, base(w, ui_instruction_t::TREE_NODE_END));
     }
     else if (strcmp(key, ("Tooltip")) == 0)
     {
@@ -388,10 +418,11 @@ int window_method(lua_State* L)
                 ++it;
         }
     }
-    else if (strcmp(key, ("destroy")) == 0)
+    else if (strcmp(key, ("destroy")) == 0 || strcmp(key, ("Destroy")) == 0)
     {
         lua_pushvalue(L, 1);
         window_destroy(L);
+        return 0;
     }
     else
     {
@@ -421,6 +452,12 @@ int window_index(lua_State* L)
     }
     if (!w->alive)
     {
+        if (strcmp(key, ("destroy")) == 0 || strcmp(key, ("Destroy")) == 0)
+        {
+            lua_pushstring(L, key);
+            lua_pushcclosure(L, window_method, ("ImGuiWindow.method"), 1);
+            return 1;
+        }
         lua_pushnil(L);
         return 1;
     }
@@ -469,7 +506,13 @@ void ensure_meta(lua_State* L)
 
 int imgui_create(lua_State* L)
 {
-    const char* name = luaL_checkstring(L, 1);
+    const char* name = (lua_isnoneornil(L, 1)) ? "REAL_IM_UI" : luaL_checkstring(L, 1);
+    {
+        std::lock_guard<std::mutex> lock(g_refMutex);
+        if (g_openWindows.find(name) != g_openWindows.end())
+            luaL_error(L, "imgui.create: window '%s' already exists", name);
+        ++g_openWindows[name];
+    }
     ensure_meta(L);
     WindowUD* w = new (lua_newuserdata(L, sizeof(WindowUD))) WindowUD{name, true};
     (void)w;

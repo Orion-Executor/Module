@@ -154,6 +154,7 @@ void EnvironmentAPI::ResetState()
 #include "client/env/libs/luaui/luaui.hpp"
 #include "client/env/libs/metatable/metatable.hpp"
 #include "client/env/libs/misc/misc.hpp"
+#include "client/env/libs/net/net.hpp"
 #include "client/env/libs/oth/oth.hpp"
 #include "client/env/libs/raknet/raknet.hpp"
 #include "client/env/libs/rconsole/rconsole.hpp"
@@ -181,6 +182,7 @@ namespace Instance = ::Instance;
 namespace LuaStateProxy = ::LuaStateProxy;
 namespace Metatable = ::Metatable;
 namespace Miscellaneous = ::Miscellaneous;
+namespace Net = ::Net;
 namespace Oth = ::Oth;
 namespace Raknet = ::Raknet;
 namespace RConsole = ::RConsole;
@@ -705,6 +707,7 @@ void EnvironmentAPI::initalizeEnvironment(lua_State* L)
     Closures::ResetLibraryState();
     Signals::ResetLibraryState();
     Reflection::ResetLibraryState();
+    LuaStateProxy::ResetLibraryState();
     Oth::ResetLibrary();
     Websocket::teardown();
     Shared::RobloxPcallRef = LUA_NOREF;
@@ -736,6 +739,7 @@ void EnvironmentAPI::initalizeEnvironment(lua_State* L)
         module::core::environment::Oth::register_lib(LuaState);
     if (FeatureGates::RaknetEnabled())
         module::core::environment::Raknet::register_lib(LuaState);
+    module::core::environment::Net::register_lib(LuaState);
     module::core::environment::DrawingImmediate::register_lib(LuaState);
     module::core::environment::LuaStateProxy::register_lib(LuaState);
     module::core::environment::Actor::register_lib(LuaState);

@@ -5,6 +5,7 @@
 #include <Luau/Bytecode.h>
 #include <Luau/BytecodeUtils.h>
 #include <lapi.h>
+#include <ldebug.h>
 #include <lobject.h>
 #include <lualib.h>
 
@@ -22,6 +23,7 @@ namespace
 constexpr int MaxCodeWords = 1 << 22;
 constexpr int MaxConstants = 1 << 20;
 constexpr size_t MaxPrintedString = 48;
+thread_local size_t g_StringPreviewMax = MaxPrintedString;
 
 // Opcode names are kept as explicit (value, name) pairs: MSVC does not accept
 // C++20 array designators, and a plain switch would need every enum listed
@@ -155,7 +157,8 @@ std::string QuoteString(const char* data, size_t length)
     std::string out;
     out.push_back('\'');
 
-    const size_t shown = length < MaxPrintedString ? length : MaxPrintedString;
+    const size_t limit = g_StringPreviewMax;
+    const size_t shown = length < limit ? length : limit;
     for (size_t i = 0; i < shown; ++i)
     {
         const unsigned char ch = static_cast<unsigned char>(data[i]);
@@ -602,18 +605,99 @@ DecodedInsn Decode(const Instruction* code, int sizecode, int pc)
 }
 } // namespace
 
+struct DisassembleOptions
+{
+    bool recursive = true;
+    bool showLines = true;
+    bool showConstants = true;
+    size_t stringPreviewMax = MaxPrintedString;
+};
+
+std::string ShortSource(const Proto* p)
+{
+    if (!p || !p->source)
+        return "";
+    char buffer[128];
+    const char* shortSrc = luaO_chunkid(buffer, sizeof(buffer), getstr(p->source), p->source->len);
+    return shortSrc ? std::string(shortSrc) : std::string();
+}
+
+void AppendProtoListing(std::string& out, Proto* p, int functionIndex, const DisassembleOptions& opts, int depth)
+{
+    if (!p || depth > 32)
+        return;
+    const std::string source = ShortSource(p);
+    out += "Function " + std::to_string(functionIndex) + ": " + source + " (linedefined " +
+           std::to_string(p->linedefined) + ", " + std::to_string(p->numparams) + " params, " +
+           std::to_string(p->nups) + " upvalues)\n";
+
+    const bool haveConstants = p->k && p->sizek > 0 && p->sizek <= MaxConstants;
+    const TValue* k = haveConstants ? p->k : nullptr;
+    const int sizek = haveConstants ? p->sizek : 0;
+
+    if (opts.showConstants)
+    {
+        out += "  Constants:\n";
+        if (sizek == 0)
+        {
+            out += "    (none)\n";
+        }
+        else
+        {
+            for (int i = 0; i < sizek; ++i)
+                out += "    K" + std::to_string(i) + " = " + ConstantText(k, sizek, i) + "\n";
+        }
+    }
+
+    out += "  Code:\n";
+    const int sizecode = p->sizecode;
+    for (int pc = 0; pc < sizecode && pc < MaxCodeWords;)
+    {
+        const DecodedInsn decoded = Decode(p->code, sizecode, pc);
+        const char* name = OpcodeName(LUAU_INSN_OP(decoded.insn));
+        std::string line;
+        if (opts.showLines && p->lineinfo)
+        {
+            const int lineNumber = luaG_getline(p, pc);
+            line += "[line " + std::to_string(lineNumber) + "] ";
+        }
+        line += std::to_string(pc + 1);
+        line += "\t";
+        line += name ? name : "UNKNOWN";
+        line += "\t";
+        line += DescribeOp(k, sizek, pc, decoded.insn, decoded.aux, decoded.hasAux);
+        line += "\n";
+        out += line;
+        pc += decoded.length;
+    }
+
+    if (opts.recursive && p->p && p->sizep > 0)
+    {
+        static constexpr int MaxChildProtos = 4096;
+        const int childCount = p->sizep > MaxChildProtos ? MaxChildProtos : p->sizep;
+        for (int i = 0; i < childCount; ++i)
+        {
+            if (!p->p[i])
+                continue;
+            out += "\n";
+            AppendProtoListing(out, p->p[i], functionIndex + 1 + i, opts, depth + 1);
+        }
+    }
+}
+
 int disassemble(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TFUNCTION);
 
-    const char* mode = luaL_optstring(L, 2, "");
-    const bool raw = mode && std::strcmp(mode, "raw") == 0;
+    // Legacy raw mode stays available for callers that relied on the array
+    // shape; the Volt/Kiss/Real API is a single formatted string.
+    const bool rawMode = lua_isstring(L, 2) && std::strcmp(lua_tostring(L, 2), "raw") == 0;
 
     Closure* cl = clvalue(luaA_toobject(L, 1));
     if (!cl)
-        luaL_argerror(L, 1, ("expected function"));
+        luaL_argerror(L, 1, ("invalid closure"));
     if (cl->isC)
-        luaL_error(L, ("cannot disassemble a C closure"));
+        luaL_error(L, ("cannot disassemble C closure"));
 
     Proto* p = cl->l.p;
     if (!p || !p->code || p->sizecode <= 0)
@@ -621,25 +705,44 @@ int disassemble(lua_State* L)
     if (p->sizecode > MaxCodeWords)
         luaL_argerror(L, 1, ("function bytecode is too large"));
 
-    // The constant table is only consulted through this bounded view.
-    const bool haveConstants = p->k && p->sizek > 0 && p->sizek <= MaxConstants;
-    const TValue* k = haveConstants ? p->k : nullptr;
-    const int sizek = haveConstants ? p->sizek : 0;
-    const int sizecode = p->sizecode;
-
-    int count = 0;
-    for (int pc = 0; pc < sizecode; pc += Decode(p->code, sizecode, pc).length)
-        ++count;
-
-    lua_createtable(L, count, 0);
-    int index = 0;
-    for (int pc = 0; pc < sizecode;)
+    DisassembleOptions opts;
+    if (lua_istable(L, 2))
     {
-        const DecodedInsn decoded = Decode(p->code, sizecode, pc);
-        const char* name = OpcodeName(LUAU_INSN_OP(decoded.insn));
-
-        if (raw)
+        auto readBool = [&](const char* name, bool& out)
         {
+            lua_getfield(L, 2, name);
+            if (lua_isboolean(L, -1))
+                out = lua_toboolean(L, -1) != 0;
+            lua_pop(L, 1);
+        };
+        readBool("Recursive", opts.recursive);
+        readBool("ShowLines", opts.showLines);
+        readBool("ShowConstants", opts.showConstants);
+        lua_getfield(L, 2, "StringPreviewMax");
+        if (lua_isnumber(L, -1))
+        {
+            double v = lua_tonumber(L, -1);
+            if (v >= 0.0 && v <= 4096.0)
+                opts.stringPreviewMax = static_cast<size_t>(v);
+        }
+        lua_pop(L, 1);
+    }
+
+    if (rawMode)
+    {
+        const bool haveConstants = p->k && p->sizek > 0 && p->sizek <= MaxConstants;
+        const TValue* k = haveConstants ? p->k : nullptr;
+        const int sizek = haveConstants ? p->sizek : 0;
+        const int sizecode = p->sizecode;
+        int count = 0;
+        for (int pc = 0; pc < sizecode; pc += Decode(p->code, sizecode, pc).length)
+            ++count;
+        lua_createtable(L, count, 0);
+        int index = 0;
+        for (int pc = 0; pc < sizecode;)
+        {
+            const DecodedInsn decoded = Decode(p->code, sizecode, pc);
+            const char* name = OpcodeName(LUAU_INSN_OP(decoded.insn));
             lua_createtable(L, 0, 4);
             lua_pushstring(L, name ? name : "UNKNOWN");
             lua_setfield(L, -2, ("op"));
@@ -654,20 +757,20 @@ int disassemble(lua_State* L)
                 lua_pushinteger(L, static_cast<lua_Integer>(static_cast<int32_t>(decoded.aux)));
                 lua_setfield(L, -2, ("aux"));
             }
+            lua_rawseti(L, -2, ++index);
+            pc += decoded.length;
         }
-        else
-        {
-            std::string line = std::to_string(pc + 1);
-            line += '\t';
-            line += name ? name : "UNKNOWN";
-            line += '\t';
-            line += DescribeOp(k, sizek, pc, decoded.insn, decoded.aux, decoded.hasAux);
-            lua_pushlstring(L, line.data(), line.size());
-        }
-
-        lua_rawseti(L, -2, ++index);
-        pc += decoded.length;
+        return 1;
     }
+
+    const size_t previousPreview = g_StringPreviewMax;
+    g_StringPreviewMax = opts.stringPreviewMax;
+    std::string output;
+    AppendProtoListing(output, p, 0, opts, 0);
+    g_StringPreviewMax = previousPreview;
+    if (output.empty() || output.back() != '\n')
+        output.push_back('\n');
+    lua_pushlstring(L, output.data(), output.size());
     return 1;
 }
 } // namespace Script

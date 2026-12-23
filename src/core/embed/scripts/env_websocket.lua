@@ -31,6 +31,7 @@ do
 
         local messages = makeEvent()
         local closed = makeEvent()
+        local localClosed = false
 
         local socket = {}
         socket.IsClosed = false
@@ -41,6 +42,9 @@ do
             if self ~= socket then
                 binary = message
                 message = self
+            end
+            if socket.IsClosed or localClosed then
+                return
             end
             local payload
             if type(message) == "string" then
@@ -56,6 +60,10 @@ do
         end
 
         function socket.Close(self)
+            if localClosed then
+                return
+            end
+            localClosed = true
             socket.IsClosed = true
             __ws_close(id)
         end
@@ -69,12 +77,17 @@ do
 
                 if inbox then
                     for index = 1, #inbox do
-                        messages:Fire(inbox[index])
+                        local entry = inbox[index]
+                        if type(entry) == "table" then
+                            messages:Fire(entry[1], entry[2] == true)
+                        else
+                            messages:Fire(entry, false)
+                        end
                     end
                 end
 
                 if done then
-                    socket.IsClosed = true
+                    socket.IsClosed = localClosed
                     closed:Fire()
                     break
                 end

@@ -52,7 +52,7 @@ int Instance::getinstances(lua_State* L)
     luaL_trimstack(L, 0);
 
     lua_createtable(L, 4096, 0);
-    int resultIdx = lua_gettop(L);
+    const int resultIdx = lua_gettop(L);
     int index = 0;
     std::unordered_set<const void*> seen;
 
@@ -60,11 +60,10 @@ int Instance::getinstances(lua_State* L)
     lua_pushlightuserdata(L, reinterpret_cast<void*>(Roblox::InstanceBridge::UintPtr));
     lua_rawget(L, -2);
 
-    std::vector<int> nilParentRefs;
     if (lua_istable(L, -1))
     {
-        // Snapshot userdata entries before calling typeof/__index so GC on the weak bridge table cannot disrupt
-        // lua_next.
+        // Snapshot the cache values first: reading through the weak bridge table
+        // must not let a GC step change the table while lua_next walks it.
         lua_newtable(L);
         const int snapIdx = lua_gettop(L);
         int rawCount = 0;
@@ -88,16 +87,6 @@ int Instance::getinstances(lua_State* L)
                 {
                     lua_pushvalue(L, -1);
                     lua_rawseti(L, resultIdx, ++index);
-
-                    lua_getfield(L, -1, ("Parent"));
-                    const bool isNilParent = lua_isnil(L, -1);
-                    lua_pop(L, 1);
-                    if (isNilParent)
-                    {
-                        lua_pushvalue(L, -1);
-                        nilParentRefs.push_back(lua_ref(L, -1));
-                        lua_pop(L, 1);
-                    }
                 }
             }
             lua_pop(L, 1);
@@ -105,55 +94,7 @@ int Instance::getinstances(lua_State* L)
         lua_pop(L, 1); // snapIdx
     }
     lua_pop(L, 2);
-
-    auto collectDescendants = [&](int instIdx)
-    {
-        lua_getfield(L, instIdx, ("GetDescendants"));
-        if (lua_isfunction(L, -1))
-        {
-            lua_pushvalue(L, instIdx);
-            if (lua_pcall(L, 1, 1, 0) == LUA_OK && lua_istable(L, -1))
-            {
-                const int n = static_cast<int>(lua_objlen(L, -1));
-                for (int i = 1; i <= n; ++i)
-                {
-                    lua_rawgeti(L, -1, i);
-                    if (lua_type(L, -1) == LUA_TUSERDATA && seen.insert(lua_touserdata(L, -1)).second)
-                        lua_rawseti(L, resultIdx, ++index);
-                    else
-                        lua_pop(L, 1);
-                }
-            }
-            lua_pop(L, 1);
-        }
-        else
-        {
-            lua_pop(L, 1);
-        }
-    };
-
-    for (int ref : nilParentRefs)
-    {
-        lua_getref(L, ref);
-        if (lua_type(L, -1) == LUA_TUSERDATA)
-            collectDescendants(lua_gettop(L));
-        lua_pop(L, 1);
-        lua_unref(L, ref);
-    }
-
-    lua_getglobal(L, ("game"));
-    if (!lua_isnil(L, -1))
-    {
-        if (seen.insert(lua_touserdata(L, -1)).second)
-        {
-            lua_pushvalue(L, -1);
-            lua_rawseti(L, resultIdx, ++index);
-        }
-        collectDescendants(lua_gettop(L));
-    }
-    lua_pop(L, 1);
-
-    lua_pushvalue(L, resultIdx);
+    lua_settop(L, resultIdx);
     return 1;
 }
 

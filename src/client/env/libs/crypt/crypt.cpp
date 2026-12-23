@@ -1,6 +1,7 @@
 #include "Crypt.hpp"
 
 #include "client/env/env.hpp"
+#include "client/env/libs/crypt/helpers/blake2b.hpp"
 #include "client/env/libs/crypt/helpers/sha3.hpp"
 
 #include <Windows.h>
@@ -13,6 +14,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -601,8 +603,8 @@ inline int base64_decode(lua_State* L)
 inline int generatebytes(lua_State* L)
 {
     const int size = luaL_checkinteger(L, 1);
-    if (size < 0 || size > 1024 * 1024)
-        luaL_argerror(L, 1, ("size must be between 0 and 1048576"));
+    if (size < 0 || size > 512)
+        luaL_argerror(L, 1, ("size must be between 0 and 512"));
     std::string bytes;
     if (!random_bytes(bytes, static_cast<size_t>(size)))
         luaL_error(L, ("failed to generate secure random bytes"));
@@ -858,9 +860,8 @@ inline int crypt_encrypt(lua_State* L)
         luaL_argerror(L, 4, ("unsupported cipher mode"));
 
     std::string key;
-    if (!base64_decode_string(std::string(encodedKey, keyLength), key) ||
-        (key.size() != 16 && key.size() != 24 && key.size() != 32))
-        luaL_argerror(L, 2, ("key must be a base64 encoded AES key"));
+    if (!base64_decode_string(std::string(encodedKey, keyLength), key) || key.size() != 32)
+        luaL_argerror(L, 2, ("key must be a base64 encoded 32-byte AES key"));
 
     const size_t defaultIvLen = (mode == AesMode::GCM) ? 12 : 16;
     std::string iv;
@@ -914,9 +915,8 @@ inline int crypt_decrypt(lua_State* L)
     std::string encrypted, key, iv;
     if (!base64_decode_string(std::string(encodedData, encryptedLength), encrypted))
         luaL_argerror(L, 1, ("encrypted data is not valid base64"));
-    if (!base64_decode_string(std::string(encodedKey, keyLength), key) ||
-        (key.size() != 16 && key.size() != 24 && key.size() != 32))
-        luaL_argerror(L, 2, ("key must be a base64 encoded AES key"));
+    if (!base64_decode_string(std::string(encodedKey, keyLength), key) || key.size() != 32)
+        luaL_argerror(L, 2, ("key must be a base64 encoded 32-byte AES key"));
 
     if (!lua_isnoneornil(L, 3))
     {
@@ -953,23 +953,68 @@ inline bool software_sha3(const char* variant, const char* data, size_t dataLen,
     return true;
 }
 
-inline int hash(lua_State* L)
+inline std::string bytes_to_hex(const uint8_t* data, size_t len)
 {
-    size_t dataLength = 0;
-    const char* data = luaL_checklstring(L, 1, &dataLength);
-    const char* algorithm = luaL_optstring(L, 2, ("sha384"));
+    static const char* hex = ("0123456789abcdef");
+    std::string out;
+    out.resize(len * 2);
+    for (size_t i = 0; i < len; ++i)
+    {
+        out[i * 2] = hex[data[i] >> 4];
+        out[i * 2 + 1] = hex[data[i] & 0x0f];
+    }
+    return out;
+}
+
+inline bool hex_to_bytes(const std::string& hex, std::vector<uint8_t>& out)
+{
+    if (hex.size() % 2 != 0)
+        return false;
+    out.clear();
+    out.resize(hex.size() / 2);
+    auto nibble = [](char c) -> int
+    {
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F')
+            return c - 'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < out.size(); ++i)
+    {
+        const int hi = nibble(hex[i * 2]);
+        const int lo = nibble(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0)
+            return false;
+        out[i] = static_cast<uint8_t>((hi << 4) | lo);
+    }
+    return true;
+}
+
+inline bool raw_hash_algorithm(const char* algorithm, const char* data, size_t dataLength,
+                               std::vector<uint8_t>& out)
+{
+    if (!algorithm)
+        return false;
+    if (_stricmp(algorithm, ("blake2b")) == 0 || _stricmp(algorithm, ("blake2b-512")) == 0)
+    {
+        out.resize(64);
+        blake2b_impl::hash(reinterpret_cast<const uint8_t*>(data), dataLength, out.data());
+        return true;
+    }
 
     std::string digest;
-
     if (_stricmp(algorithm, ("md5")) == 0)
     {
         if (!cryptoapi_hash(CALG_MD5, data, dataLength, digest))
-            luaL_error(L, ("hash operation failed"));
+            return false;
     }
     else if (_stricmp(algorithm, ("sha1")) == 0)
     {
         if (!cryptoapi_hash(CALG_SHA1, data, dataLength, digest))
-            luaL_error(L, ("hash operation failed"));
+            return false;
     }
     else if (_stricmp(algorithm, ("sha224")) == 0)
     {
@@ -978,17 +1023,16 @@ inline int hash(lua_State* L)
     else if (_stricmp(algorithm, ("sha256")) == 0)
     {
         if (!cryptoapi_hash(CALG_SHA_256, data, dataLength, digest))
-            luaL_error(L, ("hash operation failed"));
+            return false;
     }
     else if (_stricmp(algorithm, ("sha384")) == 0)
     {
-        if (!cryptoapi_hash(CALG_SHA_384, data, dataLength, digest))
-            luaL_error(L, ("hash operation failed"));
+        digest = sha384(std::string(data, dataLength));
     }
     else if (_stricmp(algorithm, ("sha512")) == 0)
     {
         if (!cryptoapi_hash(CALG_SHA_512, data, dataLength, digest))
-            luaL_error(L, ("hash operation failed"));
+            return false;
     }
     else if (_stricmp(algorithm, ("sha3-224")) == 0 || _stricmp(algorithm, ("sha3_224")) == 0)
     {
@@ -1008,10 +1052,38 @@ inline int hash(lua_State* L)
     }
     else
     {
-        luaL_argerror(L, 2, ("unsupported hash algorithm"));
+        return false;
+    }
+    return hex_to_bytes(digest, out);
+}
+
+inline int hash(lua_State* L)
+{
+    size_t dataLength = 0;
+    const char* data = luaL_checklstring(L, 1, &dataLength);
+    const char* algorithm = luaL_checkstring(L, 2);
+
+    if (_stricmp(algorithm, ("blake2b")) == 0 || _stricmp(algorithm, ("blake2b-512")) == 0)
+    {
+        const char* key = nullptr;
+        size_t keyLength = 0;
+        if (!lua_isnoneornil(L, 3))
+            key = luaL_checklstring(L, 3, &keyLength);
+        if (keyLength > 64)
+            luaL_argerror(L, 3, ("BLAKE2B key must be at most 64 bytes"));
+        uint8_t digest[64];
+        blake2b_impl::hash(reinterpret_cast<const uint8_t*>(data), dataLength, digest,
+                           reinterpret_cast<const uint8_t*>(key), keyLength);
+        const std::string hex = bytes_to_hex(digest, sizeof(digest));
+        lua_pushlstring(L, hex.data(), hex.size());
+        return 1;
     }
 
-    lua_pushlstring(L, digest.data(), digest.size());
+    std::vector<uint8_t> digest;
+    if (!raw_hash_algorithm(algorithm, data, dataLength, digest))
+        luaL_argerror(L, 2, ("unsupported hash algorithm"));
+    const std::string hex = bytes_to_hex(digest.data(), digest.size());
+    lua_pushlstring(L, hex.data(), hex.size());
     return 1;
 }
 
@@ -1280,8 +1352,8 @@ std::vector<unsigned char> getProtoBytes(const Proto* proto)
 inline int random(lua_State* L)
 {
     int n = (int)luaL_checknumber(L, 1);
-    if (n < 0)
-        luaL_argerror(L, 1, ("size must be non-negative"));
+    if (n < 0 || n > 512)
+        luaL_argerror(L, 1, ("size must be between 0 and 512"));
     if (n == 0)
     {
         lua_pushlstring(L, (""), 0);
@@ -1294,27 +1366,59 @@ inline int random(lua_State* L)
     return 1;
 }
 
-inline bool hmac_sha256(const char* key, size_t keyLen, const char* data, size_t dataLen, std::vector<BYTE>& out)
+inline bool hmac_digest(const char* algorithm, const char* key, size_t keyLen, const char* data, size_t dataLen,
+                       std::vector<uint8_t>& out)
 {
-    BCRYPT_ALG_HANDLE hAlg = nullptr;
-    BCRYPT_HASH_HANDLE hHash = nullptr;
-
-    if (!BCRYPT_SUCCESS(
-            BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG)))
+    size_t blockSize = 0;
+    if (_stricmp(algorithm, ("md5")) == 0 || _stricmp(algorithm, ("sha1")) == 0 ||
+        _stricmp(algorithm, ("sha224")) == 0 || _stricmp(algorithm, ("sha256")) == 0)
+        blockSize = 64;
+    else if (_stricmp(algorithm, ("sha384")) == 0 || _stricmp(algorithm, ("sha512")) == 0)
+        blockSize = 128;
+    else if (_stricmp(algorithm, ("sha3-224")) == 0 || _stricmp(algorithm, ("sha3_224")) == 0)
+        blockSize = 144;
+    else if (_stricmp(algorithm, ("sha3-256")) == 0 || _stricmp(algorithm, ("sha3_256")) == 0)
+        blockSize = 136;
+    else if (_stricmp(algorithm, ("sha3-384")) == 0 || _stricmp(algorithm, ("sha3_384")) == 0)
+        blockSize = 104;
+    else if (_stricmp(algorithm, ("sha3-512")) == 0 || _stricmp(algorithm, ("sha3_512")) == 0)
+        blockSize = 72;
+    else if (_stricmp(algorithm, ("blake2b")) == 0 || _stricmp(algorithm, ("blake2b-512")) == 0)
+        blockSize = 128;
+    else
         return false;
 
-    DWORD hashLen = 0, cbData = 0;
-    BCryptGetProperty(hAlg, BCRYPT_HASH_LENGTH, (PBYTE)&hashLen, sizeof(DWORD), &cbData, 0);
+    std::vector<uint8_t> keyBytes;
+    if (keyLen > blockSize)
+    {
+        if (!raw_hash_algorithm(algorithm, key, keyLen, keyBytes))
+            return false;
+    }
+    else
+    {
+        keyBytes.assign(reinterpret_cast<const uint8_t*>(key), reinterpret_cast<const uint8_t*>(key) + keyLen);
+    }
+    keyBytes.resize(blockSize, 0);
 
-    out.resize(hashLen);
-    bool ok = BCRYPT_SUCCESS(BCryptCreateHash(hAlg, &hHash, nullptr, 0, (PBYTE)key, (ULONG)keyLen, 0)) &&
-              BCRYPT_SUCCESS(BCryptHashData(hHash, (PBYTE)data, (ULONG)dataLen, 0)) &&
-              BCRYPT_SUCCESS(BCryptFinishHash(hHash, out.data(), hashLen, 0));
+    std::vector<uint8_t> innerInput(blockSize + dataLen);
+    std::vector<uint8_t> opad(blockSize);
+    for (size_t i = 0; i < blockSize; ++i)
+    {
+        innerInput[i] = static_cast<uint8_t>(keyBytes[i] ^ 0x36);
+        opad[i] = static_cast<uint8_t>(keyBytes[i] ^ 0x5c);
+    }
+    if (dataLen > 0)
+        std::memcpy(innerInput.data() + blockSize, data, dataLen);
 
-    if (hHash)
-        BCryptDestroyHash(hHash);
-    BCryptCloseAlgorithmProvider(hAlg, 0);
-    return ok;
+    std::vector<uint8_t> innerHash;
+    if (!raw_hash_algorithm(algorithm, reinterpret_cast<const char*>(innerInput.data()), innerInput.size(), innerHash))
+        return false;
+
+    std::vector<uint8_t> outerInput;
+    outerInput.reserve(blockSize + innerHash.size());
+    outerInput.insert(outerInput.end(), opad.begin(), opad.end());
+    outerInput.insert(outerInput.end(), innerHash.begin(), innerHash.end());
+    return raw_hash_algorithm(algorithm, reinterpret_cast<const char*>(outerInput.data()), outerInput.size(), out);
 }
 
 inline int hmac(lua_State* L)
@@ -1322,29 +1426,13 @@ inline int hmac(lua_State* L)
     size_t keyLen = 0, dataLen = 0;
     const char* key = luaL_checklstring(L, 1, &keyLen);
     const char* data = luaL_checklstring(L, 2, &dataLen);
-    const char* algorithm = luaL_optstring(L, 3, ("sha256"));
+    const char* algorithm = luaL_checkstring(L, 3);
 
-    std::vector<BYTE> digest;
-
-    if (_stricmp(algorithm, ("sha256")) == 0)
-    {
-        if (!hmac_sha256(key, keyLen, data, dataLen, digest))
-            luaL_error(L, ("hmac operation failed"));
-    }
-    else
-    {
+    std::vector<uint8_t> digest;
+    if (!hmac_digest(algorithm, key, keyLen, data, dataLen, digest))
         luaL_argerror(L, 3, ("unsupported hmac algorithm"));
-    }
 
-    DWORD b64Len = 0;
-    CryptBinaryToStringA(digest.data(), (DWORD)digest.size(), CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr,
-                         &b64Len);
-    std::string b64(b64Len, '\0');
-    CryptBinaryToStringA(digest.data(), (DWORD)digest.size(), CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, b64.data(),
-                         &b64Len);
-    while (!b64.empty() && b64.back() == '\0')
-        b64.pop_back();
-
+    const std::string b64 = base64_encode_bytes(digest.data(), digest.size());
     lua_pushlstring(L, b64.data(), b64.size());
     return 1;
 }

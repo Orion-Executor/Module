@@ -70,6 +70,9 @@
     <Filter Include="src\client\env\libs\metatable">
       <UniqueIdentifier>{65ced559-6ad4-5e0b-b852-28b3bee49ad9}</UniqueIdentifier>
     </Filter>
+    <Filter Include="src\client\env\libs\net">
+      <UniqueIdentifier>{0c07f0a2-9e4e-4d4f-9b3c-8f0d4b8b6b01}</UniqueIdentifier>
+    </Filter>
     <Filter Include="src\client\env\libs\misc">
       <UniqueIdentifier>{06a78a04-6b76-5359-a2e6-3c304d489e40}</UniqueIdentifier>
     </Filter>
@@ -203,6 +206,9 @@
     </ClCompile>
     <ClCompile Include="src\client\env\libs\misc\misc.cpp">
       <Filter>src\client\env\libs\misc</Filter>
+    </ClCompile>
+    <ClCompile Include="src\client\env\libs\net\net.cpp">
+      <Filter>src\client\env\libs\net</Filter>
     </ClCompile>
     <ClCompile Include="src\client\env\libs\oth\oth.cpp">
       <Filter>src\client\env\libs\oth</Filter>

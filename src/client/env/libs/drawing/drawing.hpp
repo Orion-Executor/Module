@@ -24,6 +24,8 @@ enum class Kind : int
     Triangle,
     Quad,
     Image,
+    Font,
+    Shader,
     Invalid
 };
 
@@ -76,6 +78,27 @@ struct Object
     int texW = 0;
     int texH = 0;
     bool texDirty = false;
+
+    // Drawing.new("Font") payload (Potassium compatibility).
+    std::string fontData;
+    float fontPixelSize = 24.0f;
+    ImFont* drawingFont = nullptr;
+    bool fontDirty = false;
+
+    // Drawing.new("Shader") payload (Potassium compatibility).
+    std::string shaderVertex;
+    std::string shaderPixel;
+    std::vector<uint8_t> shaderVS;
+    std::vector<uint8_t> shaderPS;
+    bool shaderCompiled = false;
+    void* shaderVSObject = nullptr;
+    void* shaderPSObject = nullptr;
+    void* shaderCBObject = nullptr;
+    bool shaderHasRect = false;
+    float shaderPosX = 0.0f, shaderPosY = 0.0f;
+    float shaderSizeX = 0.0f, shaderSizeY = 0.0f;
+    // Source font drawing id for Text.Font readback.
+    std::uint64_t fontSourceId = 0;
 };
 
 using ObjectRef = std::shared_ptr<Object>;
@@ -132,6 +155,7 @@ void ClearAll();
 void DrainPendingImages();
 void PushPendingImage(std::uint64_t id, std::string bytes);
 void RenderAll(ImDrawList* dl);
+void RenderShaders(void* device, void* context, int width, int height, float time);
 
 // Lua-facing functions
 int L_New(lua_State* L);
