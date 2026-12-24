@@ -952,6 +952,11 @@ void RenderOverlay()
         }
     }
 }
+
+bool HasOverlayCommands()
+{
+    return g_HasSubmittedCmds.load(std::memory_order_acquire);
+}
 } // namespace DrawingImmediate
 
 namespace DrawingImmediate

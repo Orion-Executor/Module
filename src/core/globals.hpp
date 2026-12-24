@@ -76,6 +76,10 @@ inline std::shared_mutex ExecutorClosuresMutex;
 inline std::atomic_bool JobStepLocked{true};
 inline std::mutex JobHookMutex;
 inline std::atomic_bool IsInitializedOnGame{false};
+// Set once a user/executor script has actually been requested for the current
+// DataModel. Lets the renderer skip its idle ImGui frame while no script can
+// be observing input, and lets the scheduler skip its forced full GC.
+inline std::atomic_bool AnyUserScriptRequested{false};
 inline int InitStage = 6;
 
 // WHSJ vtable hook

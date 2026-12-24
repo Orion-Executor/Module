@@ -1010,6 +1010,39 @@ bool module::core::graphics::c_graphics::initialize_imgui()
 
 HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* swapchain, UINT sync, UINT flags)
 {
+    // Toast layout reads this even when the internal main panel never opens.
+    ImGui::notify_host::g_scale = dpi_scale > 0.0f ? dpi_scale : 1.0f;
+
+    // External UI mode owns the interface: the internal main panel must never
+    // render or be reopened while external mode is active (or when the
+    // Internal UI gate is off).
+    const bool internal_ui_enabled = FeatureGates::InternalUI();
+    if (!internal_ui_enabled || module::core::graphics::ui::IsExternalUIMode())
+        show_ui = false;
+
+    // Toasts queued by game-thread code are inserted here, the only thread
+    // that touches ImGui. flush_toasts() is a cheap atomic check when empty.
+    ui::c_ui::flush_toasts();
+
+    // Idle fast path: while no overlay/notification/script can be visible there
+    // is no reason to pay for a full ImGui + DX11 frame on every Present.
+    const bool main_panel_active = internal_ui_enabled && (show_ui || ui::c_ui::ui_alpha > 0.001f);
+    const bool persistent_overlay = ui::c_ui::has_persistent_overlay();
+    const bool lua_windows = internal_ui_enabled && ui::c_ui::has_lua_ui_windows();
+    const bool notifications_active = !ImGui::notifications.empty();
+    const bool fps_overlay_active = FeatureGates::FpsOverlayEnabled();
+    const bool drawing_active = Drawing::HasActiveWork();
+    const bool immediate_active = DrawingImmediate::HasOverlayCommands();
+    const bool script_input_active = Shared::AnyUserScriptRequested.load(std::memory_order_acquire);
+    if (!main_panel_active && !persistent_overlay && !lua_windows && !notifications_active && !fps_overlay_active &&
+        !drawing_active && !immediate_active && !script_input_active)
+    {
+        ui::c_ui::backdrop_blur_texture = nullptr;
+        if (c_graphics::vsync_override >= 0)
+            sync = static_cast<UINT>(c_graphics::vsync_override);
+        return graphics->org_present(swapchain, sync, flags);
+    }
+
     static std::once_flag imgui_init;
     // The whole ImGui frame reads the font atlas (NewFrame, text draw commands,
     // texture upload); DrawFont.Register mutates it under the exclusive side.
@@ -1018,6 +1051,8 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
     if (!graphics->is_imgui_initialized)
     {
         fontLock.unlock();
+        if (c_graphics::vsync_override >= 0)
+            sync = static_cast<UINT>(c_graphics::vsync_override);
         return graphics->org_present(swapchain, sync, flags);
     }
 
@@ -1033,6 +1068,9 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
 
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
+    // Do not let a long idle stretch produce a giant first-frame delta.
+    if (ImGui::GetIO().DeltaTime > 0.1f)
+        ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
     ImGui::NewFrame();
     {
         const ImVec2 mouse = ImGui::GetIO().MousePos;
@@ -1040,17 +1078,14 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
         ui::snapshot_lua_frame_state();
     }
 
-    // Toasts queued by game-thread code are inserted here, the only thread
-    // that touches ImGui.
-    ui::c_ui::flush_toasts();
-
     Drawing::RenderAll(ImGui::GetBackgroundDrawList());
     DrawingImmediate::RenderOverlay();
 
-    if (FeatureGates::FpsOverlayEnabled())
+    if (fps_overlay_active)
         draw_fps_overlay(dpi_scale > 0.0f ? dpi_scale : 1.0f);
 
-    if (!FeatureGates::InternalUI())
+    const bool panel_allowed = internal_ui_enabled && !module::core::graphics::ui::IsExternalUIMode();
+    if (!panel_allowed)
         show_ui = false;
 
     // Compile the blur pipeline (shaders + render targets) while the game is
@@ -1077,7 +1112,7 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
     // Frosted glass backdrop: blur the game back buffer (quarter-res separable
     // Gaussian) only while the main panel is visible or fading.
     ui::c_ui::backdrop_blur_texture = nullptr;
-    if (FeatureGates::InternalUI() && (show_ui || ui::c_ui::ui_alpha > 0.001f))
+    if (panel_allowed && (show_ui || ui::c_ui::ui_alpha > 0.001f))
     {
         static ULONGLONG last_blur_tick = 0;
         static UINT last_blur_w = 0;
@@ -1185,7 +1220,8 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
         Drawing::RenderShaders(graphics->d3d11_device, graphics->d3d11_devicecontext, static_cast<int>(display.x),
                                static_cast<int>(display.y), static_cast<float>(ImGui::GetTime()));
     }
-    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    if (ImDrawData* draw_data = ImGui::GetDrawData(); draw_data && draw_data->TotalVtxCount > 0)
+        ImGui_ImplDX11_RenderDrawData(draw_data);
 
     fontLock.unlock();
     if (c_graphics::vsync_override >= 0)
@@ -1546,7 +1582,7 @@ void release_held_game_inputs(HWND hwnd, WNDPROC org_proc)
 
 void toggle_ui_now(HWND hwnd, WNDPROC org_proc)
 {
-    if (!FeatureGates::InternalUI())
+    if (!FeatureGates::InternalUI() || module::core::graphics::ui::IsExternalUIMode())
         return;
     module::core::graphics::c_graphics::show_ui = !module::core::graphics::c_graphics::show_ui;
     if (module::core::graphics::c_graphics::show_ui || module::core::graphics::ui::c_ui::has_persistent_overlay())
@@ -1571,7 +1607,7 @@ void module::core::graphics::c_graphics::set_ui_visible(bool visible)
     WNDPROC org = graphics->org_window_proc;
     if (visible)
     {
-        if (!FeatureGates::InternalUI() || show_ui)
+        if (!FeatureGates::InternalUI() || module::core::graphics::ui::IsExternalUIMode() || show_ui)
             return;
         show_ui = true;
         if (game || module::core::graphics::ui::c_ui::has_persistent_overlay())
@@ -1618,7 +1654,7 @@ LRESULT CALLBACK module::core::graphics::c_graphics::hk_wndproc(HWND hwnd, UINT 
         const UINT toggle_vk = get_toggle_key();
         const bool is_toggle = (wparam == toggle_vk) ||
                                (toggle_vk == VK_INSERT && (wparam == VK_END || wparam == VK_F2)) || (wparam == VK_END);
-        if (is_toggle && FeatureGates::InternalUI())
+        if (is_toggle && FeatureGates::InternalUI() && !module::core::graphics::ui::IsExternalUIMode())
         {
             toggle_ui_now(hwnd, graphics->org_window_proc);
             return true;

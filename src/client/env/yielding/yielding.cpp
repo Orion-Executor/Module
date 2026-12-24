@@ -22,12 +22,14 @@ static void SehInvoke(const std::function<void()>& fn)
 
 void Yielding::RunYield()
 {
-    // Keep the collector cycling even while the test loop only allocates small
-    // chunks: without this a fresh cycle can sit paused behind a large 150%
-    // heap goal and weak tables stay uncollected for much longer than 5s.
+    // Keep the collector cycling for scripts that only allocate small chunks,
+    // but never run a stop-the-world full GC while no user script has been
+    // requested on this DataModel: an idle game shares this Luau global state
+    // and a forced full collection every 3s caused periodic frame drops.
     static ULONGLONG s_lastForcedGc = GetTickCount64();
     const ULONGLONG now = GetTickCount64();
-    if (now - s_lastForcedGc >= 3000 && Shared::ExploitThread && Shared::ExploitThread->global)
+    if (Shared::AnyUserScriptRequested.load(std::memory_order_acquire) && now - s_lastForcedGc >= 3000 &&
+        Shared::ExploitThread && Shared::ExploitThread->global)
     {
         auto* g = Shared::ExploitThread->global;
         // Never interfere with code that deliberately pauses GC (getgc grace).

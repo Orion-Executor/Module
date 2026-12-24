@@ -208,6 +208,7 @@ std::size_t AutoExec::RunForCurrentGame(uint64_t placeId)
 
         if (Queued > 0)
         {
+            Shared::AnyUserScriptRequested.store(true, std::memory_order_release);
             LOGF("AutoExec", "Queued %zu auto-exec script(s) for this game (placeId=%llu)", Queued,
                  static_cast<unsigned long long>(placeId));
             module::core::graphics::ui::c_ui::queue_toast(

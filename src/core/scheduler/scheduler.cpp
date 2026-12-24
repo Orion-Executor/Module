@@ -863,6 +863,7 @@ void Reset(const char* Reason = "unknown")
     }
     Shared::JobStepLocked = true;
     Shared::IsInitializedOnGame = false;
+    Shared::AnyUserScriptRequested.store(false, std::memory_order_release);
     g_InitExceptionCount = 0;
     Shared::StateGeneration.fetch_add(1);
 
@@ -1432,6 +1433,7 @@ void task_scheduler::RequestExecution(std::string Script)
     if (Script.empty())
         return;
 
+    Shared::AnyUserScriptRequested.store(true, std::memory_order_release);
     // Compile off the game thread so large scripts never stall a render/step frame.
     const uint64_t gen = Shared::StateGeneration.load(std::memory_order_acquire);
     std::thread(
@@ -1474,6 +1476,7 @@ void task_scheduler::RequestExecutionTracked(std::string Script, Execution::Resu
         return;
     }
 
+    Shared::AnyUserScriptRequested.store(true, std::memory_order_release);
     const uint64_t gen = Shared::StateGeneration.load(std::memory_order_acquire);
     std::thread(
         [src = std::move(Script), gen, callback = std::move(Callback)]() mutable

@@ -1488,6 +1488,22 @@ void RenderShaders(void* device, void* context, int width, int height, float tim
         ctx->RSSetViewports(savedCount, savedViewports);
 }
 
+bool HasActiveWork()
+{
+    {
+        std::lock_guard<std::mutex> lk(g_releaseMutex);
+        if (!g_pendingReleases.empty())
+            return true;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_pendingMutex);
+        if (!g_pending.empty())
+            return true;
+    }
+    std::lock_guard<std::recursive_mutex> lk(g_mutex);
+    return !g_objects.empty();
+}
+
 void RenderAll(ImDrawList* dl)
 {
     DrainPendingReleases();

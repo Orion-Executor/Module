@@ -46,6 +46,7 @@ extern int g_ScreenHeight;
 bool IsInPaint();
 void Render(lua_State* L);
 void RenderOverlay();
+bool HasOverlayCommands();
 void ClearAll();
 
 int L_PH_Connect(lua_State* L);

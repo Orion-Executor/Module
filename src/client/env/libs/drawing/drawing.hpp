@@ -155,6 +155,10 @@ void PushVector2(lua_State* L, float x, float y);
 void ClearAll();
 void DrainPendingImages();
 void PushPendingImage(std::uint64_t id, std::string bytes);
+// True while any Drawing object exists or a pending upload/release still has
+// to be drained on the render thread. Used by the renderer to take its idle
+// fast path when nothing can possibly draw.
+bool HasActiveWork();
 void RenderAll(ImDrawList* dl);
 void RenderShaders(void* device, void* context, int width, int height, float time);
 

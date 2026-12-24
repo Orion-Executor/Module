@@ -334,6 +334,8 @@ class c_ui
     // Floating properties/script windows are independent of the main panel:
     // they stay alive while the internal UI is hidden.
     static bool has_persistent_overlay();
+    // True while a Lua script has queued ImGui instructions to replay.
+    static bool has_lua_ui_windows();
     static bool floating_window_focused();
 
     static void fire_callback_void(int ref);
@@ -367,8 +369,9 @@ class c_ui
     static inline void* localplayer_avatar_texture = nullptr;
     // Re-applies palette, ImGuiStyle and Monaco theme after a theme change.
     static void apply_blaze_style();
-    // Screen-space rect + DPI scale of the main panel, published each frame so
-    // notifications can anchor inside the content panel (bottom-left).
+    // Screen-space rect + DPI scale of the main panel, published each frame for
+    // Lua layout queries. Notifications never anchor to this panel; they always
+    // sit at the bottom-left of the game viewport.
     static inline ImVec2 window_pos = ImVec2(0.0f, 0.0f);
     static inline ImVec2 window_size = ImVec2(0.0f, 0.0f);
     static inline float ui_dpi_scale = 1.0f;

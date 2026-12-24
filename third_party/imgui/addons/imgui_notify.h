@@ -265,12 +265,15 @@ namespace ImGui
 	/// <summary>
 	/// Render toasts, call at the end of your rendering!
 	/// BlazeUI toast cards (mockup .toast): popup-glass card, accent-soft icon
-	/// tile, title + muted content, bottom accent progress bar. Anchored inside
-	/// the content panel bottom-left so it never covers the LocalPlayer card.
+	/// tile, title + muted content, bottom accent progress bar. Always anchored
+	/// to the bottom-left of the game viewport, independent of whether the
+	/// internal panel is open or what size/position it has.
 	/// </summary>
 	NOTIFY_INLINE void RenderNotifications()
 	{
-		const ImVec2 vp_size = GetMainViewport()->Size;
+		const ImGuiViewport* vp = GetMainViewport();
+		const ImVec2 vp_pos = vp ? vp->Pos : ImVec2(0.0f, 0.0f);
+		const ImVec2 vp_size = vp ? vp->Size : GetIO().DisplaySize;
 		notification_draw_lists.clear();
 		if (notifications.empty())
 			return;
@@ -316,9 +319,9 @@ namespace ImGui
 		const float inner_w = card_w - pad_l - tile - tile_gap - pad_r;
 		const float gap = 9.0f * s;
 		const float round = 11.0f * s;
-		const bool has_win = notify_host::g_win_w > 10.0f;
-		const float base_x = has_win ? notify_host::g_win_x + 224.0f * s : 20.0f * s;
-		const float base_y = has_win ? notify_host::g_win_y + notify_host::g_win_h - 20.0f * s : vp_size.y - 20.0f * s;
+		// Viewport bottom-left, independent of the internal main panel rect.
+		const float base_x = vp_pos.x + NOTIFY_PADDING_X * s;
+		const float base_y = vp_pos.y + vp_size.y - NOTIFY_PADDING_Y * s;
 
 		float cursor_y = base_y;
 		for (int idx = static_cast<int>(notifications.size()) - 1; idx >= 0; --idx)
@@ -338,7 +341,7 @@ namespace ImGui
 			const float body_h = (tile > title_h + t_gap + (has_content ? cts.y : 0.0f)) ? tile : (title_h + t_gap + (has_content ? cts.y : 0.0f));
 			const float card_h = pad_t + body_h + pad_b + 3.0f * s;
 			const float card_y = cursor_y - card_h;
-			if (card_y < 8.0f * s)
+			if (card_y < vp_pos.y + 8.0f * s)
 				break;
 			const float opacity = toast->get_fade_percent();
 			const ImVec2 pmin(base_x, card_y);

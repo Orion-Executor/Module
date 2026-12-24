@@ -71,6 +71,7 @@ inline bool game_focused()
 
 inline void queue_lua(const std::string& src)
 {
+    Shared::AnyUserScriptRequested.store(true, std::memory_order_release);
     std::lock_guard<std::mutex> lk(Shared::ExecutionRequestsMutex);
     Shared::ExecutionRequests.push_back(src);
 }

@@ -104,10 +104,14 @@ void module::core::graphics::ui::snapshot_lua_frame_state()
         if (i < ImGuiKey_KeysData_SIZE)
             isDown = isDown || io.KeysData[i].Down;
         if (isDown)
+        {
             down[i / 64] |= 1ull << (i % 64);
-        // Same repeat logic the ImGui API exposes (key-repeat delay/rate).
-        if (ImGui::IsKeyPressed(i, true))
-            repeated[i / 64] |= 1ull << (i % 64);
+            // Same repeat logic the ImGui API exposes (key-repeat delay/rate).
+            // Only query keys that are actually down: calling IsKeyPressed for
+            // every one of the ~512 slots each frame was wasted work.
+            if (ImGui::IsKeyPressed(i, true))
+                repeated[i / 64] |= 1ull << (i % 64);
+        }
     }
     g_keyGeneration.fetch_add(1, std::memory_order_acq_rel);
     for (int i = 0; i < kSnapKeys / 64; ++i)
@@ -603,6 +607,10 @@ std::deque<pending_toast_t>& toast_queue()
     static std::deque<pending_toast_t> queue;
     return queue;
 }
+
+// Cheap cross-thread hint so the renderer can skip locking the toast queue on
+// frames where no toast was queued.
+std::atomic_bool g_toast_pending{false};
 } // namespace
 
 void module::core::graphics::ui::c_ui::queue_callback(std::function<void(lua_State*)> callback)
@@ -644,10 +652,14 @@ void module::core::graphics::ui::c_ui::queue_toast(const std::string& title, con
     if (toast_queue().size() >= kMaxQueuedToasts)
         toast_queue().pop_front();
     toast_queue().push_back({title, content});
+    g_toast_pending.store(true, std::memory_order_release);
 }
 
 void module::core::graphics::ui::c_ui::flush_toasts()
 {
+    if (!g_toast_pending.exchange(false, std::memory_order_acq_rel))
+        return;
+
     std::deque<pending_toast_t> batch;
     {
         std::lock_guard<std::mutex> lock(toast_mutex());
@@ -2582,10 +2594,18 @@ static void render_instruction(module::core::graphics::ui::ui_instruction_t* ins
     }
 }
 
+bool module::core::graphics::ui::c_ui::has_lua_ui_windows()
+{
+    std::lock_guard<std::mutex> lock(module::core::graphics::ui::ui_queue_mutex);
+    return !module::core::graphics::ui::ui_queue.empty();
+}
+
 void module::core::graphics::ui::c_ui::draw_lua_ui()
 {
     using namespace ImGui;
     std::lock_guard<std::mutex> queueLock(module::core::graphics::ui::ui_queue_mutex);
+    if (module::core::graphics::ui::ui_queue.empty())
+        return;
     std::unordered_map<std::string, std::vector<module::core::graphics::ui::ui_instruction_t*>> window_map;
     for (auto& inst : ui_queue)
         window_map[inst.ui_title].push_back(&inst);
@@ -2765,6 +2785,8 @@ void module::core::graphics::ui::c_ui::draw_lua_ui()
 namespace ImGui::notify_host
 {
 float g_scale = 1.0f;
+// Legacy main-panel rect fields, kept so existing wiring stays valid; toast
+// placement uses the viewport rect only (see imgui_notify.h).
 float g_win_x = 0.0f, g_win_y = 0.0f, g_win_w = 0.0f, g_win_h = 0.0f;
 DrawIconFn g_draw_icon = nullptr;
 int g_icon_info = 0, g_icon_success = 0, g_icon_warn = 0, g_icon_error = 0;
@@ -6610,6 +6632,9 @@ void module::core::graphics::ui::SetExternalUIMode(bool enabled)
     g_external_ui_mode.store(enabled, std::memory_order_release);
     if (enabled)
     {
+        // Close an already-open internal panel and keep it closed: every open
+        // path (hotkey, webview toggle, bridge set_ui_visible, external
+        // settings sync) also checks IsExternalUIMode().
         module::core::graphics::c_graphics::show_ui = false;
     }
 }
@@ -6784,13 +6809,19 @@ void module::core::graphics::ui::c_ui::draw()
         notify_host::g_icon_error = ICON_X;
     }
 
+    // External UI mode and the internal-ui feature gate can never show the
+    // internal main panel; Lua/tool overlays remain independent.
+    const bool panel_allowed = FeatureGates::InternalUI() && !IsExternalUIMode();
+    if (!panel_allowed)
+        c_graphics::show_ui = false;
+
     // Eased fade in/out; the renderer scales every vertex's alpha by ui_alpha.
-    const float fade_target = c_graphics::show_ui ? 1.0f : 0.0f;
+    const float fade_target = (c_graphics::show_ui && panel_allowed) ? 1.0f : 0.0f;
     const float fade_dt = ImMin(GetIO().DeltaTime, 0.1f);
     ui_alpha += (fade_target - ui_alpha) * ImMin(1.0f, fade_dt * 16.0f);
     if (ImFabs(fade_target - ui_alpha) < 0.003f)
         ui_alpha = fade_target;
-    const bool main_panel_visible = c_graphics::show_ui || ui_alpha > 0.001f;
+    const bool main_panel_visible = (c_graphics::show_ui && panel_allowed) || ui_alpha > 0.001f;
     if (!main_panel_visible && !has_persistent_overlay())
         return;
 
@@ -6859,9 +6890,6 @@ void module::core::graphics::ui::c_ui::draw()
     static const char* const kSpyDirLabels[3] = {"All calls", "Outgoing", "Incoming"};
     static const char* const kSettingsTabs[9] = {"Interface", "Performance", "SaveInstance", "Auto-Exec", "Libraries",
                                                  "Emulator",  "Updates",     "Blocklist",    "About"};
-    static std::vector<explorer_entry_t> cached_scripts;
-    static auto last_scan = std::chrono::steady_clock::time_point{};
-
     // Open scripts decompiled from the Explorer tree in separate windows.
     {
         std::deque<explorer_script_result_t> results;
@@ -6923,13 +6951,6 @@ void module::core::graphics::ui::c_ui::draw()
                 tree_request_refresh();
             }
         }
-    }
-
-    const auto now = std::chrono::steady_clock::now();
-    if (cached_scripts.empty() || now - last_scan > std::chrono::seconds(1))
-    {
-        cached_scripts = collect_explorer_scripts();
-        last_scan = now;
     }
 
     const float scale = c_graphics::dpi_scale;
