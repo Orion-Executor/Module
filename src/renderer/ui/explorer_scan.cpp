@@ -199,10 +199,22 @@ std::string lower_ascii(std::string value)
 
 int service_priority(const std::string& name)
 {
-    static const char* kOrder[] = {"Workspace",   "Players",       "Lighting",        "MaterialService",
-                                   "NetworkClient", "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService",
-                                   "ServerStorage", "StarterGui",     "StarterPack",     "StarterPlayer",
-                                   "Teams",       "SoundService",  "Chat",            "TextChatService",
+    static const char* kOrder[] = {"Workspace",
+                                   "Players",
+                                   "Lighting",
+                                   "MaterialService",
+                                   "NetworkClient",
+                                   "ReplicatedFirst",
+                                   "ReplicatedStorage",
+                                   "ServerScriptService",
+                                   "ServerStorage",
+                                   "StarterGui",
+                                   "StarterPack",
+                                   "StarterPlayer",
+                                   "Teams",
+                                   "SoundService",
+                                   "Chat",
+                                   "TextChatService",
                                    "LocalizationService"};
     for (size_t i = 0; i < sizeof(kOrder) / sizeof(kOrder[0]); ++i)
     {

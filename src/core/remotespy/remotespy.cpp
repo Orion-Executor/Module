@@ -524,10 +524,10 @@ void spy_attach_instance(lua_State* L, int instIdx)
     if (!event && !callback)
         return;
     const char* signalField = cls == "BindableEvent" ? "Event" : "OnClientEvent";
-    const char* method = cls == "BindableEvent"               ? "Event"
-                         : cls == "BindableFunction"           ? "OnInvoke"
-                         : cls == "RemoteFunction"             ? "OnClientInvoke"
-                                                                : "OnClientEvent";
+    const char* method = cls == "BindableEvent"      ? "Event"
+                         : cls == "BindableFunction" ? "OnInvoke"
+                         : cls == "RemoteFunction"   ? "OnClientInvoke"
+                                                     : "OnClientEvent";
     {
         State& st = GetState();
         std::lock_guard<std::mutex> lock(st.mutex);

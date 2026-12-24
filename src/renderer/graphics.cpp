@@ -1,7 +1,5 @@
 #include "renderer/graphics.hpp"
 
-#include <atomic>
-
 #include "client/env/libs/drawing/drawing.hpp"
 #include "client/env/libs/drawing/helpers/immediate.hpp"
 #include "client/env/libs/luaui/luaui.hpp"
@@ -20,6 +18,7 @@
 #include <tlhelp32.h>
 #include <wincodec.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -1062,8 +1061,7 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
         if (!blur_prewarmed.load(std::memory_order_acquire))
         {
             ID3D11Texture2D* prewarm_bb = nullptr;
-            if (SUCCEEDED(swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D),
-                                               reinterpret_cast<void**>(&prewarm_bb))) &&
+            if (SUCCEEDED(swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&prewarm_bb))) &&
                 prewarm_bb)
             {
                 D3D11_TEXTURE2D_DESC prewarm_desc{};

@@ -1246,8 +1246,8 @@ static void RepositionHostNow()
     GetWindowRect(s.host, &actual);
     if (actual.left != target.left || actual.top != target.top || actual.right != target.right ||
         actual.bottom != target.bottom)
-        SetWindowPos(s.host, nullptr, target.left, target.top, target.right - target.left,
-                     target.bottom - target.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(s.host, nullptr, target.left, target.top, target.right - target.left, target.bottom - target.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 void SetEditorRect(bool active, int x, int y, int w, int h)

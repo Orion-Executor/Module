@@ -4831,7 +4831,8 @@ void tree_step_lua(lua_State* L)
         }
 
         g_tree_lua_ms += static_cast<uint64_t>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - lua_started).count());
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - lua_started)
+                .count());
         lua_pushvalue(L, -2);
         g_tree_result_ref = lua_ref(L, -1);
         lua_pop(L, 1);
@@ -4939,7 +4940,8 @@ void tree_step_lua(lua_State* L)
         }
     }
     g_tree_parse_ms += static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - parse_started).count() /
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - parse_started)
+            .count() /
         1000);
     lua_settop(L, top);
     if (g_tree_parse_index <= g_tree_parse_count)
@@ -4960,7 +4962,9 @@ void tree_step_lua(lua_State* L)
     snap->generation = generation;
     snap->valid = true;
     snap->build_ms = GetTickCount64() - g_tree_build_started_tick;
-    LOG_INFO("Explorer", "snapshot ready: nodes=%zu build_ms=%llu lua_calls=%llu lua_ms=%llu parse_calls=%llu parse_ms=%llu truncated=%d",
+    LOG_INFO("Explorer",
+             "snapshot ready: nodes=%zu build_ms=%llu lua_calls=%llu lua_ms=%llu parse_calls=%llu parse_ms=%llu "
+             "truncated=%d",
              snap->nodes.size(), static_cast<unsigned long long>(snap->build_ms),
              static_cast<unsigned long long>(g_tree_lua_calls), static_cast<unsigned long long>(g_tree_lua_ms),
              static_cast<unsigned long long>(g_tree_parse_calls), static_cast<unsigned long long>(g_tree_parse_ms),
@@ -10068,8 +10072,7 @@ void module::core::graphics::ui::c_ui::draw()
                         if (snapshot && snapshot->valid && snapshot->generation != expanded_root_gen)
                         {
                             expanded_root_gen = snapshot->generation;
-                            if (!snapshot->nodes.empty() &&
-                                expanded_paths.insert(snapshot->nodes[0].path).second)
+                            if (!snapshot->nodes.empty() && expanded_paths.insert(snapshot->nodes[0].path).second)
                                 expanded_version++;
                         }
 
