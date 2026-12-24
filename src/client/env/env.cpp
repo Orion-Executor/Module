@@ -6,6 +6,7 @@
 #include "core/embed/embedded_scripts.hpp"
 #include "core/features/feature_gates.hpp"
 #include "core/globals.hpp"
+#include "core/remotespy/remotespy.hpp"
 #include "core/roblox/offsets/update.hpp"
 #include "handler/tp_handler.hpp"
 #include "utils/utils.hpp"
@@ -735,6 +736,7 @@ void EnvironmentAPI::initalizeEnvironment(lua_State* L)
         initialize_hooks(LuaState);
     else
         LOGF("Environment", "initialize_hooks skipped (stage %d)", Shared::InitStage);
+    RemoteSpy::RegisterLua(LuaState);
     LOGF("Environment", "initalizeEnvironment: hooks done");
 
     // debug.info must recognize ProtoProxy inactive protos; patch native db_info.

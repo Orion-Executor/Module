@@ -1,6 +1,7 @@
 #include "client/env/hooks/hooks.hpp"
 
 #include "client/env/hooks/blocklist_targets.hpp"
+#include "core/remotespy/remotespy.hpp"
 #include "client/env/libs/actor/actor.hpp"
 #include "client/env/libs/closures/closures.hpp"
 #include "client/env/libs/http/http.hpp"
@@ -1291,6 +1292,10 @@ int namecall_hook(lua_State* L)
         Signals::ForgetRenderStepBindingByArg(L);
         return RecordNamecallResult(L, entryNargs, original_namecall(L));
     }
+    if ((key == "FireServer" || key == "InvokeServer" || key == "Fire" || key == "Invoke" || key == "fireServer" ||
+         key == "invokeServer" || key == "fire" || key == "invoke") &&
+        lua_isuserdata(L, 1) && RemoteSpy::HandleOutgoingCall(L, 1, key, 2, entryNargs))
+        return 0;
 
     if (!executorState && !has_hooked_c_closure() && Shared::HiddenGuiPtr.load(std::memory_order_acquire) == 0)
         return RecordNamecallResult(L, entryNargs, original_namecall(L));

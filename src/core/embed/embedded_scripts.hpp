@@ -44,6 +44,7 @@ enum class Id : uint32_t
     BridgeExplorerProps,
     BridgeExplorerSetProp,
     BridgeExplorerDelete,
+    RemoteSpyWatcher,
     Count,
 };
 

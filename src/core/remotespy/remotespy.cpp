@@ -1,0 +1,540 @@
+#include "core/remotespy/remotespy.hpp"
+
+#include "client/env/libs/reflection/reflection.hpp"
+#include "core/diagnostics/log.hpp"
+#include "core/embed/embedded_scripts.hpp"
+#include "core/execution/execution.hpp"
+#include "core/globals.hpp"
+
+#include <Windows.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace RemoteSpy
+{
+namespace
+{
+struct State
+{
+    std::mutex mutex;
+    std::vector<RemoteInfo> remotes;
+    std::unordered_map<uintptr_t, uint64_t> remote_by_address;
+    std::deque<CallInfo> calls;
+    uint64_t next_id = 1;
+    uint64_t next_call_id = 1;
+    bool paused = false;
+    bool watcher_installed = false;
+    uint64_t watcher_generation = 0;
+    lua_State* watcher_lua = nullptr;
+};
+
+State& GetState()
+{
+    static State state;
+    return state;
+}
+
+std::string Lower(std::string_view value)
+{
+    std::string out;
+    out.reserve(value.size());
+    for (unsigned char c : value)
+        out.push_back(static_cast<char>(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c));
+    return out;
+}
+
+std::string ReadLuaString(lua_State* L, int idx, size_t limit = 240)
+{
+    if (!L || !lua_isstring(L, idx))
+        return {};
+    size_t len = 0;
+    const char* s = lua_tolstring(L, idx, &len);
+    if (!s)
+        return {};
+    if (len > limit)
+        len = limit;
+    std::string out;
+    out.reserve(len);
+    for (size_t i = 0; i < len; ++i)
+    {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c == 92)
+            out += "\\\\";
+        else if (c == 34)
+            out += "\\\"";
+        else if (c == 10)
+            out += "\n";
+        else if (c == 13)
+            out += "\r";
+        else if (c == 9)
+            out += "\t";
+        else if (c >= 0x20 && c < 0x7f)
+            out.push_back(static_cast<char>(c));
+        else
+        {
+            char buf[16];
+            snprintf(buf, sizeof(buf), "x%02x", c);
+            out += buf;
+        }
+    }
+    return out;
+}
+
+void AppendTruncated(std::string& out, const std::string& value, size_t max_len)
+{
+    if (out.size() >= max_len)
+        return;
+    if (out.size() + value.size() <= max_len)
+    {
+        out += value;
+        return;
+    }
+    out.append(value.data(), max_len - out.size());
+    out += "...";
+}
+
+void FormatValue(lua_State* L, int idx, int depth, std::unordered_set<const void*>& seen, std::string& out, size_t max_len);
+
+void FormatTable(lua_State* L, int idx, int depth, std::unordered_set<const void*>& seen, std::string& out,
+                 size_t max_len)
+{
+    const void* ptr = lua_topointer(L, idx);
+    if (!ptr || seen.count(ptr))
+    {
+        AppendTruncated(out, "<cycle>", max_len);
+        return;
+    }
+    if (depth <= 0)
+    {
+        AppendTruncated(out, "{...}", max_len);
+        return;
+    }
+    seen.insert(ptr);
+    AppendTruncated(out, "{", max_len);
+    idx = lua_absindex(L, idx);
+    lua_pushnil(L);
+    int count = 0;
+    while (lua_next(L, idx) != 0)
+    {
+        if (count >= 12)
+        {
+            lua_pop(L, 1);
+            AppendTruncated(out, ", ...", max_len);
+            break;
+        }
+        if (count > 0)
+            AppendTruncated(out, ", ", max_len);
+        FormatValue(L, -2, depth - 1, seen, out, max_len);
+        AppendTruncated(out, "=", max_len);
+        FormatValue(L, -1, depth - 1, seen, out, max_len);
+        lua_pop(L, 1);
+        ++count;
+    }
+    AppendTruncated(out, "}", max_len);
+    seen.erase(ptr);
+}
+
+void FormatValue(lua_State* L, int idx, int depth, std::unordered_set<const void*>& seen, std::string& out,
+                 size_t max_len)
+{
+    if (out.size() >= max_len)
+        return;
+    const int type = lua_type(L, idx);
+    switch (type)
+    {
+    case LUA_TNIL:
+        AppendTruncated(out, "nil", max_len);
+        break;
+    case LUA_TBOOLEAN:
+        AppendTruncated(out, lua_toboolean(L, idx) ? "true" : "false", max_len);
+        break;
+    case LUA_TNUMBER:
+    {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "%.15g", static_cast<double>(lua_tonumber(L, idx)));
+        AppendTruncated(out, buf, max_len);
+        break;
+    }
+    case LUA_TSTRING:
+        AppendTruncated(out, "\"", max_len);
+        AppendTruncated(out, ReadLuaString(L, idx), max_len);
+        AppendTruncated(out, "\"", max_len);
+        break;
+    case LUA_TTABLE:
+        FormatTable(L, idx, depth, seen, out, max_len);
+        break;
+    case LUA_TUSERDATA:
+    {
+        std::string cls;
+        if (Reflection::get_object_class_name(L, idx, cls))
+        {
+            AppendTruncated(out, cls, max_len);
+            AppendTruncated(out, "@", max_len);
+            char buf[32];
+            snprintf(buf, sizeof(buf), "%p", lua_topointer(L, idx));
+            AppendTruncated(out, buf, max_len);
+        }
+        else
+            AppendTruncated(out, "userdata", max_len);
+        break;
+    }
+    case LUA_TFUNCTION:
+        AppendTruncated(out, "function", max_len);
+        break;
+    default:
+        AppendTruncated(out, lua_typename(L, type), max_len);
+        break;
+    }
+}
+
+std::string FormatArgs(lua_State* L, int start, int end)
+{
+    std::string out;
+    std::unordered_set<const void*> seen;
+    constexpr size_t kMaxArgs = 2048;
+    if (start > end)
+        return out;
+    lua_rawcheckstack(L, 4);
+    for (int i = start; i <= end; ++i)
+    {
+        if (i > start)
+            AppendTruncated(out, ", ", kMaxArgs);
+        FormatValue(L, i, 3, seen, out, kMaxArgs);
+        if (out.size() >= kMaxArgs)
+            break;
+    }
+    return out;
+}
+
+std::string ReadInstanceName(lua_State* L, int idx)
+{
+    if (!L || !lua_isuserdata(L, idx))
+        return {};
+    const int top = lua_gettop(L);
+    lua_getfield(L, idx, "Name");
+    std::string value;
+    if (lua_isstring(L, -1))
+        value = ReadLuaString(L, -1, 128);
+    lua_settop(L, top);
+    return value;
+}
+
+std::string CurrentOrigin(lua_State* L)
+{
+    if (!L)
+        return {};
+    lua_Debug ar{};
+    if (lua_getinfo(L, 1, "s", &ar) && ar.short_src && ar.short_src[0] && strcmp(ar.short_src, "[C]") != 0)
+        return ar.short_src;
+    return {};
+}
+
+uint64_t RegisterRemoteLocked(State& st, uintptr_t address, const std::string& class_name, const std::string& name)
+{
+    auto it = st.remote_by_address.find(address);
+    if (it != st.remote_by_address.end())
+    {
+        for (auto& r : st.remotes)
+            if (r.id == it->second)
+            {
+                if (!name.empty() && r.name != name)
+                    r.name = name;
+                return r.id;
+            }
+    }
+    RemoteInfo info;
+    info.id = st.next_id++;
+    info.address = address;
+    info.class_name = class_name;
+    info.name = name;
+    const uint64_t id = info.id;
+    st.remotes.push_back(std::move(info));
+    st.remote_by_address[address] = id;
+    if (st.remotes.size() > 1024)
+    {
+        const uint64_t drop = st.remotes.front().id;
+        st.remote_by_address.erase(st.remotes.front().address);
+        st.remotes.erase(st.remotes.begin());
+        auto& calls = st.calls;
+        calls.erase(std::remove_if(calls.begin(), calls.end(), [drop](const CallInfo& c) { return c.remote_id == drop; }),
+                    calls.end());
+    }
+    return id;
+}
+
+void RecordCall(lua_State* L, int targetIdx, const std::string& method, int argStart, int argEnd, bool outgoing,
+                bool blocked)
+{
+    State& st = GetState();
+    if (st.paused)
+        return;
+    std::string class_name;
+    if (!Reflection::get_object_class_name(L, targetIdx, class_name))
+        return;
+    const std::string lowerClass = Lower(class_name);
+    if (lowerClass != "remoteevent" && lowerClass != "unreliableremoteevent" && lowerClass != "remotefunction" &&
+        lowerClass != "bindableevent" && lowerClass != "bindablefunction")
+        return;
+    uintptr_t address = 0;
+    if (lua_isuserdata(L, targetIdx))
+    {
+        void* ud = lua_touserdata(L, targetIdx);
+        if (ud && Reflection::can_read(reinterpret_cast<uintptr_t>(ud), sizeof(uintptr_t)))
+            address = *reinterpret_cast<uintptr_t*>(ud);
+    }
+    if (!address)
+        return;
+    std::string remoteName = ReadInstanceName(L, targetIdx);
+    std::string args = FormatArgs(L, argStart, argEnd);
+    std::string origin = CurrentOrigin(L);
+    const uint64_t now = GetTickCount64();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    const uint64_t rid = RegisterRemoteLocked(st, address, class_name, remoteName);
+    for (auto& r : st.remotes)
+        if (r.id == rid)
+        {
+            r.calls++;
+            r.last_tick = now;
+            break;
+        }
+    CallInfo call;
+    call.id = st.next_call_id++;
+    call.remote_id = rid;
+    call.tick = now;
+    call.outgoing = outgoing;
+    call.blocked = blocked;
+    call.method = method;
+    call.args = std::move(args);
+    call.origin = std::move(origin);
+    call.remote_class = class_name;
+    call.remote_name = remoteName;
+    st.calls.push_back(std::move(call));
+    if (st.calls.size() > 4000)
+        st.calls.pop_front();
+}
+} // namespace
+
+void RegisterLua(lua_State* L)
+{
+    if (!L)
+        return;
+    auto incoming = [](lua_State* LS) -> int
+    {
+        if (!lua_isuserdata(LS, 1) || !lua_isstring(LS, 2))
+            return 0;
+        size_t len = 0;
+        const char* method = lua_tolstring(LS, 2, &len);
+        if (method)
+            RecordCall(LS, 1, std::string(method, len), 3, lua_gettop(LS), false, false);
+        return 0;
+    };
+    lua_pushcclosure(L, incoming, "__orion_remote_spy_incoming", 0);
+    lua_setglobal(L, "__orion_remote_spy_incoming");
+    auto snapshot = [](lua_State* LS) -> int
+    {
+        std::vector<RemoteInfo> remotes;
+        std::vector<CallInfo> calls;
+        Snapshot(remotes, calls);
+        lua_newtable(LS);
+        lua_newtable(LS);
+        for (size_t i = 0; i < remotes.size(); ++i)
+        {
+            const auto& r = remotes[i];
+            lua_newtable(LS);
+            lua_pushinteger(LS, static_cast<lua_Integer>(r.id));
+            lua_setfield(LS, -2, "Id");
+            lua_pushinteger(LS, static_cast<lua_Integer>(r.address));
+            lua_setfield(LS, -2, "Address");
+            lua_pushstring(LS, r.class_name.c_str());
+            lua_setfield(LS, -2, "Class");
+            lua_pushstring(LS, r.name.c_str());
+            lua_setfield(LS, -2, "Name");
+            lua_pushboolean(LS, r.blocked ? 1 : 0);
+            lua_setfield(LS, -2, "Blocked");
+            lua_pushboolean(LS, r.ignored ? 1 : 0);
+            lua_setfield(LS, -2, "Ignored");
+            lua_pushinteger(LS, static_cast<lua_Integer>(r.calls));
+            lua_setfield(LS, -2, "Calls");
+            lua_rawseti(LS, -2, static_cast<lua_Integer>(i + 1));
+        }
+        lua_setfield(LS, -2, "Remotes");
+        lua_newtable(LS);
+        for (size_t i = 0; i < calls.size(); ++i)
+        {
+            const auto& c = calls[i];
+            lua_newtable(LS);
+            lua_pushinteger(LS, static_cast<lua_Integer>(c.id));
+            lua_setfield(LS, -2, "Id");
+            lua_pushinteger(LS, static_cast<lua_Integer>(c.remote_id));
+            lua_setfield(LS, -2, "RemoteId");
+            lua_pushboolean(LS, c.outgoing ? 1 : 0);
+            lua_setfield(LS, -2, "Outgoing");
+            lua_pushboolean(LS, c.blocked ? 1 : 0);
+            lua_setfield(LS, -2, "Blocked");
+            lua_pushstring(LS, c.method.c_str());
+            lua_setfield(LS, -2, "Method");
+            lua_pushstring(LS, c.args.c_str());
+            lua_setfield(LS, -2, "Args");
+            lua_pushstring(LS, c.origin.c_str());
+            lua_setfield(LS, -2, "Origin");
+            lua_pushstring(LS, c.remote_class.c_str());
+            lua_setfield(LS, -2, "RemoteClass");
+            lua_pushstring(LS, c.remote_name.c_str());
+            lua_setfield(LS, -2, "RemoteName");
+            lua_rawseti(LS, -2, static_cast<lua_Integer>(i + 1));
+        }
+        lua_setfield(LS, -2, "Calls");
+        return 1;
+    };
+    lua_pushcclosure(L, snapshot, "__orion_remote_spy_snapshot", 0);
+    lua_setglobal(L, "__orion_remote_spy_snapshot");
+}
+
+bool HandleOutgoingCall(lua_State* L, int targetIdx, std::string_view method, int argStart, int argEnd)
+{
+    if (!L || !lua_isuserdata(L, targetIdx))
+        return false;
+    const std::string lower = Lower(method);
+    if (lower != "fireserver" && lower != "invokeserver" && lower != "fire" && lower != "invoke")
+        return false;
+    std::string class_name;
+    if (!Reflection::get_object_class_name(L, targetIdx, class_name))
+        return false;
+    const std::string lowerClass = Lower(class_name);
+    if (lowerClass != "remoteevent" && lowerClass != "unreliableremoteevent" && lowerClass != "remotefunction" &&
+        lowerClass != "bindableevent" && lowerClass != "bindablefunction")
+        return false;
+    uintptr_t address = 0;
+    if (lua_isuserdata(L, targetIdx))
+    {
+        void* ud = lua_touserdata(L, targetIdx);
+        if (ud && Reflection::can_read(reinterpret_cast<uintptr_t>(ud), sizeof(uintptr_t)))
+            address = *reinterpret_cast<uintptr_t*>(ud);
+    }
+    if (!address)
+        return false;
+    bool ignored = false;
+    bool blocked = false;
+    {
+        State& st = GetState();
+        std::lock_guard<std::mutex> lock(st.mutex);
+        auto it = st.remote_by_address.find(address);
+        if (it != st.remote_by_address.end())
+        {
+            for (auto& r : st.remotes)
+                if (r.id == it->second)
+                {
+                    ignored = r.ignored;
+                    blocked = r.blocked;
+                    break;
+                }
+        }
+    }
+    if (ignored)
+        return false;
+    if (blocked)
+    {
+        RecordCall(L, targetIdx, std::string(method), argStart, argEnd, true, true);
+        return true;
+    }
+    RecordCall(L, targetIdx, std::string(method), argStart, argEnd, true, false);
+    return false;
+}
+
+void Tick(lua_State* L)
+{
+    if (!L)
+        return;
+    State& st = GetState();
+    const uint64_t generation = Shared::StateGeneration.load(std::memory_order_acquire);
+    if (st.watcher_installed && st.watcher_generation == generation && st.watcher_lua == L)
+        return;
+    const std::string& source = EmbeddedScripts::Get(EmbeddedScripts::Id::RemoteSpyWatcher);
+    if (st.watcher_installed && st.watcher_generation == generation)
+        return;
+    st.watcher_installed = true;
+    st.watcher_generation = generation;
+    st.watcher_lua = L;
+    std::string bytecode = Execution::CompileScript(source);
+    if (!bytecode.empty())
+    {
+        if (luau_load(L, "=RemoteSpyWatcher", bytecode.data(), bytecode.size(), 0) == LUA_OK)
+        {
+            if (lua_pcall(L, 0, 0, 0) != LUA_OK)
+                lua_pop(L, 1);
+        }
+        else
+            lua_pop(L, 1);
+    }
+}
+
+void Snapshot(std::vector<RemoteInfo>& remotes, std::vector<CallInfo>& calls)
+{
+    State& st = GetState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    remotes = st.remotes;
+    calls.assign(st.calls.begin(), st.calls.end());
+}
+
+void Clear()
+{
+    State& st = GetState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    st.remotes.clear();
+    st.remote_by_address.clear();
+    st.calls.clear();
+}
+
+void SetRemoteBlocked(uint64_t id, bool blocked)
+{
+    State& st = GetState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    for (auto& r : st.remotes)
+        if (r.id == id)
+            r.blocked = blocked;
+}
+
+void SetRemoteIgnored(uint64_t id, bool ignored)
+{
+    State& st = GetState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    for (auto& r : st.remotes)
+        if (r.id == id)
+            r.ignored = ignored;
+}
+
+void SetPaused(bool paused)
+{
+    State& st = GetState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    st.paused = paused;
+}
+
+bool IsPaused()
+{
+    State& st = GetState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    return st.paused;
+}
+
+std::string FormatCallForCopy(const CallInfo& call)
+{
+    std::string out = call.method;
+    out += "(";
+    out += call.args;
+    out += ")";
+    if (!call.origin.empty())
+    {
+        out += " -- ";
+        out += call.origin;
+    }
+    return out;
+}
+} // namespace RemoteSpy

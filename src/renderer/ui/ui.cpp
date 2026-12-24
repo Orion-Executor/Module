@@ -15,6 +15,7 @@
 #include "core/module_info.hpp"
 #include "core/roblox/offsets/client.hpp"
 #include "core/saveinstance_config.hpp"
+#include "core/remotespy/remotespy.hpp"
 #include "core/scheduler/scheduler.hpp"
 #include "core/updater/updater.hpp"
 #include "renderer/anti_afk.hpp"
@@ -6139,26 +6140,26 @@ void module::core::graphics::ui::c_ui::draw()
                             kTextSecondary, ModuleInfo::ExecutorName);
 
                 // Center navigation: rounded segmented pill bar (matches external UI).
-                const char* nav_labels[5] = {"Editor", "Console", "Scripts", "Explorer", "Settings"};
-                const int nav_views[5] = {0, 1, 3, 5, 2};
+                const char* nav_labels[6] = {"Editor", "Console", "Scripts", "Explorer", "Remote Spy", "Settings"};
+                const int nav_views[6] = {0, 1, 3, 5, 6, 2};
                 const float nav_gap = 1.0f * scale;
                 const float nav_bar_pad = 3.0f * scale;
                 const float nav_bar_h = 34.0f * scale;
                 const float nav_btn_h = nav_bar_h - nav_bar_pad * 2.0f;
                 const float nav_y = origin.y + (topbar_h - nav_bar_h) * 0.5f;
-                float nav_w[5];
-                float nav_starts[5];
+                float nav_w[6];
+                float nav_starts[6];
                 float nav_inner = 0.0f;
-                for (int i = 0; i < 5; ++i)
+                for (int i = 0; i < 6; ++i)
                 {
                     nav_w[i] = nav_btn_width(nav_labels[i], scale);
                     nav_inner += nav_w[i];
                 }
-                nav_inner += nav_gap * 4.0f;
+                nav_inner += nav_gap * 5.0f;
                 const float nav_x = origin.x + (size.x - nav_inner) * 0.5f;
                 {
                     float cx = nav_x;
-                    for (int i = 0; i < 5; ++i)
+                    for (int i = 0; i < 6; ++i)
                     {
                         nav_starts[i] = cx;
                         cx += nav_w[i] + nav_gap;
@@ -6173,7 +6174,7 @@ void module::core::graphics::ui::c_ui::draw()
 
                 float target_off = 0.0f;
                 float target_w = nav_w[0];
-                for (int i = 0; i < 5; ++i)
+                for (int i = 0; i < 6; ++i)
                 {
                     if (nav_views[i] == active_view)
                     {
@@ -8245,6 +8246,189 @@ void module::core::graphics::ui::c_ui::draw()
                         y += 24.0f * scale;
                         SetCursorScreenPos(ImVec2(s_org.x, y));
                         Dummy(ImVec2(1.0f, 1.0f));
+                    }
+                    EndChild();
+                    PopStyleVar();
+                }
+                else if (active_view == 6)
+                {
+                    static int spy_selected_remote = 0;
+                    static uint64_t spy_selected_call = 0;
+                    static char spy_filter[128] = "";
+                    static int spy_direction = 0;
+                    static bool spy_paused = false;
+                    static double spy_last_snapshot = 0.0;
+                    static std::vector<RemoteSpy::RemoteInfo> spy_remotes;
+                    static std::vector<RemoteSpy::CallInfo> spy_calls;
+                    const double now_sec = ImGui::GetTime();
+                    if (now_sec - spy_last_snapshot >= 0.1)
+                    {
+                        spy_last_snapshot = now_sec;
+                        RemoteSpy::Snapshot(spy_remotes, spy_calls);
+                    }
+                    const float pad = 14.0f * scale;
+                    const float bar_h = 56.0f * scale;
+                    const float left_w = ImMin(280.0f * scale, main_w * 0.34f);
+                    const float area_y = m_org.y + bar_h;
+                    const float area_h = body_h - bar_h;
+                    SetCursorScreenPos(ImVec2(m_org.x + pad, m_org.y + 10.0f * scale));
+                    PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * scale);
+                    PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * scale, 6.0f * scale));
+                    PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.039f, 0.039f, 0.039f, 1.0f));
+                    PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.102f, 0.102f, 0.102f, 1.0f));
+                    PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.141f, 0.141f, 0.141f, 1.0f));
+                    SetNextItemWidth(ImMin(220.0f * scale, left_w - 14.0f * scale));
+                    InputTextWithHint("##rspy_filter", "Filter remotes...", spy_filter, sizeof(spy_filter));
+                    SetCursorScreenPos(ImVec2(m_org.x + pad + ImMin(220.0f * scale, left_w - 14.0f * scale) + 8.0f * scale, m_org.y + 10.0f * scale));
+                    SetNextItemWidth(140.0f * scale);
+                    const char* dir_labels[3] = {"All calls", "Outgoing", "Incoming"};
+                    if (BeginCombo("##rspy_dir", dir_labels[spy_direction]))
+                    {
+                        for (int i = 0; i < 3; ++i)
+                            if (Selectable(dir_labels[i], spy_direction == i))
+                                spy_direction = i;
+                        EndCombo();
+                    }
+                    PopStyleColor(3);
+                    PopStyleVar(2);
+                    const float clear_w = chip_btn_width("Clear", scale);
+                    const float pause_w = chip_btn_width(spy_paused ? "Resume" : "Pause", scale);
+                    float rx = m_org.x + main_w - pad - clear_w;
+                    SetCursorScreenPos(ImVec2(rx, m_org.y + 10.0f * scale));
+                    if (chip_btn("##rspy_clear", "Clear", scale))
+                    {
+                        RemoteSpy::Clear();
+                        spy_selected_remote = 0;
+                        spy_selected_call = 0;
+                        spy_remotes.clear();
+                        spy_calls.clear();
+                    }
+                    rx -= pause_w + 8.0f * scale;
+                    SetCursorScreenPos(ImVec2(rx, m_org.y + 10.0f * scale));
+                    if (chip_btn("##rspy_pause", spy_paused ? "Resume" : "Pause", scale))
+                    {
+                        spy_paused = !spy_paused;
+                        RemoteSpy::SetPaused(spy_paused);
+                    }
+                    mdl->AddLine(ImVec2(m_org.x + 1.0f, m_org.y + bar_h - 0.5f),
+                                 ImVec2(m_org.x + main_w - 1.0f, m_org.y + bar_h - 0.5f), kBorder, 1.0f);
+                    const auto contains = [](const std::string& value, const std::string& needle) -> bool
+                    {
+                        if (needle.empty()) return true;
+                        std::string a = value, b = needle;
+                        for (auto& c : a) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                        for (auto& c : b) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                        return a.find(b) != std::string::npos;
+                    };
+                    SetCursorScreenPos(ImVec2(m_org.x, area_y));
+                    PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * scale, 10.0f * scale));
+                    if (BeginChild("##rspy_left", ImVec2(left_w, area_h), true))
+                    {
+                        TextDisabled("Remote instances (%d)", static_cast<int>(spy_remotes.size()));
+                        for (const auto& r : spy_remotes)
+                        {
+                            if (spy_filter[0] && !contains(r.name, spy_filter) && !contains(r.class_name, spy_filter))
+                                continue;
+                            char label[256];
+                            snprintf(label, sizeof(label), "%s  [%s]  (%llu)", r.name.empty() ? "(unnamed)" : r.name.c_str(),
+                                     r.class_name.c_str(), static_cast<unsigned long long>(r.calls));
+                            if (Selectable(label, spy_selected_remote == static_cast<int>(r.id)))
+                                spy_selected_remote = static_cast<int>(r.id);
+                            if (IsItemHovered())
+                                SetTooltip("%s [%s] address=%p", r.name.c_str(), r.class_name.c_str(),
+                                           reinterpret_cast<void*>(r.address));
+                        }
+                    }
+                    EndChild();
+                    PopStyleVar();
+                    SetCursorScreenPos(ImVec2(m_org.x + left_w, area_y));
+                    PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f * scale, 10.0f * scale));
+                    if (BeginChild("##rspy_right", ImVec2(main_w - left_w, area_h), true))
+                    {
+                        bool has_selected = false;
+                        RemoteSpy::RemoteInfo selected;
+                        for (const auto& r : spy_remotes)
+                            if (static_cast<int>(r.id) == spy_selected_remote)
+                            {
+                                selected = r;
+                                has_selected = true;
+                                break;
+                            }
+                        if (has_selected)
+                        {
+                            Text("%s  [%s]", selected.name.c_str(), selected.class_name.c_str());
+                            SameLine(0.0f, 12.0f * scale);
+                            if (Button(selected.blocked ? "Unblock" : "Block", ImVec2(84.0f * scale, 24.0f * scale)))
+                                RemoteSpy::SetRemoteBlocked(selected.id, !selected.blocked);
+                            SameLine(0.0f, 6.0f * scale);
+                            if (Button(selected.ignored ? "Unignore" : "Ignore", ImVec2(84.0f * scale, 24.0f * scale)))
+                                RemoteSpy::SetRemoteIgnored(selected.id, !selected.ignored);
+                            SameLine(0.0f, 12.0f * scale);
+                            TextDisabled("calls: %llu", static_cast<unsigned long long>(selected.calls));
+                            Separator();
+                        }
+                        else
+                        {
+                            TextDisabled("Select a remote on the left");
+                            Separator();
+                        }
+                        if (BeginTable("##rspy_table", 5,
+                                       ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
+                                           ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
+                                       ImVec2(0.0f, 0.0f)))
+                        {
+                            TableSetupColumn("Time", ImGuiTableColumnFlags_WidthFixed, 70.0f * scale);
+                            TableSetupColumn("Dir", ImGuiTableColumnFlags_WidthFixed, 54.0f * scale);
+                            TableSetupColumn("Method", ImGuiTableColumnFlags_WidthFixed, 110.0f * scale);
+                            TableSetupColumn("Arguments", ImGuiTableColumnFlags_WidthStretch);
+                            TableSetupColumn("Origin", ImGuiTableColumnFlags_WidthFixed, 150.0f * scale);
+                            TableHeadersRow();
+                            for (const auto& c : spy_calls)
+                            {
+                                if (has_selected && c.remote_id != selected.id)
+                                    continue;
+                                if (spy_direction == 1 && !c.outgoing)
+                                    continue;
+                                if (spy_direction == 2 && c.outgoing)
+                                    continue;
+                                if (spy_filter[0] && !contains(c.args, spy_filter) && !contains(c.method, spy_filter) &&
+                                    !contains(c.remote_name, spy_filter))
+                                    continue;
+                                TableNextRow();
+                                TableSetColumnIndex(0);
+                                char time_buf[32];
+                                snprintf(time_buf, sizeof(time_buf), "%llums",
+                                         static_cast<unsigned long long>(c.tick % 1000000));
+                                char row_id[64];
+                                snprintf(row_id, sizeof(row_id), "##rspy_%llu", static_cast<unsigned long long>(c.id));
+                                if (Selectable(row_id, spy_selected_call == c.id, ImGuiSelectableFlags_SpanAllColumns))
+                                    spy_selected_call = c.id;
+                                SameLine(0.0f, 0.0f);
+                                TextUnformatted(time_buf);
+                                TableSetColumnIndex(1);
+                                TextUnformatted(c.blocked ? "BLOCK" : (c.outgoing ? "OUT" : "IN"));
+                                TableSetColumnIndex(2);
+                                TextUnformatted(c.method.c_str());
+                                TableSetColumnIndex(3);
+                                TextUnformatted(c.args.c_str());
+                                TableSetColumnIndex(4);
+                                TextUnformatted(c.origin.c_str());
+                            }
+                            EndTable();
+                        }
+                        if (spy_selected_call != 0)
+                        {
+                            for (const auto& c : spy_calls)
+                                if (c.id == spy_selected_call)
+                                {
+                                    Separator();
+                                    if (Button("Copy call", ImVec2(100.0f * scale, 24.0f * scale)))
+                                        SetClipboardText(RemoteSpy::FormatCallForCopy(c).c_str());
+                                    SameLine();
+                                    TextWrapped("%s(%s)", c.method.c_str(), c.args.c_str());
+                                    break;
+                                }
+                        }
                     }
                     EndChild();
                     PopStyleVar();

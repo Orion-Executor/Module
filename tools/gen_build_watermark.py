@@ -55,6 +55,7 @@ SCRIPTS = [
     ("BridgeExplorerProps", "bridge_explorer_props.lua"),
     ("BridgeExplorerSetProp", "bridge_explorer_set_prop.lua"),
     ("BridgeExplorerDelete", "bridge_explorer_delete.lua"),
+    ("RemoteSpyWatcher", "remote_spy_watcher.lua"),
 ]
 
 

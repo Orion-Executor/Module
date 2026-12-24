@@ -21,6 +21,7 @@
 #include "core/execution/execution.hpp"
 #include "core/features/feature_gates.hpp"
 #include "core/globals.hpp"
+#include "core/remotespy/remotespy.hpp"
 #include "core/instances/instance_manager.hpp"
 #include "core/roblox/security/xorstr.hpp"
 #include "core/roblox/version_guard.hpp"
@@ -1204,6 +1205,7 @@ static bool ExecuteGameImpl()
                              task_scheduler::GetJobByTypeName(ClientOffsets::RakNet::JobNameRecv, 0));
         Raknet::ProcessCallbacks(Shared::ExploitThread);
     }
+    RemoteSpy::Tick(Shared::ExploitThread);
     g_StepPhase.store("Yielding::RunYield", std::memory_order_release);
     Yielding::RunYield();
     g_StepPhase.store("ExecuteGameImpl_done", std::memory_order_release);
