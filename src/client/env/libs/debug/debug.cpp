@@ -585,6 +585,7 @@ int debug_setconstant(lua_State* L)
         return 0;
     }
     setobj2s(L, k, luaA_toobject(L, 3));
+    luaC_barrier(L, p, k);
     return 0;
 }
 int debug_getprotos(lua_State* L)
@@ -607,7 +608,9 @@ int debug_getprotos(lua_State* L)
     if (!p)
         luaL_argerror(L, 1, ("invalid Lua function"));
 
-    const int ownerIdx = 1; // absolute slot holding the owning function/proxy
+    int ownerIdx = 1; // absolute slot holding the owning function/proxy
+    if (!is_proto_proxy(L, 1) && lua_isnumber(L, 1))
+        ownerIdx = lua_gettop(L);
 
     lua_createtable(L, p->sizep, 0);
     if (!active)
@@ -628,6 +631,7 @@ int debug_getprotos(lua_State* L)
             Proto* proto = p->p[i];
             if (!proto)
                 continue;
+            lua_rawcheckstack(L, 2);
             Closure* pcl = luaF_newLclosure(L, proto->nups, Func ? Func->env : L->gt, proto);
             luaC_threadbarrier(L);
             setclvalue(L, L->top, pcl);
@@ -997,6 +1001,7 @@ int debug_setstack(lua_State* L)
         luaL_argerror(L, arg + 3, ("invalid value"));
     }
     setobj2s(target, slot, new_value);
+    luaC_threadbarrier(target);
     return 0;
 }
 int debug_getinfo(lua_State* L)
@@ -1186,7 +1191,10 @@ int debug_setinfo(lua_State* L)
         size_t len = 0;
         const char* src = luaL_checklstring(L, -1, &len);
         if (src && len > 0)
+        {
             p->source = luaS_newlstr(L, src, len);
+            luaC_objbarrier(L, p, p->source);
+        }
         modified = 1;
     }
     lua_pop(L, 1);
@@ -1212,7 +1220,10 @@ int debug_setinfo(lua_State* L)
         size_t len = 0;
         const char* name = luaL_checklstring(L, -1, &len);
         if (name && len > 0)
+        {
             p->debugname = luaS_newlstr(L, name, len);
+            luaC_objbarrier(L, p, p->debugname);
+        }
         modified = 1;
     }
     lua_pop(L, 1);
@@ -1243,12 +1254,22 @@ int debug_getcallstack(lua_State* L)
     lua_State* target = L;
     if (lua_isthread(L, 1))
         target = lua_tothread(L, 1);
+    if (!target || target->global != L->global)
+    {
+        lua_newtable(L);
+        return 1;
+    }
     lua_newtable(L);
     int outIdx = 1;
     lua_Debug ar;
-    for (int level = (target == L ? 1 : 0); lua_getinfo(target, level, "fnls", &ar); ++level)
+    for (int level = (target == L ? 1 : 0); lua_checkstack(target, 2) && lua_getinfo(target, level, "fnls", &ar);
+         ++level)
     {
-
+        if (!lua_checkstack(L, 4))
+        {
+            lua_pop(target, 1);
+            break;
+        }
         // "f" pushes the function onto target's stack
         if (target != L)
             lua_xmove(target, L, 1);
