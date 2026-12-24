@@ -3,8 +3,8 @@
 #include "client/env/libs/drawing/drawing.hpp"
 #include "core/diagnostics/log.hpp"
 
-#include <objbase.h>
 #include <gdiplus.h>
+#include <objbase.h>
 
 #include <algorithm>
 #include <cmath>

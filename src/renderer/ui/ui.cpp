@@ -13,9 +13,9 @@
 #include "core/instances/instance_manager.hpp"
 #include "core/mcp/mcp_server.hpp"
 #include "core/module_info.hpp"
+#include "core/remotespy/remotespy.hpp"
 #include "core/roblox/offsets/client.hpp"
 #include "core/saveinstance_config.hpp"
-#include "core/remotespy/remotespy.hpp"
 #include "core/scheduler/scheduler.hpp"
 #include "core/updater/updater.hpp"
 #include "renderer/anti_afk.hpp"
@@ -8279,7 +8279,9 @@ void module::core::graphics::ui::c_ui::draw()
                     PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.141f, 0.141f, 0.141f, 1.0f));
                     SetNextItemWidth(ImMin(220.0f * scale, left_w - 14.0f * scale));
                     InputTextWithHint("##rspy_filter", "Filter remotes...", spy_filter, sizeof(spy_filter));
-                    SetCursorScreenPos(ImVec2(m_org.x + pad + ImMin(220.0f * scale, left_w - 14.0f * scale) + 8.0f * scale, m_org.y + 10.0f * scale));
+                    SetCursorScreenPos(
+                        ImVec2(m_org.x + pad + ImMin(220.0f * scale, left_w - 14.0f * scale) + 8.0f * scale,
+                               m_org.y + 10.0f * scale));
                     SetNextItemWidth(140.0f * scale);
                     const char* dir_labels[3] = {"All calls", "Outgoing", "Incoming"};
                     if (BeginCombo("##rspy_dir", dir_labels[spy_direction]))
@@ -8314,10 +8316,13 @@ void module::core::graphics::ui::c_ui::draw()
                                  ImVec2(m_org.x + main_w - 1.0f, m_org.y + bar_h - 0.5f), kBorder, 1.0f);
                     const auto contains = [](const std::string& value, const std::string& needle) -> bool
                     {
-                        if (needle.empty()) return true;
+                        if (needle.empty())
+                            return true;
                         std::string a = value, b = needle;
-                        for (auto& c : a) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                        for (auto& c : b) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                        for (auto& c : a)
+                            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                        for (auto& c : b)
+                            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
                         return a.find(b) != std::string::npos;
                     };
                     SetCursorScreenPos(ImVec2(m_org.x, area_y));
@@ -8330,8 +8335,9 @@ void module::core::graphics::ui::c_ui::draw()
                             if (spy_filter[0] && !contains(r.name, spy_filter) && !contains(r.class_name, spy_filter))
                                 continue;
                             char label[256];
-                            snprintf(label, sizeof(label), "%s  [%s]  (%llu)", r.name.empty() ? "(unnamed)" : r.name.c_str(),
-                                     r.class_name.c_str(), static_cast<unsigned long long>(r.calls));
+                            snprintf(label, sizeof(label), "%s  [%s]  (%llu)",
+                                     r.name.empty() ? "(unnamed)" : r.name.c_str(), r.class_name.c_str(),
+                                     static_cast<unsigned long long>(r.calls));
                             if (Selectable(label, spy_selected_remote == static_cast<int>(r.id)))
                                 spy_selected_remote = static_cast<int>(r.id);
                             if (IsItemHovered())
@@ -8373,8 +8379,8 @@ void module::core::graphics::ui::c_ui::draw()
                             Separator();
                         }
                         if (BeginTable("##rspy_table", 5,
-                                       ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
-                                           ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
+                                       ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
+                                           ImGuiTableFlags_Resizable,
                                        ImVec2(0.0f, 0.0f)))
                         {
                             TableSetupColumn("Time", ImGuiTableColumnFlags_WidthFixed, 70.0f * scale);

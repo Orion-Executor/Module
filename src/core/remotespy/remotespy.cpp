@@ -100,7 +100,8 @@ void AppendTruncated(std::string& out, const std::string& value, size_t max_len)
     out += "...";
 }
 
-void FormatValue(lua_State* L, int idx, int depth, std::unordered_set<const void*>& seen, std::string& out, size_t max_len);
+void FormatValue(lua_State* L, int idx, int depth, std::unordered_set<const void*>& seen, std::string& out,
+                 size_t max_len);
 
 void FormatTable(lua_State* L, int idx, int depth, std::unordered_set<const void*>& seen, std::string& out,
                  size_t max_len)
@@ -263,8 +264,9 @@ uint64_t RegisterRemoteLocked(State& st, uintptr_t address, const std::string& c
         st.remote_by_address.erase(st.remotes.front().address);
         st.remotes.erase(st.remotes.begin());
         auto& calls = st.calls;
-        calls.erase(std::remove_if(calls.begin(), calls.end(), [drop](const CallInfo& c) { return c.remote_id == drop; }),
-                    calls.end());
+        calls.erase(
+            std::remove_if(calls.begin(), calls.end(), [drop](const CallInfo& c) { return c.remote_id == drop; }),
+            calls.end());
     }
     return id;
 }
