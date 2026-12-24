@@ -374,7 +374,11 @@ void RegisterLua(lua_State* L)
                 auto it = st.remote_by_address.find(addr);
                 if (it != st.remote_by_address.end())
                     for (const auto& r : st.remotes)
-                        if (r.id == it->second) { blocked = r.blocked; break; }
+                        if (r.id == it->second)
+                        {
+                            blocked = r.blocked;
+                            break;
+                        }
             }
         }
         if (method)
@@ -678,11 +682,16 @@ static std::string HtmlEscape(const std::string& s)
     std::string out;
     for (char c : s)
     {
-        if (c == '&') out += "&amp;";
-        else if (c == '<') out += "&lt;";
-        else if (c == '>') out += "&gt;";
-        else if (c == '"') out += "&quot;";
-        else out.push_back(c);
+        if (c == '&')
+            out += "&amp;";
+        else if (c == '<')
+            out += "&lt;";
+        else if (c == '>')
+            out += "&gt;";
+        else if (c == '"')
+            out += "&quot;";
+        else
+            out.push_back(c);
     }
     return out;
 }
@@ -692,12 +701,13 @@ std::string BuildHtml()
     std::vector<RemoteInfo> remotes;
     std::vector<CallInfo> calls;
     Snapshot(remotes, calls);
-    std::string out = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Orion Remote Spy</title>"
-                      "<style>body{background:#0b0b0d;color:#e6e6e6;font:13px Consolas,monospace;padding:16px}"
-                      "table{border-collapse:collapse;width:100%}td,th{border:1px solid #333;padding:4px 8px;text-align:left}"
-                      "th{background:#17171b}tr:nth-child(even){background:#111115}</style></head><body>"
-                      "<h2>Orion Remote Spy</h2><table><tr><th>Dir</th><th>Remote</th><th>Class</th><th>Method</th>"
-                      "<th>Arguments</th><th>Origin</th><th>Blocked</th></tr>";
+    std::string out =
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Orion Remote Spy</title>"
+        "<style>body{background:#0b0b0d;color:#e6e6e6;font:13px Consolas,monospace;padding:16px}"
+        "table{border-collapse:collapse;width:100%}td,th{border:1px solid #333;padding:4px 8px;text-align:left}"
+        "th{background:#17171b}tr:nth-child(even){background:#111115}</style></head><body>"
+        "<h2>Orion Remote Spy</h2><table><tr><th>Dir</th><th>Remote</th><th>Class</th><th>Method</th>"
+        "<th>Arguments</th><th>Origin</th><th>Blocked</th></tr>";
     for (const auto& c : calls)
     {
         out += "<tr><td>" + std::string(c.outgoing ? "OUT" : "IN") + "</td><td>" + HtmlEscape(c.remote_name) +
