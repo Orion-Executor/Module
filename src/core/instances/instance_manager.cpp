@@ -321,7 +321,15 @@ uint64_t ParseHex64(const std::string& text)
     if (text.empty())
         return 0;
     size_t consumed = 0;
-    const unsigned long long value = std::stoull(text, &consumed, 16);
+    unsigned long long value = 0;
+    try
+    {
+        value = std::stoull(text, &consumed, 16);
+    }
+    catch (const std::exception&)
+    {
+        return 0;
+    }
     if (consumed != text.size())
         return 0;
     return static_cast<uint64_t>(value);
@@ -332,7 +340,15 @@ uint64_t ParseDec64(const std::string& text)
     if (text.empty())
         return 0;
     size_t consumed = 0;
-    const unsigned long long value = std::stoull(text, &consumed, 10);
+    unsigned long long value = 0;
+    try
+    {
+        value = std::stoull(text, &consumed, 10);
+    }
+    catch (const std::exception&)
+    {
+        return 0;
+    }
     if (consumed != text.size())
         return 0;
     return static_cast<uint64_t>(value);
