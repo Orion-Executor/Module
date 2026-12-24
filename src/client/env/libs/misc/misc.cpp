@@ -178,7 +178,10 @@ int GetObjects(lua_State* L)
         return 0;
     }
     if (lua_type(L, -1) == LUA_TSTRING)
-        luaL_error(L, lua_tostring(L, -1));
+    {
+        const char* message = lua_tostring(L, -1);
+        luaL_error(L, "%s", message ? message : "LoadLocalAsset failed");
+    }
     lua_createtable(L, 1, NULL);
     lua_pushvalue(L, -2);
     lua_rawseti(L, -2, 1);
