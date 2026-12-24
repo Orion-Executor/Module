@@ -1047,6 +1047,27 @@ static void EnsurePreloadAsyncHooked(Closure* cl)
     }
 }
 
+static int GuardedServiceLookup(lua_State* L)
+{
+    if (is_executor_state(L) && lua_isstring(L, 2))
+    {
+        size_t len = 0;
+        const char* str = lua_tolstring(L, 2, &len);
+        std::string scratch;
+        const std::string_view name = str ? sanitize_key_view(str, len, scratch) : std::string_view{};
+        if (IsBlockedService(name))
+        {
+            luaL_error(L, "attempt to access blocked service '%.*s'", static_cast<int>(name.size()), name.data());
+            return 0;
+        }
+    }
+    const int nargs = lua_gettop(L);
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, nargs, LUA_MULTRET);
+    return lua_gettop(L);
+}
+
 int index_hook(lua_State* L)
 {
     sync_executor_tls_capabilities(L);
@@ -1120,6 +1141,16 @@ int index_hook(lua_State* L)
     }
 
     const char* keyCStr = scratch.empty() ? key.data() : scratch.c_str();
+    if (key == "GetService" || key == "FindService")
+    {
+        const int n = original_index(L);
+        if (n == 1 && lua_isfunction(L, -1))
+        {
+            lua_pushcclosure(L, GuardedServiceLookup, "GetService", 1);
+            return 1;
+        }
+        return n;
+    }
     if (Reflection::try_push_overridden_property(L, 1, keyCStr))
         return 1;
     Reflection::ScopedScriptable scopedScriptable(L, 1, keyCStr);
