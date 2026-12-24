@@ -359,6 +359,19 @@ class c_ui
     static void draw();
     static void draw_lua_ui();
 
+    // D3D11 shader resource view of the blurred game back buffer (quarter-res),
+    // filled each frame by hk_present while the main panel is visible/fading.
+    static inline void* backdrop_blur_texture = nullptr;
+    // D3D11 shader resource view of the LocalPlayer's Roblox headshot (loaded
+    // asynchronously via thumbnails.roblox.com).
+    static inline void* localplayer_avatar_texture = nullptr;
+    // Re-applies palette, ImGuiStyle and Monaco theme after a theme change.
+    static void apply_blaze_style();
+    // Screen-space rect + DPI scale of the main panel, published each frame so
+    // notifications can anchor inside the content panel (bottom-left).
+    static inline ImVec2 window_pos = ImVec2(0.0f, 0.0f);
+    static inline ImVec2 window_size = ImVec2(0.0f, 0.0f);
+    static inline float ui_dpi_scale = 1.0f;
     // D3D11 shader resource view of the Solar icon atlas, filled in by the
     // renderer once the device exists.
     static inline void* icon_atlas = nullptr;

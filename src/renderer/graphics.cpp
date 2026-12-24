@@ -7,9 +7,11 @@
 #include "core/features/feature_gates.hpp"
 #include "core/scheduler/scheduler.hpp"
 #include "renderer/render_chain.hpp"
+#include "renderer/ui/blaze_theme.hpp"
 #include "renderer/ui/monaco_host.hpp"
 #include "renderer/ui/ui.hpp"
 
+#include <d3dcompiler.h>
 #include <imgui/addons/imgui_notify.h>
 #include <intrin.h>
 #include <tlhelp32.h>
@@ -23,6 +25,7 @@
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "d3dcompiler.lib")
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 
@@ -380,6 +383,300 @@ void module::core::graphics::c_graphics::initialize()
     LOGF("Graphics", "Renderer initialized with the current RenderView offsets");
 }
 
+void* module::core::graphics::upload_image_memory(const void* data, size_t size, int* out_w, int* out_h)
+{
+    return upload_drawing_image(data, size, out_w, out_h);
+}
+
+namespace
+{
+// ── Frosted glass backdrop blur pipeline (quarter-res separable Gaussian) ──
+struct BlurPipeline
+{
+    ID3D11Texture2D* bb_copy = nullptr;
+    ID3D11ShaderResourceView* bb_srv = nullptr;
+    DXGI_FORMAT bb_format = DXGI_FORMAT_UNKNOWN;
+    ID3D11Texture2D* tex_a = nullptr;
+    ID3D11ShaderResourceView* srv_a = nullptr;
+    ID3D11RenderTargetView* rtv_a = nullptr;
+    ID3D11Texture2D* tex_b = nullptr;
+    ID3D11ShaderResourceView* srv_b = nullptr;
+    ID3D11RenderTargetView* rtv_b = nullptr;
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* ps = nullptr;
+    ID3D11SamplerState* sampler = nullptr;
+    ID3D11BlendState* blend = nullptr;
+    ID3D11RasterizerState* raster = nullptr;
+    ID3D11DepthStencilState* depth = nullptr;
+    ID3D11Buffer* cb = nullptr;
+    UINT w = 0;
+    UINT h = 0;
+    bool ready = false;
+};
+BlurPipeline g_blur;
+
+void release_blur_pipeline()
+{
+    auto rel = [](auto*& p)
+    {
+        if (p)
+        {
+            p->Release();
+            p = nullptr;
+        }
+    };
+    rel(g_blur.bb_copy);
+    rel(g_blur.bb_srv);
+    rel(g_blur.tex_a);
+    rel(g_blur.srv_a);
+    rel(g_blur.rtv_a);
+    rel(g_blur.tex_b);
+    rel(g_blur.srv_b);
+    rel(g_blur.rtv_b);
+    rel(g_blur.vs);
+    rel(g_blur.ps);
+    rel(g_blur.sampler);
+    rel(g_blur.blend);
+    rel(g_blur.raster);
+    rel(g_blur.depth);
+    rel(g_blur.cb);
+    g_blur.w = 0;
+    g_blur.h = 0;
+    g_blur.bb_format = DXGI_FORMAT_UNKNOWN;
+    g_blur.ready = false;
+}
+
+bool ensure_blur_pipeline(ID3D11Device* device, UINT w, UINT h, DXGI_FORMAT bb_format)
+{
+    if (!device || w < 8 || h < 8)
+        return false;
+    if (g_blur.ready && g_blur.w == w && g_blur.h == h && g_blur.bb_format == bb_format)
+        return true;
+    release_blur_pipeline();
+    g_blur.w = w;
+    g_blur.h = h;
+    g_blur.bb_format = bb_format;
+    const UINT qw = (w + 3) / 4;
+    const UINT qh = (h + 3) / 4;
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = bb_format;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(device->CreateTexture2D(&td, nullptr, &g_blur.bb_copy)) ||
+        FAILED(device->CreateShaderResourceView(g_blur.bb_copy, nullptr, &g_blur.bb_srv)))
+    {
+        release_blur_pipeline();
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC qt = td;
+    qt.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    qt.Width = qw;
+    qt.Height = qh;
+    qt.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    for (int i = 0; i < 2; ++i)
+    {
+        ID3D11Texture2D* tex = nullptr;
+        ID3D11ShaderResourceView* srv = nullptr;
+        ID3D11RenderTargetView* rtv = nullptr;
+        if (FAILED(device->CreateTexture2D(&qt, nullptr, &tex)) ||
+            FAILED(device->CreateShaderResourceView(tex, nullptr, &srv)) ||
+            FAILED(device->CreateRenderTargetView(tex, nullptr, &rtv)))
+        {
+            if (tex)
+                tex->Release();
+            if (srv)
+                srv->Release();
+            if (rtv)
+                rtv->Release();
+            release_blur_pipeline();
+            return false;
+        }
+        if (i == 0)
+        {
+            g_blur.tex_a = tex;
+            g_blur.srv_a = srv;
+            g_blur.rtv_a = rtv;
+        }
+        else
+        {
+            g_blur.tex_b = tex;
+            g_blur.srv_b = srv;
+            g_blur.rtv_b = rtv;
+        }
+    }
+
+    static const char* kHlsl = R"(
+cbuffer Params : register(b0) { float2 texel; float2 dir; float sigma; float pad0; float pad1; float pad2; };
+Texture2D src : register(t0);
+SamplerState smp : register(s0);
+struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+VSOut vs_main(uint vid : SV_VertexID) {
+    VSOut o;
+    float2 p = float2((vid << 1) & 2, vid & 2);
+    o.uv = p;
+    o.pos = float4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+    return o;
+}
+float4 ps_main(VSOut i) : SV_Target {
+    if (dot(dir, dir) < 0.0001) return float4(src.Sample(smp, i.uv).rgb, 1.0);
+    float step = max(1.0, sigma * 0.5);
+    float4 acc = src.Sample(smp, i.uv);
+    float wsum = 1.0;
+    for (int k = 1; k <= 4; ++k) {
+        float off = k * step;
+        float w = exp(-(off * off) / (2.0 * sigma * sigma + 0.0001));
+        acc += (src.Sample(smp, i.uv + dir * texel * off) + src.Sample(smp, i.uv - dir * texel * off)) * w;
+        wsum += 2.0 * w;
+    }
+    return float4((acc / wsum).rgb, 1.0);
+}
+)";
+    ID3DBlob* vs_blob = nullptr;
+    ID3DBlob* ps_blob = nullptr;
+    ID3DBlob* err = nullptr;
+    const bool vs_ok = SUCCEEDED(D3DCompile(kHlsl, std::strlen(kHlsl), nullptr, nullptr, nullptr, "vs_main", "vs_4_0",
+                                            0, 0, &vs_blob, &err));
+    if (err)
+    {
+        err->Release();
+        err = nullptr;
+    }
+    const bool ps_ok = vs_ok && SUCCEEDED(D3DCompile(kHlsl, std::strlen(kHlsl), nullptr, nullptr, nullptr, "ps_main",
+                                                     "ps_4_0", 0, 0, &ps_blob, &err));
+    if (err)
+    {
+        err->Release();
+        err = nullptr;
+    }
+    if (!vs_ok || !ps_ok)
+    {
+        if (vs_blob)
+            vs_blob->Release();
+        if (ps_blob)
+            ps_blob->Release();
+        release_blur_pipeline();
+        return false;
+    }
+    const HRESULT hr_vs = device->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr,
+                                                     &g_blur.vs);
+    const HRESULT hr_ps =
+        device->CreatePixelShader(ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(), nullptr, &g_blur.ps);
+    vs_blob->Release();
+    ps_blob->Release();
+    if (FAILED(hr_vs) || FAILED(hr_ps))
+    {
+        release_blur_pipeline();
+        return false;
+    }
+
+    D3D11_SAMPLER_DESC sd{};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    if (FAILED(device->CreateSamplerState(&sd, &g_blur.sampler)))
+    {
+        release_blur_pipeline();
+        return false;
+    }
+
+    D3D11_BLEND_DESC bd{};
+    bd.RenderTarget[0].BlendEnable = FALSE;
+    bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if (FAILED(device->CreateBlendState(&bd, &g_blur.blend)))
+    {
+        release_blur_pipeline();
+        return false;
+    }
+
+    D3D11_RASTERIZER_DESC rd{};
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    rd.DepthClipEnable = TRUE;
+    if (FAILED(device->CreateRasterizerState(&rd, &g_blur.raster)))
+    {
+        release_blur_pipeline();
+        return false;
+    }
+
+    D3D11_DEPTH_STENCIL_DESC dsd{};
+    dsd.DepthEnable = FALSE;
+    dsd.StencilEnable = FALSE;
+    if (FAILED(device->CreateDepthStencilState(&dsd, &g_blur.depth)))
+    {
+        release_blur_pipeline();
+        return false;
+    }
+
+    D3D11_BUFFER_DESC cbd{};
+    cbd.ByteWidth = 32;
+    cbd.Usage = D3D11_USAGE_DYNAMIC;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(device->CreateBuffer(&cbd, nullptr, &g_blur.cb)))
+    {
+        release_blur_pipeline();
+        return false;
+    }
+    g_blur.ready = true;
+    return true;
+}
+
+void run_blur_pass(ID3D11DeviceContext* ctx, ID3D11Texture2D* backbuffer, float blur_radius)
+{
+    if (!ctx || !backbuffer || !g_blur.ready)
+        return;
+    ctx->CopyResource(g_blur.bb_copy, backbuffer);
+    const UINT qw = (g_blur.w + 3) / 4;
+    const UINT qh = (g_blur.h + 3) / 4;
+    const float sigma = (blur_radius < 1.0f ? 1.0f : blur_radius) / 4.0f;
+
+    D3D11_VIEWPORT vp{};
+    vp.Width = static_cast<float>(qw);
+    vp.Height = static_cast<float>(qh);
+    vp.MinDepth = 0.0f;
+    vp.MaxDepth = 1.0f;
+    ctx->RSSetViewports(1, &vp);
+    ctx->RSSetState(g_blur.raster);
+    ctx->OMSetDepthStencilState(g_blur.depth, 0);
+    const float blend_factor[4] = {0, 0, 0, 0};
+    ctx->OMSetBlendState(g_blur.blend, blend_factor, 0xFFFFFFFFu);
+    ctx->IASetInputLayout(nullptr);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    ctx->VSSetShader(g_blur.vs, nullptr, 0);
+    ctx->PSSetShader(g_blur.ps, nullptr, 0);
+    ctx->PSSetSamplers(0, 1, &g_blur.sampler);
+
+    auto draw_pass = [&](ID3D11RenderTargetView* rtv, ID3D11ShaderResourceView* src, float dx, float dy, float sg)
+    {
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (SUCCEEDED(ctx->Map(g_blur.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+        {
+            float data[8] = {1.0f / static_cast<float>(qw), 1.0f / static_cast<float>(qh), dx, dy, sg, 0.0f, 0.0f,
+                             0.0f};
+            std::memcpy(mapped.pData, data, sizeof(data));
+            ctx->Unmap(g_blur.cb, 0);
+        }
+        ID3D11RenderTargetView* rtvs[1] = {rtv};
+        ctx->OMSetRenderTargets(1, rtvs, nullptr);
+        ctx->PSSetShaderResources(0, 1, &src);
+        ctx->PSSetConstantBuffers(0, 1, &g_blur.cb);
+        ctx->Draw(4, 0);
+        ID3D11ShaderResourceView* null_srv = nullptr;
+        ctx->PSSetShaderResources(0, 1, &null_srv);
+    };
+    draw_pass(g_blur.rtv_a, g_blur.bb_srv, 0.0f, 0.0f, 1.0f);
+    draw_pass(g_blur.rtv_b, g_blur.srv_a, 1.0f, 0.0f, sigma);
+    draw_pass(g_blur.rtv_a, g_blur.srv_b, 0.0f, 1.0f, sigma);
+}
+} // namespace
+
 bool module::core::graphics::c_graphics::initialize_imgui()
 {
     ImGui::CreateContext();
@@ -439,7 +736,7 @@ bool module::core::graphics::c_graphics::initialize_imgui()
         0,
     };
 
-    const float font_size = 15.5f * dpi_scale;
+    const float font_size = 13.0f * dpi_scale;
 
     ImFontConfig main_cfg;
     main_cfg.OversampleH = 3;
@@ -474,7 +771,7 @@ bool module::core::graphics::c_graphics::initialize_imgui()
         mono_cfg.OversampleV = 2;
         mono_cfg.PixelSnapH = true;
         mono_font =
-            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\consola.ttf", 14.5f * dpi_scale, &mono_cfg, ui_ranges);
+            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\consola.ttf", 12.0f * dpi_scale, &mono_cfg, ui_ranges);
     }
 
     ImFont* bold_font = nullptr;
@@ -486,7 +783,7 @@ bool module::core::graphics::c_graphics::initialize_imgui()
         bold_cfg.PixelSnapH = true;
         bold_cfg.RasterizerMultiply = 1.15f;
         bold_font =
-            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 16.0f * dpi_scale, &bold_cfg, ui_ranges);
+            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 15.0f * dpi_scale, &bold_cfg, ui_ranges);
     }
 
     // Appended last so the indices used by the rest of the UI remain stable.
@@ -507,7 +804,7 @@ bool module::core::graphics::c_graphics::initialize_imgui()
         cfg.PixelSnapH = true;
         cfg.RasterizerMultiply = 1.15f;
         window_title_font =
-            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 18.5f * dpi_scale, &cfg, ui_ranges);
+            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 17.0f * dpi_scale, &cfg, ui_ranges);
     }
     ImFont* window_ui_font = nullptr;
     if (font_exists("C:\\Windows\\Fonts\\segoeui.ttf"))
@@ -518,7 +815,7 @@ bool module::core::graphics::c_graphics::initialize_imgui()
         cfg.PixelSnapH = true;
         cfg.RasterizerMultiply = 1.12f;
         window_ui_font =
-            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 16.5f * dpi_scale, &cfg, ui_ranges);
+            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 13.0f * dpi_scale, &cfg, ui_ranges);
     }
     ImFont* window_mono_font = nullptr;
     if (font_exists("C:\\Windows\\Fonts\\consola.ttf"))
@@ -528,7 +825,7 @@ bool module::core::graphics::c_graphics::initialize_imgui()
         cfg.OversampleV = 2;
         cfg.PixelSnapH = true;
         window_mono_font =
-            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\consola.ttf", 16.0f * dpi_scale, &cfg, ui_ranges);
+            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\consola.ttf", 12.5f * dpi_scale, &cfg, ui_ranges);
     }
     (void)window_title_font;
     (void)window_ui_font;
@@ -771,6 +1068,34 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
     if (!FeatureGates::InternalUI())
         show_ui = false;
 
+    // Frosted glass backdrop: blur the game back buffer (quarter-res separable
+    // Gaussian) only while the main panel is visible or fading.
+    ui::c_ui::backdrop_blur_texture = nullptr;
+    if (FeatureGates::InternalUI() && (show_ui || ui::c_ui::ui_alpha > 0.001f))
+    {
+        ID3D11Texture2D* bb_tex = nullptr;
+        if (SUCCEEDED(swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb_tex))) && bb_tex)
+        {
+            D3D11_TEXTURE2D_DESC bdesc{};
+            bb_tex->GetDesc(&bdesc);
+            if (ensure_blur_pipeline(graphics->d3d11_device, bdesc.Width, bdesc.Height, bdesc.Format))
+            {
+                run_blur_pass(graphics->d3d11_devicecontext, bb_tex, module::core::graphics::ui::blaze::g.blur_radius);
+                ui::c_ui::backdrop_blur_texture = g_blur.srv_a;
+                ID3D11RenderTargetView* restore_rtv = graphics->d3d11_rendertargetview;
+                if (restore_rtv)
+                    graphics->d3d11_devicecontext->OMSetRenderTargets(1, &restore_rtv, nullptr);
+                D3D11_VIEWPORT full{};
+                full.Width = static_cast<float>(bdesc.Width);
+                full.Height = static_cast<float>(bdesc.Height);
+                full.MinDepth = 0.0f;
+                full.MaxDepth = 1.0f;
+                graphics->d3d11_devicecontext->RSSetViewports(1, &full);
+            }
+            bb_tex->Release();
+        }
+    }
+
     // draw() runs every frame so the panel can fade out after show_ui flips
     // off; it returns immediately once the fade has settled at zero.
     ui::c_ui::draw();
@@ -817,15 +1142,12 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
             // hidden/faded out.
             if (ImGui::IsNotificationDrawList(list))
                 continue;
-            // The Explorer drawer and floating script windows are independent
-            // of the main panel's fade. The background draw list holds the
-            // Drawing API objects and DrawingImmediate overlay, which must stay
-            // visible when the UI panel is hidden.
+            // Only the main panel (##orion_root) fades with ui_alpha. Everything
+            // else — background/foreground drawing lists, notifications, popups,
+            // floating properties/script windows and Lua ImGui windows — stays
+            // at full opacity while the main panel is hidden.
             const char* owner = list->_OwnerName ? list->_OwnerName : "";
-            if (std::strncmp(owner, "##Background", 12) == 0 || std::strncmp(owner, "##Popup_", 8) == 0 ||
-                std::strncmp(owner, "##Tooltip_", 10) == 0 || std::strncmp(owner, "##Menu_", 7) == 0 ||
-                std::strncmp(owner, "##Foreground", 12) == 0 || std::strstr(owner, "###orion_script_") != nullptr ||
-                std::strstr(owner, "###orion_property_") != nullptr)
+            if (std::strcmp(owner, "##orion_root") != 0)
                 continue;
             for (int v = 0; v < list->VtxBuffer.Size; ++v)
             {
@@ -856,6 +1178,7 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_resize_buffers(IDXGISwapCh
                                                                      UINT flags)
 {
     graphics->safe_release(graphics->d3d11_rendertargetview);
+    release_blur_pipeline();
     return graphics->org_resize_buffer(swapchain, buffer_count, width, height, fmt, flags);
 }
 

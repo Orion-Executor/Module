@@ -9,6 +9,7 @@
 #include <string>
 #include <chrono>
 #include "../imgui.h"
+#include "renderer/ui/blaze_theme.hpp"
 
 #define NOTIFY_MAX_MSG_LENGTH			4096		// Max message content length
 #define NOTIFY_PADDING_X				20.f		// Bottom-left X padding
@@ -252,10 +253,17 @@ namespace ImGui
 		return (color & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
 	}
 
+	namespace notify_host
+	{
+		extern float g_scale;
+		extern float g_win_x, g_win_y, g_win_w, g_win_h;
+	}
+
 	/// <summary>
 	/// Render toasts, call at the end of your rendering!
-	/// Draws Orion-themed dark monochrome cards directly on the foreground
-	/// draw list so they do not inherit the default ImGui window theme.
+	/// BlazeUI toast cards (mockup .toast): popup-glass card, accent-soft icon
+	/// tile, title + muted content, bottom accent progress bar. Anchored inside
+	/// the content panel bottom-left so it never covers the LocalPlayer card.
 	/// </summary>
 	NOTIFY_INLINE void RenderNotifications()
 	{
@@ -278,22 +286,38 @@ namespace ImGui
 		notification_draw_lists.push_back(dl);
 
 		ImFont* font = GetFont();
-		const float base = GetFontSize();
-		if (!font || base <= 0.f)
+		ImFont* reg = GetIO().Fonts->Fonts.Size > 3 ? GetIO().Fonts->Fonts[3] : font;
+		if (!font || !reg)
 			return;
 
-		const float title_sz = base * 0.78f;
-		const float content_sz = base * 0.90f;
-		const float card_w = base * 18.0f;
-		const float pad_x = base * 0.85f;
-		const float pad_y = base * 0.62f;
-		const float inner_w = card_w - pad_x * 2.0f;
-		const float margin_left = base * 1.15f;
-		const float margin_bottom = base * 1.15f;
-		const float gap = base * 0.42f;
-		const float round = base * 0.55f;
+		const float s = notify_host::g_scale > 0.1f ? notify_host::g_scale : 1.0f;
+		const auto& d = module::core::graphics::ui::blaze::g;
+		const ImU32 card_bg = d.popup_glass;
+		const ImU32 border = IM_COL32(255, 255, 255, 18);
+		const ImU32 title_col = d.text;
+		const ImU32 content_col = d.muted;
+		const ImU32 accent = d.accent;
+		const ImU32 accent_light = d.accent_light;
+		const ImU32 accent_soft = d.accent_soft;
+		const ImU32 danger = IM_COL32(0xF0, 0x6A, 0x78, 255);
+		const ImU32 danger_bg = IM_COL32(0x38, 0x22, 0x2B, 255);
+		const ImU32 warn = IM_COL32(0xF5, 0xB9, 0x4C, 255);
+		const ImU32 warn_bg = IM_COL32(0x35, 0x2D, 0x1F, 255);
+		const ImU32 success = IM_COL32(0x4A, 0xDE, 0x80, 255);
+		const ImU32 ok_bg = IM_COL32(0x1E, 0x33, 0x2B, 255);
 
-		float cursor_y = vp_size.y - margin_bottom;
+		const float card_w = 292.0f * s;
+		const float pad_l = 13.0f * s, pad_r = 13.0f * s, pad_t = 11.0f * s, pad_b = 14.0f * s;
+		const float tile = 30.0f * s, tile_gap = 11.0f * s;
+		const float title_sz = 12.5f * s, content_sz = 11.5f * s;
+		const float inner_w = card_w - pad_l - tile - tile_gap - pad_r;
+		const float gap = 9.0f * s;
+		const float round = 11.0f * s;
+		const bool has_win = notify_host::g_win_w > 10.0f;
+		const float base_x = has_win ? notify_host::g_win_x + 224.0f * s : 20.0f * s;
+		const float base_y = has_win ? notify_host::g_win_y + notify_host::g_win_h - 20.0f * s : vp_size.y - 20.0f * s;
+
+		float cursor_y = base_y;
 		for (int idx = static_cast<int>(notifications.size()) - 1; idx >= 0; --idx)
 		{
 			ImGuiToast* toast = &notifications[idx];
@@ -303,33 +327,93 @@ namespace ImGui
 			const char* content = toast->get_content();
 			const bool has_title = title && title[0];
 			const bool has_content = content && content[0];
-			const ImVec2 content_size = has_content
-				? font->CalcTextSizeA(content_sz, FLT_MAX, inner_w, content, nullptr)
+			const ImVec2 cts = has_content
+				? reg->CalcTextSizeA(content_sz, FLT_MAX, inner_w, content, nullptr)
 				: ImVec2(0.0f, 0.0f);
-			const float title_h = has_title ? title_sz * 1.2f : 0.0f;
-			const float title_gap = (has_title && has_content) ? base * 0.14f : 0.0f;
-			const float card_h = pad_y * 2.0f + title_h + title_gap + (has_content ? content_size.y : 0.0f);
-			const float card_x = margin_left;
+			const float title_h = has_title ? title_sz * 1.35f : 0.0f;
+			const float t_gap = (has_title && has_content) ? 3.0f * s : 0.0f;
+			const float body_h = (tile > title_h + t_gap + (has_content ? cts.y : 0.0f)) ? tile : (title_h + t_gap + (has_content ? cts.y : 0.0f));
+			const float card_h = pad_t + body_h + pad_b + 3.0f * s;
 			const float card_y = cursor_y - card_h;
-			if (card_y < base * 0.8f)
+			if (card_y < 8.0f * s)
 				break;
 			const float opacity = toast->get_fade_percent();
-			const ImVec2 pmin(card_x, card_y);
-			const ImVec2 pmax(card_x + card_w, card_y + card_h);
-			dl->AddRectFilled(pmin, pmax, ToastAlpha(IM_COL32(12, 12, 12, 240), opacity), round);
-			dl->AddRect(pmin, pmax, ToastAlpha(IM_COL32(39, 39, 39, 255), opacity), round, 0, 1.0f);
-			float ty = card_y + pad_y;
+			const ImVec2 pmin(base_x, card_y);
+			const ImVec2 pmax(base_x + card_w, card_y + card_h);
+			dl->AddRectFilled(ImVec2(pmin.x - 2.0f * s, pmin.y), ImVec2(pmax.x + 2.0f * s, pmax.y + 6.0f * s),
+				ToastAlpha(IM_COL32(0, 0, 0, 60), opacity), round + 2.0f * s);
+			dl->AddRectFilled(pmin, pmax, ToastAlpha(card_bg, opacity), round);
+			dl->AddRect(pmin, pmax, ToastAlpha(border, opacity), round, 0, 1.0f * s);
+
+			ImU32 ico_fg = accent_light, ico_bg = accent_soft, bar = accent;
+			const int type = toast->get_type();
+			if (type == ImGuiToastType_Error)
+			{
+				ico_fg = danger;
+				ico_bg = danger_bg;
+				bar = danger;
+			}
+			else if (type == ImGuiToastType_Warning)
+			{
+				ico_fg = warn;
+				ico_bg = warn_bg;
+				bar = warn;
+			}
+			else if (type == ImGuiToastType_Success)
+			{
+				ico_fg = success;
+				ico_bg = ok_bg;
+				bar = success;
+			}
+			const ImVec2 tmin(pmin.x + pad_l, pmin.y + pad_t);
+			const ImVec2 tmax(tmin.x + tile, tmin.y + tile);
+			dl->AddRectFilled(tmin, tmax, ToastAlpha(ico_bg, opacity), 8.0f * s);
+			const ImVec2 ic((tmin.x + tmax.x) * 0.5f, (tmin.y + tmax.y) * 0.5f);
+			const ImU32 icc = ToastAlpha(ico_fg, opacity);
+			if (type == ImGuiToastType_Error)
+			{
+				dl->AddLine(ImVec2(ic.x - 4.0f * s, ic.y - 4.0f * s), ImVec2(ic.x + 4.0f * s, ic.y + 4.0f * s), icc,
+					2.0f * s);
+				dl->AddLine(ImVec2(ic.x + 4.0f * s, ic.y - 4.0f * s), ImVec2(ic.x - 4.0f * s, ic.y + 4.0f * s), icc,
+					2.0f * s);
+			}
+			else if (type == ImGuiToastType_Warning)
+			{
+				dl->AddLine(ImVec2(ic.x, ic.y - 5.0f * s), ImVec2(ic.x, ic.y + 1.0f * s), icc, 2.0f * s);
+				dl->AddCircleFilled(ImVec2(ic.x, ic.y + 4.5f * s), 1.2f * s, icc, 8);
+			}
+			else if (type == ImGuiToastType_Success)
+			{
+				dl->AddLine(ImVec2(ic.x - 4.5f * s, ic.y + 0.5f * s), ImVec2(ic.x - 1.2f * s, ic.y + 4.0f * s), icc,
+					2.0f * s);
+				dl->AddLine(ImVec2(ic.x - 1.2f * s, ic.y + 4.0f * s), ImVec2(ic.x + 5.0f * s, ic.y - 4.0f * s), icc,
+					2.0f * s);
+			}
+			else
+			{
+				dl->AddCircle(ic, 5.5f * s, icc, 16, 1.8f * s);
+				dl->AddLine(ImVec2(ic.x, ic.y - 2.5f * s), ImVec2(ic.x, ic.y + 1.0f * s), icc, 1.8f * s);
+				dl->AddCircleFilled(ImVec2(ic.x, ic.y + 3.4f * s), 1.0f * s, icc, 8);
+			}
+
+			const float tx = tmax.x + tile_gap;
+			float ty = pmin.y + pad_t;
 			if (has_title)
 			{
-				dl->AddText(font, title_sz, ImVec2(card_x + pad_x, ty),
-					ToastAlpha(IM_COL32(171, 171, 171, 255), opacity), title);
-				ty += title_h + title_gap;
+				dl->AddText(font, title_sz, ImVec2(tx, ty), ToastAlpha(title_col, opacity), title);
+				ty += title_h + t_gap;
 			}
 			if (has_content)
-			{
-				dl->AddText(font, content_sz, ImVec2(card_x + pad_x, ty),
-					ToastAlpha(IM_COL32(245, 245, 245, 255), opacity), content, nullptr, inner_w);
-			}
+				dl->AddText(reg, content_sz, ImVec2(tx, ty), ToastAlpha(content_col, opacity), content, nullptr,
+					inner_w);
+
+			const float elapsed = static_cast<float>(toast->get_elapsed_time());
+			const float total = static_cast<float>(toast->get_dismiss_time() + 2 * NOTIFY_FADE_IN_OUT_TIME);
+			const float remain = 1.0f - elapsed / (total > 1.0f ? total : 1.0f);
+			const float bar_w_raw = (card_w - 2.0f * s) * remain; const float bar_w = bar_w_raw > 0.0f ? bar_w_raw : 0.0f;
+			if (bar_w > 0.5f)
+				dl->AddRectFilled(ImVec2(pmin.x + 1.0f * s, pmax.y - 4.0f * s),
+					ImVec2(pmin.x + 1.0f * s + bar_w, pmax.y - 1.0f * s), ToastAlpha(bar, opacity), 2.0f * s);
 			cursor_y = card_y - gap;
 		}
 	}

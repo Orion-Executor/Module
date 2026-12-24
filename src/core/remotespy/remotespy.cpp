@@ -9,6 +9,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -31,6 +32,7 @@ struct State
     uint64_t next_id = 1;
     uint64_t next_call_id = 1;
     bool paused = false;
+    std::atomic<bool> enabled{false}; // default off; only the user can turn hooks on
     bool watcher_installed = false;
     uint64_t watcher_generation = 0;
     lua_State* watcher_lua = nullptr;
@@ -302,7 +304,7 @@ void RecordCall(lua_State* L, int targetIdx, const std::string& method, int argS
                 bool blocked)
 {
     State& st = GetState();
-    if (st.paused)
+    if (!st.enabled || st.paused)
         return;
     std::string class_name;
     if (!Reflection::get_object_class_name(L, targetIdx, class_name))
@@ -358,11 +360,17 @@ void RegisterLua(lua_State* L)
         return;
     auto incoming = [](lua_State* LS) -> int
     {
+        if (!GetState().enabled)
+        {
+            lua_pushboolean(LS, 0);
+            return 1;
+        }
         if (!lua_isuserdata(LS, 1) || !lua_isstring(LS, 2))
             return 0;
         size_t len = 0;
         const char* method = lua_tolstring(LS, 2, &len);
         bool blocked = false;
+        bool ignored = false;
         if (lua_isuserdata(LS, 1))
         {
             void* ud = lua_touserdata(LS, 1);
@@ -377,9 +385,15 @@ void RegisterLua(lua_State* L)
                         if (r.id == it->second)
                         {
                             blocked = r.blocked;
+                            ignored = r.ignored;
                             break;
                         }
             }
+        }
+        if (ignored)
+        {
+            lua_pushboolean(LS, 0);
+            return 1;
         }
         if (method)
             RecordCall(LS, 1, std::string(method, len), 3, lua_gettop(LS), false, blocked);
@@ -450,7 +464,7 @@ void RegisterLua(lua_State* L)
 
 bool HandleOutgoingCall(lua_State* L, int targetIdx, std::string_view method, int argStart, int argEnd)
 {
-    if (!L || !lua_isuserdata(L, targetIdx))
+    if (!L || !lua_isuserdata(L, targetIdx) || !GetState().enabled)
         return false;
     const std::string lower = Lower(method);
     if (lower != "fireserver" && lower != "invokeserver" && lower != "fire" && lower != "invoke")
@@ -504,25 +518,28 @@ void Tick(lua_State* L)
     if (!L)
         return;
     State& st = GetState();
+    if (!st.enabled)
+        return;
     const uint64_t generation = Shared::StateGeneration.load(std::memory_order_acquire);
-    if (st.watcher_installed && st.watcher_generation == generation && st.watcher_lua == L)
-        return;
-    const std::string& source = EmbeddedScripts::Get(EmbeddedScripts::Id::RemoteSpyWatcher);
-    if (st.watcher_installed && st.watcher_generation == generation)
-        return;
-    st.watcher_installed = true;
-    st.watcher_generation = generation;
-    st.watcher_lua = L;
-    std::string bytecode = Execution::CompileScript(source);
-    if (!bytecode.empty())
+    const bool watcher_current = st.watcher_installed && st.watcher_generation == generation && st.watcher_lua == L;
+    const bool generation_blocked = st.watcher_installed && st.watcher_generation == generation;
+    if (!watcher_current && !generation_blocked)
     {
-        if (luau_load(L, "=RemoteSpyWatcher", bytecode.data(), bytecode.size(), 0) == LUA_OK)
+        const std::string& source = EmbeddedScripts::Get(EmbeddedScripts::Id::RemoteSpyWatcher);
+        st.watcher_installed = true;
+        st.watcher_generation = generation;
+        st.watcher_lua = L;
+        std::string bytecode = Execution::CompileScript(source);
+        if (!bytecode.empty())
         {
-            if (lua_pcall(L, 0, 0, 0) != LUA_OK)
+            if (luau_load(L, "=RemoteSpyWatcher", bytecode.data(), bytecode.size(), 0) == LUA_OK)
+            {
+                if (lua_pcall(L, 0, 0, 0) != LUA_OK)
+                    lua_pop(L, 1);
+            }
+            else
                 lua_pop(L, 1);
         }
-        else
-            lua_pop(L, 1);
     }
     std::string pending;
     {
@@ -592,6 +609,27 @@ bool IsPaused()
     State& st = GetState();
     std::lock_guard<std::mutex> lock(st.mutex);
     return st.paused;
+}
+
+void SetEnabled(bool enabled)
+{
+    State& st = GetState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    st.enabled = enabled;
+    if (!enabled)
+    {
+        // Clear any captured data so a later enable starts clean.
+        st.remotes.clear();
+        st.remote_by_address.clear();
+        st.calls.clear();
+    }
+}
+
+bool IsEnabled()
+{
+    State& st = GetState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    return st.enabled;
 }
 
 std::string FormatCallForCopy(const CallInfo& call)

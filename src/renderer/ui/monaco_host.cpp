@@ -67,6 +67,8 @@ struct State
     std::string pushed;
     bool pushed_pending = false;
     std::string last_pushed;
+    std::string pushed_theme;
+    bool theme_pending = false;
     bool text_dirty = false;
     int cursor_line = 1;
     int cursor_col = 1;
@@ -97,18 +99,19 @@ function post(o){ if(window.chrome&&chrome.webview) chrome.webview.postMessage(J
 require.config({paths:{vs:'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.39.0/min/vs'}});
 require(['vs/editor/editor.main'], function(){
   monaco.editor.defineTheme('orion',{base:'vs-dark',inherit:true,rules:[
-    {token:'',foreground:'FFFFFF'},{token:'comment',foreground:'6B6B6B',fontStyle:'italic'},
-    {token:'keyword',foreground:'C792EA'},{token:'string',foreground:'A5D6A7'},
-    {token:'number',foreground:'F2B482'},{token:'type',foreground:'7FD4C9'},{token:'operator',foreground:'ABABAB'}],colors:{
-    'editor.background':'#00000000','editorGutter.background':'#00000000','editorLineNumber.foreground':'#6B6B6B',
-    'editorLineNumber.activeForeground':'#FFFFFF','editor.selectionBackground':'#8C8C8C8C','editor.inactiveSelectionBackground':'#8C8C8C47',
-    'editor.lineHighlightBackground':'#00000000','editorCursor.foreground':'#FFFFFF'}});
+    {token:'',foreground:'F2F3F8'},{token:'comment',foreground:'8E909C',fontStyle:'italic'},
+    {token:'keyword',foreground:'FFFFFF'},{token:'string',foreground:'9EE6B0'},
+    {token:'number',foreground:'F5C97B'},{token:'type',foreground:'84D6F7'},{token:'operator',foreground:'D2D3DC'}],colors:{
+    'editor.background':'#00000000','editorGutter.background':'#00000000','editorLineNumber.foreground':'#8E909C',
+    'editorLineNumber.activeForeground':'#FFFFFF','editor.selectionBackground':'#45464B','editor.inactiveSelectionBackground':'#45464B80',
+    'editor.lineHighlightBackground':'#2A2B31','editorCursor.foreground':'#FFFFFF'}});
   var ed = monaco.editor.create(document.getElementById('c'), {
     value:'', language:'lua', theme:'orion', automaticLayout:true, minimap:{enabled:false},
     fontFamily:'Cascadia Mono, Consolas, monospace', fontSize:13, scrollBeyondLastLine:false,
     renderLineHighlight:'all', padding:{top:8,bottom:8}, tabSize:4, insertSpaces:true
   });
   window.orionSetCode = function(v){ if(ed.getValue()!==v){ suppress=true; ed.setValue(v); suppress=false; } };
+  window.orionSetTheme = function(t){ try { monaco.editor.defineTheme('orion', t); monaco.editor.setTheme('orion'); } catch (e) {} };
   window.orionGetCode = function(){ return ed.getValue(); };
   window.orionGetCursor = function(){ var p=ed.getPosition(); return {line:p?p.lineNumber:1,col:p?p.column:1}; };
   function flushText(){ clearTimeout(timer); post({type:'text', value:ed.getValue()}); }
@@ -948,6 +951,23 @@ LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 }
                 if (has_push)
                     push_text_locked(push);
+                std::string theme_json;
+                bool has_theme = false;
+                {
+                    std::lock_guard<std::mutex> lock(s.mutex);
+                    has_theme = s.theme_pending;
+                    if (has_theme)
+                    {
+                        theme_json.swap(s.pushed_theme);
+                        s.theme_pending = false;
+                    }
+                }
+                if (has_theme && s.webview)
+                {
+                    const std::string js = "window.orionSetTheme && window.orionSetTheme(" + theme_json + ");";
+                    const std::wstring wjs = widen(js);
+                    s.webview->ExecuteScript(wjs.c_str(), new ScriptHandler([](HRESULT, LPCWSTR) {}));
+                }
             }
         }
         return 0;
@@ -1346,6 +1366,16 @@ void PushText(const std::string& text)
     // clear the editor, not add a line to it.
     s.pushed = text;
     s.pushed_pending = true;
+}
+
+void SetTheme(const std::string& theme_json)
+{
+    State& s = S();
+    if (!s.host)
+        return;
+    std::lock_guard<std::mutex> lock(s.mutex);
+    s.pushed_theme = theme_json;
+    s.theme_pending = true;
 }
 
 void GetCursor(int& line, int& col)

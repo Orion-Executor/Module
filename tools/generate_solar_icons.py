@@ -1,45 +1,74 @@
 import json, os, subprocess, sys, urllib.request
 from PIL import Image
 
-# Real Solar icons (bold-duotone) rendered by headless Edge into an RGBA atlas.
+# Real Solar icons (bold — matches solar-icons.dev style=bold and the BlazeUI redesign mockup) rendered by headless Edge into an RGBA atlas.
 # Requires Pillow and Microsoft Edge. Run from the module/ directory:
 #   python tools/generate_solar_icons.py src/renderer/ui/solar_icons.hpp
 ICONS = [
-    ("ICON_PLAY", "play-bold-duotone"),
-    ("ICON_CODE", "code-bold-duotone"),
-    ("ICON_TERMINAL", "programming-bold-duotone"),
-    ("ICON_SETTINGS", "settings-bold-duotone"),
-    ("ICON_DELETE", "trash-bin-minimalistic-bold-duotone"),
-    ("ICON_CLIPBOARD", "clipboard-bold-duotone"),
-    ("ICON_COPY", "copy-bold-duotone"),
-    ("ICON_PLUS", "add-circle-bold-duotone"),
-    ("ICON_STOP", "stop-bold-duotone"),
-    ("ICON_CLOSE", "close-circle-bold-duotone"),
-    ("ICON_SEARCH", "magnifier-bold-duotone"),
-    ("ICON_REFRESH", "refresh-bold-duotone"),
-    ("ICON_FOLDER", "folder-bold-duotone"),
-    ("ICON_SAVE", "diskette-bold-duotone"),
-    ("ICON_PLUG", "plug-circle-bold-duotone"),
-    ("ICON_GLOBE", "globe-bold-duotone"),
-    ("ICON_TREE", "workflow-bold-duotone"),
-    ("ICON_PULSE", "pulse-bold-duotone"),
-    ("ICON_MINIMIZE", "minimize-bold-duotone"),
-    ("ICON_CURSOR", "cursor-bold-duotone"),
-    ("ICON_MOVE", "move-bold-duotone"),
-    ("ICON_ROTATE", "rotate-clockwise-bold-duotone"),
-    ("ICON_SCALE", "scale-bold-duotone"),
+    ("ICON_PLAY", "play-bold"),
+    ("ICON_CODE", "code-bold"),
+    ("ICON_TERMINAL", "programming-bold"),
+    ("ICON_SETTINGS", "settings-bold"),
+    ("ICON_DELETE", "trash-bin-minimalistic-bold"),
+    ("ICON_CLIPBOARD", "clipboard-bold"),
+    ("ICON_COPY", "copy-bold"),
+    ("ICON_PLUS", "add-bold"),
+    ("ICON_STOP", "stop-circle-bold"),
+    ("ICON_CLOSE", "close-circle-bold"),
+    ("ICON_SEARCH", "magnifier-bold"),
+    ("ICON_REFRESH", "restart-bold"),
+    ("ICON_FOLDER", "folder-bold"),
+    ("ICON_SAVE", "diskette-bold"),
+    ("ICON_PLUG", "plug-circle-bold"),
+    ("ICON_GLOBE", "globe-bold"),
+    ("ICON_TREE", "folder-tree-bold"),
+    ("ICON_PULSE", "pulse-bold"),
+    ("ICON_MINIMIZE", "minimize-bold"),
+    ("ICON_CURSOR", "cursor-bold"),
+    ("ICON_MOVE", "move-bold"),
+    ("ICON_ROTATE", "restart-square-bold"),
+    ("ICON_SCALE", "scale-bold"),
+    ("ICON_RADAR", "radar-bold"),
+    ("ICON_CHECK", "check-read-bold"),
+    ("ICON_CHEV_DOWN", "alt-arrow-down-bold"),
+    ("ICON_CHEV_RIGHT", "alt-arrow-right-bold"),
+    ("ICON_CHEV_LEFT", "alt-arrow-left-bold"),
+    ("ICON_X", "close-bold"),
+    ("ICON_INFO", "info-circle-bold"),
+    ("ICON_WARN", "danger-triangle-bold"),
+    ("ICON_BOLT", "bolt-bold"),
+    ("ICON_CPU", "cpu-bold"),
+    ("ICON_KEY", "key-bold"),
+    ("ICON_SHIELD", "shield-check-bold"),
+    ("ICON_LAYERS", "layers-bold"),
+    ("ICON_SCRIPT", "code-square-bold"),
+    ("ICON_PAUSE", "pause-bold"),
+    ("ICON_SORT", "sort-bold"),
+    ("ICON_FILTER", "filter-bold"),
+    ("ICON_TARGET", "target-bold"),
+    ("ICON_EXPORT", "export-bold"),
+    ("ICON_WIDGET", "widget-bold"),
+    ("ICON_STAR", "star-bold"),
+    ("ICON_EYE", "eye-bold"),
+    ("ICON_LOCK", "lock-keyhole-bold"),
+    ("ICON_PALETTE", "palette-bold"),
+    ("ICON_FOLDER_OPEN", "folder-open-bold"),
+    ("ICON_ARROW_RIGHT", "arrow-right-bold"),
+    ("ICON_DOTS", "menu-dots-bold"),
+    ("ICON_PIN", "pin-bold"),
+    ("ICON_HISTORY", "history-bold"),
     # Not a Solar icon: the Orion mark from ../UI/logo-mark.png, rasterized locally below.
     ("ICON_ORION_MARK", None),
 ]
 
-CELL = 48
-OUT_CELL = 24  # downscaled atlas cell written to the header
+CELL = 64
+OUT_CELL = 32  # downscaled atlas cell written to the header
 COLS = 8
 EDGE = r"C://Program Files (x86)//Microsoft//Edge//Application//msedge.exe"
 
 
 def main():
-    names = [n for _, n in ICONS]
+    names = [n for _, n in ICONS if n]
     url = "https://api.iconify.design/solar.json?icons=" + ",".join(names)
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     data = json.load(urllib.request.urlopen(req, timeout=40))
@@ -66,9 +95,8 @@ def main():
         f.write(html)
     if os.path.exists(shot):
         os.remove(shot)
-    subprocess.run([EDGE, "--headless=new", "--disable-gpu", "--hide-scrollbars",
-                    "--default-background-color=00000000", f"--screenshot={shot}",
-                    f"--window-size={COLS * CELL},{rows * CELL}", f"file:///{page.replace(os.sep, '/')}"],
+    helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "edge_screenshot.mjs")
+    subprocess.run(["node", helper, page, shot, str(COLS * CELL), str(rows * CELL), "1"],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
     img = Image.open(shot).convert("RGBA")
     if img.size != (COLS * CELL, rows * CELL):
@@ -78,7 +106,7 @@ def main():
     for i, (_, name) in enumerate(ICONS):
         if name is not None:
             continue
-        mark_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "UI", "logo-mark.png")
+        mark_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "logo-mark.png")
         mark = Image.open(mark_path).convert("RGBA")
         # Threshold: near-transparent noise past the artwork would offset the mark in its cell.
         bbox = mark.getchannel("A").point(lambda v: 255 if v > 32 else 0).getbbox()
@@ -107,9 +135,9 @@ def main():
     lines = []
     lines.append("#pragma once")
     lines.append("")
-    lines.append("// Solar Icons (https://solar-icons.dev), bold-duotone style, 24x24 grid.")
+    lines.append("// Solar Icons (https://solar-icons.dev), bold style (solid filled), 24x24 grid.")
     lines.append("// Rasterized from the Iconify \"solar\" mirror of the same set by headless Edge.")
-    lines.append("// Last cell (ICON_ORION_MARK) is the Orion mark from UI/logo-mark.png.")
+    lines.append("// Last cell (ICON_ORION_MARK) is the Orion mark from module/assets/logo-mark.png.")
     lines.append("// Regenerate with tools/generate_solar_icons.py. Do not edit by hand.")
     lines.append("namespace module::core::graphics::ui")
     lines.append("{")

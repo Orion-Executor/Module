@@ -45,6 +45,10 @@ bool PollText(std::string& out);
 // Replaces the Monaco buffer. Ignored when identical to the last pushed text.
 void PushText(const std::string& text);
 
+// Pushes a Monaco theme definition JSON object (same shape as
+// monaco.editor.defineTheme) and applies it. Called on theme changes.
+void SetTheme(const std::string& theme_json);
+
 void GetCursor(int& line, int& col);
 
 void Shutdown();

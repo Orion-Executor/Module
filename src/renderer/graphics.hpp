@@ -80,4 +80,8 @@ struct c_graphics
 };
 
 inline std::unique_ptr<c_graphics> graphics = std::make_unique<c_graphics>();
+
+// Decodes encoded image bytes (PNG/JPEG/...) via WIC and uploads a D3D11 SRV.
+// Safe to call from worker threads; used by the LocalPlayer avatar fetcher.
+void* upload_image_memory(const void* data, size_t size, int* out_w, int* out_h);
 } // namespace module::core::graphics
