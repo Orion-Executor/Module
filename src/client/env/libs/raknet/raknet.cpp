@@ -297,6 +297,14 @@ static int pktctx_table_setdata(lua_State* L)
 
     lua_pushlstring(L, bytes.data(), bytes.size());
     lua_setfield(L, 1, ("AsString"));
+    lua_pushinteger(L, bytes.empty() ? 0 : (unsigned char)bytes[0]);
+    lua_setfield(L, 1, ("Id"));
+    lua_pushinteger(L, bytes.empty() ? 0 : (unsigned char)bytes[0]);
+    lua_setfield(L, 1, ("ID"));
+    lua_pushinteger(L, bytes.empty() ? 0 : (unsigned char)bytes[0]);
+    lua_setfield(L, 1, ("PacketId"));
+    lua_pushinteger(L, bytes.empty() ? 0 : (unsigned char)bytes[0]);
+    lua_setfield(L, 1, ("PacketID"));
     lua_pushinteger(L, (lua_Integer)bytes.size());
     lua_setfield(L, 1, ("Size"));
     lua_newtable(L);
@@ -342,7 +350,11 @@ void pushPacketUserdata(lua_State* L, uint8_t* bytes, uint32_t size, PacketPrior
         lua_pushinteger(L, (int)bytes[0]);
         lua_setfield(L, -2, ("Id"));
         lua_pushinteger(L, (int)bytes[0]);
+        lua_setfield(L, -2, ("ID"));
+        lua_pushinteger(L, (int)bytes[0]);
         lua_setfield(L, -2, ("PacketId"));
+        lua_pushinteger(L, (int)bytes[0]);
+        lua_setfield(L, -2, ("PacketID"));
     }
     if (size >= 2)
     {
@@ -383,14 +395,25 @@ void pushPacketUserdata(lua_State* L, uint8_t* bytes, uint32_t size, PacketPrior
         lua_pop(L, 1);
     }
 
-    // AsArray (temp skip)
-    // AsString
+    lua_getfield(L, -1, ("AsBuffer"));
+    lua_setfield(L, -2, ("Data"));
+    lua_newtable(L);
+    for (uint32_t i = 0; i < size && i < 64; ++i)
+    {
+        lua_pushinteger(L, (int)bytes[i]);
+        lua_rawseti(L, -2, (lua_Integer)(i + 1));
+    }
+    lua_setfield(L, -2, ("AsArray"));
     lua_pushlstring(L, reinterpret_cast<const char*>(bytes), size);
     lua_setfield(L, -2, ("AsString"));
+    lua_pushstring(L, ("RakNet"));
+    lua_setfield(L, -2, ("Transport"));
     lua_pushboolean(L, false);
     lua_setfield(L, -2, ("Blocked"));
     lua_pushcfunction(L, pktctx_table_block, ("RaknetPacket.Block"));
     lua_setfield(L, -2, ("Block"));
+    lua_pushcfunction(L, pktctx_table_block, ("RaknetPacket.Ignore"));
+    lua_setfield(L, -2, ("Ignore"));
     lua_pushcfunction(L, pktctx_table_setdata, ("RaknetPacket.SetData"));
     lua_setfield(L, -2, ("SetData"));
 }
@@ -424,11 +447,14 @@ static void QueueNetEvent(bool isSend, const uint8_t* data, uint32_t size, Packe
     callbackQueue.push_back(std::move(qc));
 }
 
+#include "client/env/libs/raknet/raknet_sync.inl"
+
 // Called during scheduler tick on Shared::ExploitThread (has capabilities).
 void ProcessCallbacks(lua_State* L)
 {
     if (!L)
         return;
+    ProcessSyncHooks(L);
     std::vector<QueuedCallback> batch;
     {
         std::lock_guard<std::mutex> lock(callbackQueueMutex);
@@ -561,6 +587,32 @@ static bool TryExtractReceivedPacket(void* packet, uint8_t*& outBytes, uint32_t&
         return false;
     }
 }
+static std::atomic<int> g_desyncPacketId{-1};
+
+static bool ApplyBitStreamBytes(int64_t* bitStream, const uint8_t* bytes, uint32_t size) noexcept
+{
+    __try
+    {
+        uintptr_t real = static_cast<uintptr_t>(bitStream[0]);
+        if (!real || !CheckMemory(real + 0x34) || !bytes)
+            return false;
+        uint8_t* dst = *reinterpret_cast<uint8_t**>(real + 0x10);
+        const uint32_t oldSize = *reinterpret_cast<uint32_t*>(real + 0x30);
+        if (!dst || size > oldSize || !CheckMemory(reinterpret_cast<uintptr_t>(dst)))
+            return false;
+        memcpy(dst, bytes, size);
+        *reinterpret_cast<uint32_t*>(real + 0x18) = size * 8;
+        *reinterpret_cast<uint32_t*>(real + 0x24) = size * 8;
+        *reinterpret_cast<uint32_t*>(real + 0x28) = size * 8;
+        *reinterpret_cast<uint32_t*>(real + 0x30) = size;
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
 int64_t __fastcall rakpeerSendSharedHook(int64_t* _this, int64_t* bitStream, PacketPriority priority,
                                          PacketReliability reliability, char orderingChannel, int64_t* systemIdentifier,
                                          bool Broadcast, uint32_t ForceReceiptNumber, uint64_t unk)
@@ -581,50 +633,93 @@ int64_t __fastcall rakpeerSendSharedHook(int64_t* _this, int64_t* bitStream, Pac
         RecordPacket(packetId, (uint8_t)itemId, bitsUsed, priority, reliability, orderingChannel, packetSize,
                      packetBytes, Broadcast, ForceReceiptNumber);
 
-    // Desync ping: drop outgoing RakNet ping/pong packets
     if (desyncPing && (packetId == 0x00 || packetId == 0x01 || packetId == 0x03))
     {
         MarkLastPacketBlocked();
         return 0;
     }
-
-    // Desync: corrupt position packets
-    if (desyncing && packetId == 0xA1)
+    if (desyncing)
     {
-        packetBytes[0] = 0xFF;
-        packetBytes[1] = 0xFF;
-        packetBytes[2] = 0xFF;
-        packetBytes[3] = 0xFF;
-        packetBytes[4] = 0xFF;
-        packetBytes[5] = 0xFF;
+        const int desyncId = g_desyncPacketId.load(std::memory_order_relaxed);
+        if (desyncId >= 0)
+        {
+            if (packetId == desyncId)
+            {
+                MarkLastPacketBlocked();
+                return 0;
+            }
+        }
+        else if (packetId == 0xA1)
+        {
+            packetBytes[0] = 0xFF;
+            packetBytes[1] = 0xFF;
+            packetBytes[2] = 0xFF;
+            packetBytes[3] = 0xFF;
+            packetBytes[4] = 0xFF;
+            packetBytes[5] = 0xFF;
+        }
     }
 
-    // Queue for callbacks
     if (hasSendHooks.load(std::memory_order_relaxed))
     {
-        std::lock_guard<std::mutex> hlock(hooksMutex);
-        if (!OnSharedSendCallbacks.empty())
+        SyncPacket sp;
+        sp.outgoing = true;
+        sp.id = packetId;
+        sp.itemId = static_cast<uint8_t>(itemId);
+        sp.originalSize = packetSize;
+        sp.priority = priority;
+        sp.reliability = reliability;
+        sp.orderingChannel = orderingChannel;
+        sp.broadcast = Broadcast;
+        sp.forceReceipt = ForceReceiptNumber;
+        sp.data.assign(packetBytes, packetBytes + packetSize);
+        DispatchPacketSync(sp);
+        if (sp.blocked)
         {
-            auto refs = CollectRefs(OnSharedSendCallbacks);
-            std::lock_guard<std::mutex> lock(callbackQueueMutex);
-            for (int ref : refs)
-            {
-                QueuedCallback qc;
-                qc.ref = ref;
-                qc.data.assign(packetBytes, packetBytes + packetSize);
-                qc.size = packetSize;
-                qc.priority = priority;
-                qc.reliability = reliability;
-                qc.orderingChannel = orderingChannel;
-                qc.isSend = true;
-                callbackQueue.push_back(std::move(qc));
-            }
+            MarkLastPacketBlocked();
+            return 0;
+        }
+        if (sp.modified && !sp.modifiedBytes.empty() && sp.modifiedBytes.size() <= packetSize &&
+            ApplyBitStreamBytes(bitStream, sp.modifiedBytes.data(), static_cast<uint32_t>(sp.modifiedBytes.size())))
+        {
+            packetBytes = sp.modifiedBytes.data();
+            packetSize = static_cast<uint32_t>(sp.modifiedBytes.size());
+            packetId = packetBytes[0];
         }
     }
     QueueNetEvent(true, packetBytes, packetSize, priority, reliability, orderingChannel);
     return original_raknet_send(_this, bitStream, priority, reliability, orderingChannel, systemIdentifier, Broadcast,
                                 ForceReceiptNumber, unk);
 }
+static bool ApplyReceivedBytes(void* packet, uint8_t* bytes, uint32_t oldSize, uint32_t newSize) noexcept
+{
+    __try
+    {
+        if (!packet || !bytes || newSize > oldSize)
+            return false;
+        uintptr_t base = reinterpret_cast<uintptr_t>(packet);
+        const uint32_t s0 = *reinterpret_cast<uint32_t*>(base + 0x08);
+        uint8_t* p0 = *reinterpret_cast<uint8_t**>(base + 0x00);
+        if (s0 == oldSize && p0 == bytes)
+        {
+            *reinterpret_cast<uint32_t*>(base + 0x08) = newSize;
+            return true;
+        }
+        const uint32_t s1 = *reinterpret_cast<uint32_t*>(base + 0x20);
+        uint8_t* p1 = *reinterpret_cast<uint8_t**>(base + 0x28);
+        if (s1 == oldSize && p1 == bytes)
+        {
+            *reinterpret_cast<uint32_t*>(base + 0x20) = newSize;
+            return true;
+        }
+        return false;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
 void* __fastcall rakpeerReceiveHook(int64_t* _this)
 {
     if (!original_raknet_receive)
@@ -642,29 +737,26 @@ void* __fastcall rakpeerReceiveHook(int64_t* _this)
         RecordPacket(packetId, (uint8_t)itemId, 0, MEDIUM_PRIORITY, RELIABLE_ORDERED, 0, packetSize, packetBytes, false,
                      0);
 
-    // Queue for receive callbacks (filter by per-hook packetId)
     if (hasReceiveHooks.load(std::memory_order_relaxed))
     {
-        std::lock_guard<std::mutex> hlock(hooksMutex);
-        if (!OnSharedReceiveCallbacks.empty())
+        SyncPacket sp;
+        sp.outgoing = false;
+        sp.id = packetId;
+        sp.itemId = static_cast<uint8_t>(itemId);
+        sp.originalSize = packetSize;
+        sp.priority = MEDIUM_PRIORITY;
+        sp.reliability = RELIABLE_ORDERED;
+        sp.data.assign(packetBytes, packetBytes + packetSize);
+        DispatchPacketSync(sp);
+        if (sp.blocked)
+            return nullptr;
+        if (sp.modified && !sp.modifiedBytes.empty() && sp.modifiedBytes.size() <= packetSize)
         {
-            std::lock_guard<std::mutex> lock(callbackQueueMutex);
-            for (auto& cb : OnSharedReceiveCallbacks)
-            {
-
-                // packetId -1 = all packets, otherwise must match
-                if (cb.packetId >= 0 && cb.packetId != (int)packetId)
-                    continue;
-                QueuedCallback qc;
-                qc.ref = cb.ref;
-                qc.data.assign(packetBytes, packetBytes + packetSize);
-                qc.size = packetSize;
-                qc.priority = MEDIUM_PRIORITY;
-                qc.reliability = RELIABLE_ORDERED;
-                qc.orderingChannel = 0;
-                qc.isSend = false;
-                callbackQueue.push_back(std::move(qc));
-            }
+            const uint32_t newSize = static_cast<uint32_t>(sp.modifiedBytes.size());
+            memcpy(packetBytes, sp.modifiedBytes.data(), newSize);
+            ApplyReceivedBytes(packet, packetBytes, packetSize, newSize);
+            packetSize = newSize;
+            packetId = packetBytes[0];
         }
     }
     QueueNetEvent(false, packetBytes, packetSize, MEDIUM_PRIORITY, RELIABLE_ORDERED, 0);
@@ -774,6 +866,19 @@ static bool SafeCopyRbxPayload(uint64_t a2, uint64_t a3, uint8_t* outBuf, uint32
         return false;
     }
 }
+static void SafeCopyBytes(uint8_t* dst, const uint8_t* src, size_t len) noexcept
+{
+    if (!dst || !src || len == 0)
+        return;
+    __try
+    {
+        memcpy(dst, src, len);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+}
+
 static void SafeCorruptPacket(uint8_t* rawPtr)
 {
     __try
@@ -802,32 +907,44 @@ static bool HandleRbxOutgoingPacket(const char* tag, uint64_t a2, uint64_t a3, u
     {
         MarkLastPacketBlocked();
         return true;
-
-        // drop
     }
-    if (desyncing && packetId == 0xA1 && copyLen >= 6 && rawPtr)
+    if (desyncing)
     {
-        SafeCorruptPacket(rawPtr);
+        const int desyncId = g_desyncPacketId.load(std::memory_order_relaxed);
+        if (desyncId >= 0)
+        {
+            if (packetId == desyncId)
+            {
+                MarkLastPacketBlocked();
+                return true;
+            }
+        }
+        else if (packetId == 0xA1 && copyLen >= 6 && rawPtr)
+            SafeCorruptPacket(rawPtr);
     }
     if (hasSendHooks.load(std::memory_order_relaxed))
     {
-        std::lock_guard<std::mutex> hlock(hooksMutex);
-        if (!OnSharedSendCallbacks.empty())
+        SyncPacket sp;
+        sp.outgoing = true;
+        sp.id = packetId;
+        sp.itemId = static_cast<uint8_t>(itemId);
+        sp.originalSize = packetSize;
+        sp.priority = HIGH_PRIORITY;
+        sp.reliability = RELIABLE_ORDERED;
+        sp.data.assign(localBuf, localBuf + copyLen);
+        DispatchPacketSync(sp);
+        if (sp.blocked)
         {
-            auto refs = CollectRefs(OnSharedSendCallbacks);
-            std::lock_guard<std::mutex> lock(callbackQueueMutex);
-            for (int ref : refs)
-            {
-                QueuedCallback qc;
-                qc.ref = ref;
-                qc.data.assign(localBuf, localBuf + copyLen);
-                qc.size = copyLen;
-                qc.priority = HIGH_PRIORITY;
-                qc.reliability = RELIABLE_ORDERED;
-                qc.orderingChannel = 0;
-                qc.isSend = true;
-                callbackQueue.push_back(std::move(qc));
-            }
+            MarkLastPacketBlocked();
+            return true;
+        }
+        if (sp.modified && !sp.modifiedBytes.empty() && rawPtr && sp.modifiedBytes.size() <= packetSize)
+        {
+            const uint32_t newSize = static_cast<uint32_t>(sp.modifiedBytes.size());
+            SafeCopyBytes(rawPtr, sp.modifiedBytes.data(), newSize);
+            copyLen = newSize;
+            memcpy(localBuf, sp.modifiedBytes.data(), newSize);
+            packetId = localBuf[0];
         }
     }
     QueueNetEvent(true, localBuf, copyLen, HIGH_PRIORITY, RELIABLE_ORDERED, 0);
@@ -1008,7 +1125,11 @@ void DiagScan(lua_State* L, uintptr_t recvJob)
 }
 int raknet_desync(lua_State* L)
 {
-    desyncing = lua_toboolean(L, 1);
+    desyncing = lua_toboolean(L, 1) != 0;
+    if (lua_isnumber(L, 2))
+        g_desyncPacketId.store(static_cast<int>(lua_tointeger(L, 2)), std::memory_order_relaxed);
+    else if (desyncing)
+        g_desyncPacketId.store(-1, std::memory_order_relaxed);
     return 0;
 }
 int raknet_add_send_hook(lua_State* L)
@@ -1380,44 +1501,44 @@ bool SendRawPacket(const uint8_t* data, uint32_t size, PacketPriority priority, 
         OutputDebugStringA(("[Raknet] SendRawPacket: empty data"));
         return false;
     }
-
-    // Queue for send hooks before sending
+    const uint8_t* sendData = data;
+    uint32_t sendSize = size;
     if (hasSendHooks.load(std::memory_order_relaxed))
     {
-        std::lock_guard<std::mutex> hlock(hooksMutex);
-        if (!OnSharedSendCallbacks.empty())
+        SyncPacket sp;
+        sp.outgoing = true;
+        sp.id = size > 0 ? data[0] : 0;
+        sp.itemId = size > 1 ? data[1] : 0;
+        sp.originalSize = size;
+        sp.priority = priority;
+        sp.reliability = reliability;
+        sp.orderingChannel = channel;
+        sp.data.assign(data, data + size);
+        DispatchPacketSync(sp);
+        if (sp.blocked)
+            return true;
+        if (sp.modified && !sp.modifiedBytes.empty())
         {
-            auto refs = CollectRefs(OnSharedSendCallbacks);
-            std::lock_guard<std::mutex> lock(callbackQueueMutex);
-            for (int ref : refs)
-            {
-                QueuedCallback qc;
-                qc.ref = ref;
-                qc.data.assign(data, data + size);
-                qc.size = size;
-                qc.priority = priority;
-                qc.reliability = reliability;
-                qc.orderingChannel = channel;
-                qc.isSend = true;
-                callbackQueue.push_back(std::move(qc));
-            }
+            sendData = sp.modifiedBytes.data();
+            sendSize = static_cast<uint32_t>(sp.modifiedBytes.size());
         }
     }
+
     const size_t kBSOffset = 0x20;
     const size_t kDataOffset = 0x60;
-    const size_t kTotalSize = kDataOffset + size;
+    const size_t kTotalSize = kDataOffset + sendSize;
     uint8_t* mem = (uint8_t*)VirtualAlloc(NULL, kTotalSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!mem)
         return false;
     memset(mem, 0, kTotalSize);
     uint8_t* dataBuf = mem + kDataOffset;
-    memcpy(dataBuf, data, size);
+    memcpy(dataBuf, sendData, sendSize);
     *reinterpret_cast<uint8_t**>(mem + kBSOffset + 0x10) = dataBuf;
-    *reinterpret_cast<uint32_t*>(mem + kBSOffset + 0x18) = size * 8;
+    *reinterpret_cast<uint32_t*>(mem + kBSOffset + 0x18) = sendSize * 8;
     *reinterpret_cast<uint32_t*>(mem + kBSOffset + 0x20) = 0;
-    *reinterpret_cast<uint32_t*>(mem + kBSOffset + 0x24) = size * 8;
-    *reinterpret_cast<uint32_t*>(mem + kBSOffset + 0x28) = size * 8;
-    *reinterpret_cast<uint32_t*>(mem + kBSOffset + 0x30) = size;
+    *reinterpret_cast<uint32_t*>(mem + kBSOffset + 0x24) = sendSize * 8;
+    *reinterpret_cast<uint32_t*>(mem + kBSOffset + 0x28) = sendSize * 8;
+    *reinterpret_cast<uint32_t*>(mem + kBSOffset + 0x30) = sendSize;
     *reinterpret_cast<uintptr_t*>(mem) = (uintptr_t)(mem + kBSOffset);
     int64_t result = SafeCallOriginalSend(RakPeer_instance, mem, priority, reliability, channel);
     VirtualFree(mem, 0, MEM_RELEASE);
@@ -1426,110 +1547,113 @@ bool SendRawPacket(const uint8_t* data, uint32_t size, PacketPriority priority, 
     OutputDebugStringA(buf);
     return result != 0;
 }
-int raknet_send_raw(lua_State* L)
+static bool ReadPacketDataArg(lua_State* L, int idx, std::string& out)
 {
-    size_t dataLen = 0;
-    const char* data = nullptr;
-    std::string bufferCopy;
-
-    // debUNC sends both a string and a buffer made with buffer.fromstring,
-    // so convert a buffer through buffer.tostring before asking for a string.
-    if (lua_type(L, 1) != LUA_TSTRING)
+    out.clear();
+    if (lua_isstring(L, idx))
     {
-        lua_getglobal(L, ("buffer"));
-        if (lua_istable(L, -1))
-        {
-            lua_getfield(L, -1, ("tostring"));
-            if (lua_isfunction(L, -1))
-            {
-                lua_pushvalue(L, 1);
-                if (lua_pcall(L, 1, 1, 0) == LUA_OK && lua_isstring(L, -1))
-                {
-                    bufferCopy = lua_tostring(L, -1);
-                    data = bufferCopy.data();
-                    dataLen = bufferCopy.size();
-                }
-                lua_pop(L, 1);
-            }
-            else
-            {
-                lua_pop(L, 1);
-            }
-            lua_pop(L, 1);
-        }
-        else
-        {
-            lua_pop(L, 1);
-        }
+        size_t len = 0;
+        const char* data = lua_tolstring(L, idx, &len);
+        if (!data)
+            return false;
+        out.assign(data, len);
+        return true;
     }
-    if (!data)
-        data = luaL_checklstring(L, 1, &dataLen);
-    int priority = (int)luaL_optinteger(L, 2, HIGH_PRIORITY);
-    int reliability = (int)luaL_optinteger(L, 3, RELIABLE_ORDERED);
-    int channel = (int)luaL_optinteger(L, 4, 0);
-    if (dataLen == 0)
+    if (lua_type(L, idx) == LUA_TBUFFER)
     {
-        luaL_error(L, ("raknet.send: empty packet data"));
-        return 0;
+        size_t len = 0;
+        const void* data = lua_tobuffer(L, idx, &len);
+        if (!data)
+            return false;
+        out.assign(static_cast<const char*>(data), len);
+        return true;
     }
-    bool ok = SendRawPacket(reinterpret_cast<const uint8_t*>(data), (uint32_t)dataLen, (PacketPriority)priority,
-                            (PacketReliability)reliability, (char)channel);
-    lua_pushboolean(L, ok);
-    return 1;
+    if (lua_istable(L, idx))
+    {
+        const int len = static_cast<int>(lua_objlen(L, idx));
+        if (len < 0 || len > (1 << 20))
+            luaL_argerror(L, idx, "packet data too large");
+        out.resize(static_cast<size_t>(len));
+        for (int i = 0; i < len; ++i)
+        {
+            lua_rawgeti(L, idx, i + 1);
+            const lua_Integer v = lua_tointeger(L, -1);
+            lua_pop(L, 1);
+            if (v < 0 || v > 255)
+                luaL_argerror(L, idx, "packet byte out of range");
+            out[static_cast<size_t>(i)] = static_cast<char>(v);
+        }
+        return true;
+    }
+    return false;
 }
 
-// Inject a synthetic inbound packet. This mirrors what rakpeerReceiveHook
-// does for a real packet: record it in the packet log and queue it for the
-// registered receive hooks (dispatched on the next scheduler tick).
+static void ParseSendOptions(lua_State* L, int idx, int& priority, int& reliability, int& channel)
+{
+    priority = HIGH_PRIORITY;
+    reliability = RELIABLE_ORDERED;
+    channel = 0;
+    if (lua_istable(L, idx))
+    {
+        lua_getfield(L, idx, "Priority");
+        if (lua_isnumber(L, -1))
+            priority = static_cast<int>(lua_tointeger(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, idx, "Reliability");
+        if (lua_isnumber(L, -1))
+            reliability = static_cast<int>(lua_tointeger(L, -1));
+        lua_pop(L, 1);
+        lua_getfield(L, idx, "OrderingChannel");
+        if (lua_isnumber(L, -1))
+            channel = static_cast<int>(lua_tointeger(L, -1));
+        lua_pop(L, 1);
+    }
+    else
+    {
+        priority = static_cast<int>(luaL_optinteger(L, idx, HIGH_PRIORITY));
+        reliability = static_cast<int>(luaL_optinteger(L, idx + 1, RELIABLE_ORDERED));
+        channel = static_cast<int>(luaL_optinteger(L, idx + 2, 0));
+    }
+    if (priority < 0 || priority > 3)
+        luaL_argerror(L, idx, "priority out of range");
+    if (reliability < 0 || reliability > 7)
+        luaL_argerror(L, idx, "reliability out of range");
+    if (channel < 0 || channel > 31)
+        luaL_argerror(L, idx, "ordering channel out of range");
+}
+
+int raknet_send_raw(lua_State* L)
+{
+    std::string data;
+    if (!ReadPacketDataArg(L, 1, data))
+        luaL_typeerror(L, 1, "string, buffer, or table");
+    if (data.empty())
+        luaL_error(L, "raknet.send: empty packet data");
+    int priority = HIGH_PRIORITY, reliability = RELIABLE_ORDERED, channel = 0;
+    ParseSendOptions(L, 2, priority, reliability, channel);
+    SendRawPacket(reinterpret_cast<const uint8_t*>(data.data()), static_cast<uint32_t>(data.size()),
+                  static_cast<PacketPriority>(priority), static_cast<PacketReliability>(reliability),
+                  static_cast<char>(channel));
+    return 0;
+}
+
+// Inject a synthetic inbound packet into the receive hook path.
 int raknet_receive(lua_State* L)
 {
-    size_t dataLen = 0;
-    const char* data = nullptr;
-    std::string bufferCopy;
-    if (lua_type(L, 1) != LUA_TSTRING)
-    {
-        lua_getglobal(L, ("buffer"));
-        if (lua_istable(L, -1))
-        {
-            lua_getfield(L, -1, ("tostring"));
-            if (lua_isfunction(L, -1))
-            {
-                lua_pushvalue(L, 1);
-                if (lua_pcall(L, 1, 1, 0) == LUA_OK && lua_isstring(L, -1))
-                {
-                    bufferCopy = lua_tostring(L, -1);
-                    data = bufferCopy.data();
-                    dataLen = bufferCopy.size();
-                }
-                lua_pop(L, 1);
-            }
-            else
-            {
-                lua_pop(L, 1);
-            }
-            lua_pop(L, 1);
-        }
-        else
-        {
-            lua_pop(L, 1);
-        }
-    }
-    if (!data)
-        data = luaL_checklstring(L, 1, &dataLen);
-    if (!data || dataLen == 0)
-    {
-        lua_pushboolean(L, false);
-        return 1;
-    }
-    int priority = (int)luaL_optinteger(L, 2, MEDIUM_PRIORITY);
-    int reliability = (int)luaL_optinteger(L, 3, RELIABLE_ORDERED);
-    int channel = (int)luaL_optinteger(L, 4, 0);
-    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data);
+    std::string data;
+    if (!ReadPacketDataArg(L, 1, data))
+        luaL_typeerror(L, 1, "string, buffer, or table");
+    if (data.empty())
+        luaL_error(L, "raknet.receive: empty packet data");
+    int priority = MEDIUM_PRIORITY, reliability = RELIABLE_ORDERED, channel = 0;
+    ParseSendOptions(L, 2, priority, reliability, channel);
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(data.data());
+    const uint32_t dataLen = static_cast<uint32_t>(data.size());
     uint8_t packetId = bytes[0];
     uint8_t itemId = dataLen > 1 ? bytes[1] : 0;
     if (!capturePaused)
-        RecordPacket(packetId, itemId, (uint32_t)(dataLen * 8), (PacketPriority)priority,
-                     (PacketReliability)reliability, (char)channel, (uint32_t)dataLen, bytes, false, 0);
+        RecordPacket(packetId, itemId, dataLen * 8, static_cast<PacketPriority>(priority),
+                     static_cast<PacketReliability>(reliability), static_cast<char>(channel), dataLen, bytes, false, 0);
     bool queued = false;
     if (hasReceiveHooks.load(std::memory_order_relaxed))
     {
@@ -1539,22 +1663,22 @@ int raknet_receive(lua_State* L)
             std::lock_guard<std::mutex> lock(callbackQueueMutex);
             for (auto& cb : OnSharedReceiveCallbacks)
             {
-                if (cb.packetId >= 0 && cb.packetId != (int)packetId)
+                if (cb.packetId >= 0 && cb.packetId != static_cast<int>(packetId))
                     continue;
                 QueuedCallback qc;
                 qc.ref = cb.ref;
                 qc.data.assign(bytes, bytes + dataLen);
-                qc.size = (uint32_t)dataLen;
-                qc.priority = (PacketPriority)priority;
-                qc.reliability = (PacketReliability)reliability;
-                qc.orderingChannel = (char)channel;
+                qc.size = dataLen;
+                qc.priority = static_cast<PacketPriority>(priority);
+                qc.reliability = static_cast<PacketReliability>(reliability);
+                qc.orderingChannel = static_cast<char>(channel);
                 qc.isSend = false;
                 callbackQueue.push_back(std::move(qc));
                 queued = true;
             }
         }
     }
-    lua_pushboolean(L, queued);
+    lua_pushboolean(L, queued ? 1 : 0);
     return 1;
 }
 
@@ -1954,6 +2078,166 @@ void ResetHook(bool restoreEngineVtables)
         OnSharedReceiveCallbacks.clear();
     }
 }
+int raknet_remove_all_send_hooks(lua_State* L)
+{
+    std::lock_guard<std::mutex> lock(hooksMutex);
+    for (auto& cb : OnSharedSendCallbacks)
+        if (cb.L == L && cb.ref != LUA_NOREF)
+            lua_unref(L, cb.ref);
+    OnSharedSendCallbacks.clear();
+    hasSendHooks.store(false, std::memory_order_relaxed);
+    return 0;
+}
+
+int raknet_remove_all_receive_hooks(lua_State* L)
+{
+    std::lock_guard<std::mutex> lock(hooksMutex);
+    for (auto& cb : OnSharedReceiveCallbacks)
+        if (cb.L == L && cb.ref != LUA_NOREF)
+            lua_unref(L, cb.ref);
+    OnSharedReceiveCallbacks.clear();
+    hasReceiveHooks.store(false, std::memory_order_relaxed);
+    return 0;
+}
+
+int raknet_status(lua_State* L)
+{
+    size_t sendCount = 0, recvCount = 0, logCount = 0;
+    {
+        std::lock_guard<std::mutex> lock(hooksMutex);
+        sendCount = OnSharedSendCallbacks.size();
+        recvCount = OnSharedReceiveCallbacks.size();
+    }
+    {
+        std::lock_guard<std::mutex> lock(logMutex);
+        logCount = packetLog.size();
+    }
+    lua_newtable(L);
+    lua_pushboolean(L, FeatureGates::RaknetEnabled() ? 1 : 0);
+    lua_setfield(L, -2, "Enabled");
+    lua_pushboolean(L, hooked ? 1 : 0);
+    lua_setfield(L, -2, "Hooked");
+    lua_pushboolean(L, rbxConnHooked ? 1 : 0);
+    lua_setfield(L, -2, "RbxTransportHooked");
+    lua_pushboolean(L, hooked || rbxConnHooked ? 1 : 0);
+    lua_setfield(L, -2, "Connected");
+    lua_pushinteger(L, static_cast<lua_Integer>(sendCount));
+    lua_setfield(L, -2, "SendHooks");
+    lua_pushinteger(L, static_cast<lua_Integer>(recvCount));
+    lua_setfield(L, -2, "ReceiveHooks");
+    lua_pushinteger(L, static_cast<lua_Integer>(logCount));
+    lua_setfield(L, -2, "PacketLog");
+    lua_pushboolean(L, capturePaused ? 1 : 0);
+    lua_setfield(L, -2, "CapturePaused");
+    lua_pushboolean(L, desyncing ? 1 : 0);
+    lua_setfield(L, -2, "Desync");
+    lua_pushboolean(L, desyncPing ? 1 : 0);
+    lua_setfield(L, -2, "DesyncPing");
+    return 1;
+}
+
+int raknet_get_peer_id(lua_State* L)
+{
+    lua_pushnil(L);
+    return 1;
+}
+
+int raknet_get_instance_by_id(lua_State* L)
+{
+    lua_pushnil(L);
+    return 1;
+}
+
+int raknet_get_network_schema(lua_State* L)
+{
+    lua_newtable(L);
+    lua_newtable(L);
+    lua_setfield(L, -2, "Classes");
+    lua_newtable(L);
+    lua_setfield(L, -2, "Properties");
+    lua_newtable(L);
+    lua_setfield(L, -2, "Events");
+    lua_newtable(L);
+    lua_setfield(L, -2, "Enums");
+    lua_newtable(L);
+    lua_setfield(L, -2, "Types");
+    lua_pushboolean(L, 0);
+    lua_setfield(L, -2, "Ready");
+    return 1;
+}
+
+static int signal_connection_disconnect(lua_State* L)
+{
+    const bool isSend = lua_toboolean(L, lua_upvalueindex(2)) != 0;
+    const void* targetFn = lua_topointer(L, lua_upvalueindex(1));
+    std::lock_guard<std::mutex> lock(hooksMutex);
+    auto& list = isSend ? OnSharedSendCallbacks : OnSharedReceiveCallbacks;
+    for (size_t i = 0; i < list.size(); ++i)
+    {
+        lua_getref(L, list[i].ref);
+        const void* refFn = lua_topointer(L, -1);
+        lua_pop(L, 1);
+        if (refFn && targetFn && refFn == targetFn)
+        {
+            lua_unref(L, list[i].ref);
+            list.erase(list.begin() + static_cast<std::ptrdiff_t>(i));
+            break;
+        }
+    }
+    if (isSend)
+        hasSendHooks.store(!list.empty(), std::memory_order_relaxed);
+    else
+        hasReceiveHooks.store(!list.empty(), std::memory_order_relaxed);
+    if (lua_istable(L, 1))
+    {
+        lua_pushboolean(L, 0);
+        lua_setfield(L, 1, "Connected");
+    }
+    return 0;
+}
+
+static int signal_connect_common(lua_State* L, bool isSend)
+{
+    const int cbArg = lua_istable(L, 1) ? 2 : 1;
+    luaL_checktype(L, cbArg, LUA_TFUNCTION);
+    int packetId = -1;
+    if (!isSend && lua_isnumber(L, cbArg + 1))
+        packetId = static_cast<int>(lua_tointeger(L, cbArg + 1));
+    lua_pushvalue(L, cbArg);
+    const int ref = lua_ref(L, -1);
+    {
+        std::lock_guard<std::mutex> lock(hooksMutex);
+        if (isSend)
+        {
+            OnSharedSendCallbacks.push_back({Shared::ExploitThread, ref, -1});
+            hasSendHooks.store(true, std::memory_order_relaxed);
+        }
+        else
+        {
+            OnSharedReceiveCallbacks.push_back({Shared::ExploitThread, ref, packetId});
+            hasReceiveHooks.store(true, std::memory_order_relaxed);
+        }
+    }
+    lua_newtable(L);
+    lua_pushboolean(L, 1);
+    lua_setfield(L, -2, "Connected");
+    lua_pushvalue(L, cbArg);
+    lua_pushboolean(L, isSend ? 1 : 0);
+    lua_pushcclosure(L, signal_connection_disconnect, "RaknetSignalConnection.Disconnect", 2);
+    lua_setfield(L, -2, "Disconnect");
+    return 1;
+}
+
+int raknet_on_send_connect(lua_State* L)
+{
+    return signal_connect_common(L, true);
+}
+
+int raknet_on_receive_connect(lua_State* L)
+{
+    return signal_connect_common(L, false);
+}
+
 int raknet_is_enabled(lua_State* L)
 {
     lua_pushboolean(L, FeatureGates::RaknetEnabled() ? 1 : 0);
@@ -1962,6 +2246,8 @@ int raknet_is_enabled(lua_State* L)
 
 void register_lib(lua_State* L)
 {
+    g_hookLua = L;
+    g_hookLuaThreadId = std::this_thread::get_id();
     funcnameinc = 0;
     desyncing = false;
     hasSendHooks.store(false, std::memory_order_relaxed);
@@ -2009,6 +2295,19 @@ void register_lib(lua_State* L)
 
     lua_newtable(L);
     Environment->make_table_function(L, ("is_enabled"), raknet_is_enabled, funcnameinc++);
+    Environment->make_table_function(L, ("status"), raknet_status, funcnameinc++);
+    Environment->make_table_function(L, ("stats"), raknet_status, funcnameinc++);
+    Environment->make_table_function(L, ("get_peer_id"), raknet_get_peer_id, funcnameinc++);
+    Environment->make_table_function(L, ("getpeerid"), raknet_get_peer_id, funcnameinc++);
+    Environment->make_table_function(L, ("get_instance_by_id"), raknet_get_instance_by_id, funcnameinc++);
+    Environment->make_table_function(L, ("getinstancebyid"), raknet_get_instance_by_id, funcnameinc++);
+    Environment->make_table_function(L, ("get_network_schema"), raknet_get_network_schema, funcnameinc++);
+    Environment->make_table_function(L, ("getnetworkschema"), raknet_get_network_schema, funcnameinc++);
+    Environment->make_table_function(L, ("get_schema"), raknet_get_network_schema, funcnameinc++);
+    Environment->make_table_function(L, ("remove_all_send_hooks"), raknet_remove_all_send_hooks, funcnameinc++);
+    Environment->make_table_function(L, ("removeallsendhooks"), raknet_remove_all_send_hooks, funcnameinc++);
+    Environment->make_table_function(L, ("remove_all_receive_hooks"), raknet_remove_all_receive_hooks, funcnameinc++);
+    Environment->make_table_function(L, ("removeallreceivehooks"), raknet_remove_all_receive_hooks, funcnameinc++);
     Environment->make_table_function(L, ("desync"), raknet_desync, funcnameinc++);
     Environment->make_table_function(L, ("add_send_hook"), raknet_add_send_hook, funcnameinc++);
     Environment->make_table_function(L, ("addsendhook"), raknet_add_send_hook, funcnameinc++);
@@ -2030,6 +2329,24 @@ void register_lib(lua_State* L)
     lua_newtable(L);
     Environment->make_table_function(L, ("new"), raknet_bitstream_new, funcnameinc++);
     lua_setfield(L, -2, ("BitStream"));
+    lua_newtable(L);
+    lua_pushcfunction(L, raknet_on_send_connect, "OnPacketSend.Connect");
+    lua_setfield(L, -2, ("Connect"));
+    lua_setfield(L, -2, ("OnPacketSend"));
+    lua_newtable(L);
+    lua_pushcfunction(L, raknet_on_receive_connect, "OnPacketReceive.Connect");
+    lua_setfield(L, -2, ("Connect"));
+    lua_setfield(L, -2, ("OnPacketReceive"));
+    lua_pushcfunction(L, raknet_remove_all_send_hooks, "removeallsendhooks");
+    lua_setfield(L, -2, ("removeallsendhooks"));
+    lua_pushcfunction(L, raknet_remove_all_receive_hooks, "removeallreceivehooks");
+    lua_setfield(L, -2, ("removeallreceivehooks"));
+    lua_pushcfunction(L, raknet_status, "status");
+    lua_setfield(L, -2, ("status"));
+    lua_pushboolean(L, FeatureGates::RaknetEnabled() ? 1 : 0);
+    lua_setfield(L, -2, ("enabled"));
+    lua_pushvalue(L, -1);
+    lua_setglobal(L, ("RakNet"));
     lua_setglobal(L, ("raknet"));
     Environment->make_global(L, ("add_send_hook"), Raknet::raknet_add_send_hook, funcnameinc++);
     Environment->make_global(L, ("remove_send_hook"), Raknet::raknet_remove_send_hook, funcnameinc++);

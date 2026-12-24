@@ -54,6 +54,27 @@ static const std::vector<const char*> blocked_func_names = {
     "AddCoreScriptLocal",
     "SaveScriptProfilingData",
     "GetRobuxBalance",
+    "GetBalance",
+    "GetInventory",
+    "GetInventoryAsync",
+    "GetUserInventory",
+    "GetUserAssets",
+    "GetUserAsset",
+    "GetUserAssetAsync",
+    "GetOwnedAssets",
+    "GetAssetIds",
+    "GetBatchItemDetails",
+    "GetItemDetails",
+    "GetOutfits",
+    "GetOutfitsAsync",
+    "GetFavorite",
+    "GetFavorites",
+    "GetRecommendedAssets",
+    "GetRecommendedAssetsByAssetType",
+    "GetPermissions",
+    "GetUserData",
+    "GetAccountInfo",
+    "GetAccountDetails",
     "PerformPurchase",
     "PerformPurchaseV2",
     "PerformBulkPurchase",
@@ -238,11 +259,7 @@ static const std::unordered_set<std::string> blocked_funcs = []
     return out;
 }();
 
-static const std::vector<const char*> blocked_service_names = {
-    "MicroProfilerService",
-    "TestService",
-    "StudioService",
-};
+static const std::vector<const char*> blocked_service_names = {};
 static const std::unordered_set<std::string> blocked_services = []
 {
     std::unordered_set<std::string> out;
@@ -310,11 +327,7 @@ const char* const kDefaultDisabledFuncNames[] = {
     "SignalUpdateOutfitFailed",
     "SignalUpdateOutfitPermissionDenied",
 };
-const char* const kDefaultDisabledServiceNames[] = {
-    "MicroProfilerService",
-    "TestService",
-    "StudioService",
-};
+const std::vector<const char*> kDefaultDisabledServiceNames = {};
 
 std::filesystem::path BlockListConfigPath()
 {
