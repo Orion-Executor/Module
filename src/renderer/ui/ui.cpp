@@ -7160,18 +7160,29 @@ void module::core::graphics::ui::c_ui::draw()
                     blaze_search_box("##hdr_log_filter", log_filter, sizeof(log_filter), "Filter logs...", search_w,
                                      search_h, scale);
                     const auto hdr_log_snapshot = log_mgr.snapshot();
-                    int hdr_log_count = 0;
+                    std::vector<std::string> log_sources;
                     for (const auto& l : *hdr_log_snapshot)
+                        if (!l.source.empty())
+                            log_sources.push_back(l.source);
+                    std::sort(log_sources.begin(), log_sources.end());
+                    log_sources.erase(std::unique(log_sources.begin(), log_sources.end()), log_sources.end());
+                    const auto matches_log_filter = [&](const LogEntry& l) -> bool
                     {
                         if (!l.visible)
-                            continue;
+                            return false;
                         if (log_filter[0] && !contains_icase(l.content, log_filter))
-                            continue;
+                            return false;
                         if (log_min_level > 0 &&
                             static_cast<uint8_t>(l.level) < static_cast<uint8_t>(kBlazeLogThresholds[log_min_level]))
-                            continue;
-                        ++hdr_log_count;
-                    }
+                            return false;
+                        if (!log_source_filter.empty() && l.source != log_source_filter)
+                            return false;
+                        return true;
+                    };
+                    int hdr_log_count = 0;
+                    for (const auto& l : *hdr_log_snapshot)
+                        if (matches_log_filter(l))
+                            ++hdr_log_count;
                     char count_buf[32];
                     snprintf(count_buf, sizeof(count_buf), "%d entries", hdr_log_count);
                     const float csz = 14.0f * scale;
@@ -7185,9 +7196,17 @@ void module::core::graphics::ui::c_ui::draw()
                     const float auto_w = al_w + 8.0f * scale + 32.0f * scale;
                     const float clear_w = blaze_btn_width("Clear", scale, ICON_DELETE);
                     const float pill_w = blaze_pill_width(kBlazeLogLevels[log_min_level], scale);
+                    const float src_w = ImMin(150.0f * scale, search_w * 0.72f);
+                    const float export_btn_w = 28.0f * scale;
                     float rx = right_x;
                     rx -= clear_w;
                     const float x_clear = rx;
+                    rx -= 8.0f * scale;
+                    rx -= export_btn_w;
+                    const float x_export = rx;
+                    rx -= 8.0f * scale;
+                    rx -= src_w;
+                    const float x_source = rx;
                     rx -= 8.0f * scale;
                     rx -= chip_w;
                     const float x_chip = rx;
@@ -7200,9 +7219,40 @@ void module::core::graphics::ui::c_ui::draw()
 
                     SetCursorScreenPos(ImVec2(x_pill, pill_y));
                     int lvl = log_min_level;
-                    if (blaze_dropdown("##hdr_log_level", kBlazeLogLevels[log_min_level], kBlazeLogLevels, 6, &lvl,
+                    if (blaze_dropdown("##log_level", kBlazeLogLevels[log_min_level], kBlazeLogLevels, 6, &lvl,
                                        scale))
                         log_min_level = lvl;
+                    SetCursorScreenPos(ImVec2(x_source, pill_y));
+                    std::vector<const char*> source_labels;
+                    source_labels.push_back("All sources");
+                    for (const auto& src : log_sources)
+                        source_labels.push_back(src.c_str());
+                    int source_idx = 0;
+                    for (size_t si = 0; si < log_sources.size(); ++si)
+                        if (log_sources[si] == log_source_filter)
+                            source_idx = static_cast<int>(si + 1);
+                    if (blaze_dropdown("##log_source", source_labels[source_idx], source_labels.data(),
+                                       static_cast<int>(source_labels.size()), &source_idx, scale))
+                        log_source_filter = source_idx > 0 ? log_sources[static_cast<size_t>(source_idx - 1)] : std::string();
+                    SetCursorScreenPos(ImVec2(x_export, ib_y));
+                    if (blaze_icon_btn("##log_export", ICON_EXPORT, scale, false, "Export filtered output (.log)"))
+                    {
+                        std::string out;
+                        for (const auto& l : *hdr_log_snapshot)
+                        {
+                            if (!matches_log_filter(l))
+                                continue;
+                            out += l.content;
+                            if (out.empty() || out.back() != static_cast<char>(10))
+                                out += static_cast<char>(10);
+                        }
+                        SYSTEMTIME st{};
+                        GetLocalTime(&st);
+                        char name[64]{};
+                        snprintf(name, sizeof(name), "orion_log_%04u%02u%02u_%02u%02u%02u.log", st.wYear, st.wMonth,
+                                 st.wDay, st.wHour, st.wMinute, st.wSecond);
+                        launch_save_file_dialog(name, std::move(out), SaveFileKind::Log);
+                    }
                     cdl->AddText(
                         rf, asz,
                         ImVec2(x_auto,
@@ -7809,6 +7859,8 @@ void module::core::graphics::ui::c_ui::draw()
                                     continue;
                                 if (log_min_level > 0 && static_cast<uint8_t>(l.level) <
                                                              static_cast<uint8_t>(kBlazeLogThresholds[log_min_level]))
+                                    continue;
+                                if (!log_source_filter.empty() && l.source != log_source_filter)
                                     continue;
                                 ++drawn_rows;
                                 std::string ts;
