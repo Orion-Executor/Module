@@ -184,9 +184,9 @@ inline const std::unordered_map<std::string, std::unordered_set<std::string>>& R
                                   "SendUniverseChatPresetAsync", "PromptJoinAsync"});
         add({"FriendsCallingService"}, {"StartCall"});
         add({"SocialService"}, {"InvokeIrisInvite", "PromptJoinAsync"});
-        add({"MarketplaceService"}, {"OpenScreenshotsFolder", "OpenVideosFolder", "OpenFileInWebBrowser",
-                                      "OpenFolder", "RevealFileInFolder", "OpenWeChatAuthWindow",
-                                      "PerformManagedUpdate", "RegisterUGCValidationFunction"});
+        add({"MarketplaceService"},
+            {"OpenScreenshotsFolder", "OpenVideosFolder", "OpenFileInWebBrowser", "OpenFolder", "RevealFileInFolder",
+             "OpenWeChatAuthWindow", "PerformManagedUpdate", "RegisterUGCValidationFunction"});
         add({"ScriptProfilerService", "DataModel"}, {"DumpToFileAsync"});
         add({"ScriptContext", "DataModel"}, {"Run"});
         return out;
