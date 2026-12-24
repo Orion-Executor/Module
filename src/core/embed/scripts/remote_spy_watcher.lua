@@ -19,7 +19,9 @@ local function attach_callback(inst, method)
     if callbacks_seen[cb] then return end
     callbacks_seen[cb] = true
     local wrapped = function(...)
-        __orion_remote_spy_incoming(inst, method, ...)
+        if __orion_remote_spy_incoming(inst, method, ...) then
+            return nil
+        end
         return cb(...)
     end
     pcall(setcallbackvalue, inst, method, wrapped)

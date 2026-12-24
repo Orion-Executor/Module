@@ -8295,6 +8295,7 @@ void module::core::graphics::ui::c_ui::draw()
                     PopStyleVar(2);
                     const float clear_w = chip_btn_width("Clear", scale);
                     const float pause_w = chip_btn_width(spy_paused ? "Resume" : "Pause", scale);
+                    const float export_w = chip_btn_width("Export", scale);
                     float rx = m_org.x + main_w - pad - clear_w;
                     SetCursorScreenPos(ImVec2(rx, m_org.y + 10.0f * scale));
                     if (chip_btn("##rspy_clear", "Clear", scale))
@@ -8312,6 +8313,10 @@ void module::core::graphics::ui::c_ui::draw()
                         spy_paused = !spy_paused;
                         RemoteSpy::SetPaused(spy_paused);
                     }
+                    rx -= export_w + 8.0f * scale;
+                    SetCursorScreenPos(ImVec2(rx, m_org.y + 10.0f * scale));
+                    if (chip_btn("##rspy_export", "Export", scale))
+                        launch_save_file_dialog("remote_spy.html", RemoteSpy::BuildHtml(), true);
                     mdl->AddLine(ImVec2(m_org.x + 1.0f, m_org.y + bar_h - 0.5f),
                                  ImVec2(m_org.x + main_w - 1.0f, m_org.y + bar_h - 0.5f), kBorder, 1.0f);
                     const auto contains = [](const std::string& value, const std::string& needle) -> bool
@@ -8428,10 +8433,19 @@ void module::core::graphics::ui::c_ui::draw()
                                 if (c.id == spy_selected_call)
                                 {
                                     Separator();
+                                    const std::string generated = RemoteSpy::GenerateCode(c);
+                                    if (Button("Copy code", ImVec2(100.0f * scale, 24.0f * scale)))
+                                        SetClipboardText(generated.c_str());
+                                    SameLine(0.0f, 6.0f * scale);
+                                    if (Button("Execute", ImVec2(100.0f * scale, 24.0f * scale)))
+                                        RemoteSpy::RequestExecute(generated);
+                                    SameLine(0.0f, 6.0f * scale);
                                     if (Button("Copy call", ImVec2(100.0f * scale, 24.0f * scale)))
                                         SetClipboardText(RemoteSpy::FormatCallForCopy(c).c_str());
-                                    SameLine();
-                                    TextWrapped("%s(%s)", c.method.c_str(), c.args.c_str());
+                                    Separator();
+                                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.78f, 0.86f, 0.96f, 1.0f));
+                                    TextWrapped("%s", generated.c_str());
+                                    ImGui::PopStyleColor();
                                     break;
                                 }
                         }

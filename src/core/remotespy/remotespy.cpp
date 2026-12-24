@@ -9,6 +9,7 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -33,6 +34,7 @@ struct State
     bool watcher_installed = false;
     uint64_t watcher_generation = 0;
     lua_State* watcher_lua = nullptr;
+    std::string pending_execute;
 };
 
 State& GetState()
@@ -237,7 +239,29 @@ std::string CurrentOrigin(lua_State* L)
     return {};
 }
 
-uint64_t RegisterRemoteLocked(State& st, uintptr_t address, const std::string& class_name, const std::string& name)
+std::string ReadInstancePath(lua_State* L, int idx)
+{
+    if (!L || !lua_isuserdata(L, idx))
+        return {};
+    const int top = lua_gettop(L);
+    lua_getfield(L, idx, "GetFullName");
+    std::string path;
+    if (lua_isfunction(L, -1))
+    {
+        lua_pushvalue(L, idx);
+        if (lua_pcall(L, 1, 1, 0) == LUA_OK && lua_isstring(L, -1))
+            path = ReadLuaString(L, -1, 512);
+        else
+            lua_pop(L, 1);
+    }
+    else
+        lua_pop(L, 1);
+    lua_settop(L, top);
+    return path;
+}
+
+uint64_t RegisterRemoteLocked(State& st, uintptr_t address, const std::string& class_name, const std::string& name,
+                              const std::string& path)
 {
     auto it = st.remote_by_address.find(address);
     if (it != st.remote_by_address.end())
@@ -247,6 +271,8 @@ uint64_t RegisterRemoteLocked(State& st, uintptr_t address, const std::string& c
             {
                 if (!name.empty() && r.name != name)
                     r.name = name;
+                if (!path.empty() && r.path != path)
+                    r.path = path;
                 return r.id;
             }
     }
@@ -255,6 +281,7 @@ uint64_t RegisterRemoteLocked(State& st, uintptr_t address, const std::string& c
     info.address = address;
     info.class_name = class_name;
     info.name = name;
+    info.path = path;
     const uint64_t id = info.id;
     st.remotes.push_back(std::move(info));
     st.remote_by_address[address] = id;
@@ -294,11 +321,12 @@ void RecordCall(lua_State* L, int targetIdx, const std::string& method, int argS
     if (!address)
         return;
     std::string remoteName = ReadInstanceName(L, targetIdx);
+    std::string remotePath = ReadInstancePath(L, targetIdx);
     std::string args = FormatArgs(L, argStart, argEnd);
     std::string origin = CurrentOrigin(L);
     const uint64_t now = GetTickCount64();
     std::lock_guard<std::mutex> lock(st.mutex);
-    const uint64_t rid = RegisterRemoteLocked(st, address, class_name, remoteName);
+    const uint64_t rid = RegisterRemoteLocked(st, address, class_name, remoteName, remotePath);
     for (auto& r : st.remotes)
         if (r.id == rid)
         {
@@ -317,6 +345,7 @@ void RecordCall(lua_State* L, int targetIdx, const std::string& method, int argS
     call.origin = std::move(origin);
     call.remote_class = class_name;
     call.remote_name = remoteName;
+    call.remote_path = remotePath;
     st.calls.push_back(std::move(call));
     if (st.calls.size() > 4000)
         st.calls.pop_front();
@@ -333,9 +362,25 @@ void RegisterLua(lua_State* L)
             return 0;
         size_t len = 0;
         const char* method = lua_tolstring(LS, 2, &len);
+        bool blocked = false;
+        if (lua_isuserdata(LS, 1))
+        {
+            void* ud = lua_touserdata(LS, 1);
+            if (ud && Reflection::can_read(reinterpret_cast<uintptr_t>(ud), sizeof(uintptr_t)))
+            {
+                const uintptr_t addr = *reinterpret_cast<uintptr_t*>(ud);
+                State& st = GetState();
+                std::lock_guard<std::mutex> lock(st.mutex);
+                auto it = st.remote_by_address.find(addr);
+                if (it != st.remote_by_address.end())
+                    for (const auto& r : st.remotes)
+                        if (r.id == it->second) { blocked = r.blocked; break; }
+            }
+        }
         if (method)
-            RecordCall(LS, 1, std::string(method, len), 3, lua_gettop(LS), false, false);
-        return 0;
+            RecordCall(LS, 1, std::string(method, len), 3, lua_gettop(LS), false, blocked);
+        lua_pushboolean(LS, blocked ? 1 : 0);
+        return 1;
     };
     lua_pushcclosure(L, incoming, "__orion_remote_spy_incoming", 0);
     lua_setglobal(L, "__orion_remote_spy_incoming");
@@ -475,6 +520,25 @@ void Tick(lua_State* L)
         else
             lua_pop(L, 1);
     }
+    std::string pending;
+    {
+        std::lock_guard<std::mutex> lock(st.mutex);
+        pending.swap(st.pending_execute);
+    }
+    if (!pending.empty())
+    {
+        const std::string pending_bytecode = Execution::CompileScript(pending);
+        if (!pending_bytecode.empty())
+        {
+            if (luau_load(L, "=RemoteSpyExecute", pending_bytecode.data(), pending_bytecode.size(), 0) == LUA_OK)
+            {
+                if (lua_pcall(L, 0, 0, 0) != LUA_OK)
+                    lua_pop(L, 1);
+            }
+            else
+                lua_pop(L, 1);
+        }
+    }
 }
 
 void Snapshot(std::vector<RemoteInfo>& remotes, std::vector<CallInfo>& calls)
@@ -539,4 +603,117 @@ std::string FormatCallForCopy(const CallInfo& call)
     }
     return out;
 }
+static std::string PathPartEscape(const std::string& part)
+{
+    std::string out;
+    for (char c : part)
+    {
+        if (c == 34 || c == 92)
+            out.push_back(static_cast<char>(92));
+        out.push_back(c);
+    }
+    return out;
+}
+
+static std::string LuaPathExpr(const std::string& path)
+{
+    if (path.empty())
+        return "game";
+    std::string out;
+    size_t start = 0;
+    while (start <= path.size())
+    {
+        const size_t dot = path.find('.', start);
+        const std::string part = path.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+        if (!part.empty())
+        {
+            bool ident = std::isalpha(static_cast<unsigned char>(part[0])) || part[0] == '_';
+            for (char c : part)
+                if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_'))
+                    ident = false;
+            if (ident)
+                out += (out.empty() ? "" : ".") + part;
+            else
+                out += (out.empty() ? "" : ".") + ("[\"" + PathPartEscape(part) + "\"]");
+        }
+        if (dot == std::string::npos)
+            break;
+        start = dot + 1;
+    }
+    return out.empty() ? "game" : out;
+}
+
+std::string GenerateCode(const CallInfo& call)
+{
+    std::string remote = LuaPathExpr(call.remote_path);
+    if (remote == "game" && !call.remote_name.empty())
+        remote = "game:FindFirstChild(\"" + PathPartEscape(call.remote_name) + "\", true)";
+    std::string out;
+    if (!call.outgoing)
+    {
+        out = "-- Incoming " + call.remote_class + " " + call.method + "\n";
+        out += "local remote = " + remote + "\n";
+        if (call.method == "OnClientInvoke")
+            out += "remote.OnClientInvoke = function(" + call.args + ")\n    -- return ...\nend";
+        else if (call.method == "OnInvoke")
+            out += "remote.OnInvoke = function(" + call.args + ")\n    -- return ...\nend";
+        else
+            out += "remote." + call.method + ":Connect(function(" + call.args + ")\n    -- incoming\nend)";
+        return out;
+    }
+    out = "local remote = " + remote + "\n";
+    if (call.method == "InvokeServer")
+        out += "local result = remote:InvokeServer(" + call.args + ")";
+    else if (call.method == "Invoke")
+        out += "local result = remote:Invoke(" + call.args + ")";
+    else if (call.method == "Fire" || call.method == "fire")
+        out += "remote:Fire(" + call.args + ")";
+    else
+        out += "remote:FireServer(" + call.args + ")";
+    return out;
+}
+
+static std::string HtmlEscape(const std::string& s)
+{
+    std::string out;
+    for (char c : s)
+    {
+        if (c == '&') out += "&amp;";
+        else if (c == '<') out += "&lt;";
+        else if (c == '>') out += "&gt;";
+        else if (c == '"') out += "&quot;";
+        else out.push_back(c);
+    }
+    return out;
+}
+
+std::string BuildHtml()
+{
+    std::vector<RemoteInfo> remotes;
+    std::vector<CallInfo> calls;
+    Snapshot(remotes, calls);
+    std::string out = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Orion Remote Spy</title>"
+                      "<style>body{background:#0b0b0d;color:#e6e6e6;font:13px Consolas,monospace;padding:16px}"
+                      "table{border-collapse:collapse;width:100%}td,th{border:1px solid #333;padding:4px 8px;text-align:left}"
+                      "th{background:#17171b}tr:nth-child(even){background:#111115}</style></head><body>"
+                      "<h2>Orion Remote Spy</h2><table><tr><th>Dir</th><th>Remote</th><th>Class</th><th>Method</th>"
+                      "<th>Arguments</th><th>Origin</th><th>Blocked</th></tr>";
+    for (const auto& c : calls)
+    {
+        out += "<tr><td>" + std::string(c.outgoing ? "OUT" : "IN") + "</td><td>" + HtmlEscape(c.remote_name) +
+               "</td><td>" + HtmlEscape(c.remote_class) + "</td><td>" + HtmlEscape(c.method) + "</td><td>" +
+               HtmlEscape(c.args) + "</td><td>" + HtmlEscape(c.origin) + "</td><td>" +
+               std::string(c.blocked ? "yes" : "") + "</td></tr>";
+    }
+    out += "</table></body></html>";
+    return out;
+}
+
+void RequestExecute(const std::string& code)
+{
+    State& st = GetState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    st.pending_execute = code;
+}
+
 } // namespace RemoteSpy

@@ -18,6 +18,7 @@ struct RemoteInfo
     uintptr_t address = 0;
     std::string class_name;
     std::string name;
+    std::string path;
     bool blocked = false;
     bool ignored = false;
     uint64_t calls = 0;
@@ -36,6 +37,7 @@ struct CallInfo
     std::string origin;
     std::string remote_class;
     std::string remote_name;
+    std::string remote_path;
 };
 
 void RegisterLua(lua_State* L);
@@ -48,4 +50,7 @@ void SetRemoteIgnored(uint64_t id, bool ignored);
 void SetPaused(bool paused);
 bool IsPaused();
 std::string FormatCallForCopy(const CallInfo& call);
+std::string GenerateCode(const CallInfo& call);
+std::string BuildHtml();
+void RequestExecute(const std::string& code);
 } // namespace RemoteSpy
