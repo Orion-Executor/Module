@@ -2053,7 +2053,10 @@ int getreferencedby(lua_State* L)
     {
         lua_State* L;
         size_t old;
-        ~GcThresholdGuard() { L->global->GCthreshold = old; }
+        ~GcThresholdGuard()
+        {
+            L->global->GCthreshold = old;
+        }
     } gcGuard{L, oldThreshold};
 
     luaM_visitgco(L, &ctx,
@@ -2075,8 +2078,7 @@ int getreferencedby(lua_State* L)
                               {
                                   Udata* u = uvalue(v);
                                   void* ud = u ? u->data : nullptr;
-                                  if (u && u->len >= sizeof(void*) && ud &&
-                                      *static_cast<void**>(ud) == c->targetPtr)
+                                  if (u && u->len >= sizeof(void*) && ud && *static_cast<void**>(ud) == c->targetPtr)
                                       found = true;
                               }
                           }
@@ -2092,16 +2094,14 @@ int getreferencedby(lua_State* L)
                               {
                                   Udata* u = uvalue(&n->val);
                                   void* ud = u ? u->data : nullptr;
-                                  if (u && u->len >= sizeof(void*) && ud &&
-                                      *static_cast<void**>(ud) == c->targetPtr)
+                                  if (u && u->len >= sizeof(void*) && ud && *static_cast<void**>(ud) == c->targetPtr)
                                       found = true;
                               }
                               else if (ttisuserdata(&n->key))
                               {
                                   Udata* u = uvalue(&n->key);
                                   void* ud = u ? u->data : nullptr;
-                                  if (u && u->len >= sizeof(void*) && ud &&
-                                      *static_cast<void**>(ud) == c->targetPtr)
+                                  if (u && u->len >= sizeof(void*) && ud && *static_cast<void**>(ud) == c->targetPtr)
                                       found = true;
                               }
                           }

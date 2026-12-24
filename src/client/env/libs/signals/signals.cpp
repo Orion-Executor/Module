@@ -1925,8 +1925,7 @@ static bool copy_signal_value(lua_State* from, int index, lua_State* to, CrossSt
         return true;
     }
     case LUA_TUSERDATA:
-        if (strcmp(luaL_typename(from, index), ("Instance")) == 0 &&
-            lua_objlen(from, index) >= sizeof(uintptr_t))
+        if (strcmp(luaL_typename(from, index), ("Instance")) == 0 && lua_objlen(from, index) >= sizeof(uintptr_t))
         {
             const uintptr_t instance = *reinterpret_cast<uintptr_t*>(lua_touserdata(from, index));
             if (instance)

@@ -196,8 +196,7 @@ module::core::environment::parsed_url_t module::core::environment::c_http::parse
     if (colon != std::string::npos)
     {
         const std::string portText = host_port.substr(colon + 1);
-        if (portText.empty() || portText.size() > 5 ||
-            portText.find_first_not_of("0123456789") != std::string::npos)
+        if (portText.empty() || portText.size() > 5 || portText.find_first_not_of("0123456789") != std::string::npos)
         {
             p.host.clear();
             return p;

@@ -68,8 +68,7 @@ std::string read_engine_string(uintptr_t object, size_t maxLength)
     uint64_t capacity = 0;
     if (!read_u64(object + 0x10, length) || !read_u64(object + 0x18, capacity))
         return {};
-    if (length == 0 || length > maxLength || length > kMaxNameLength || capacity < length ||
-        capacity > (1ULL << 24))
+    if (length == 0 || length > maxLength || length > kMaxNameLength || capacity < length || capacity > (1ULL << 24))
         return {};
 
     uintptr_t data = object;
@@ -109,8 +108,7 @@ std::string read_class_name(uintptr_t instance)
     return read_engine_string(static_cast<uintptr_t>(descriptor) + Offsets::Instance::ClassName, kMaxClassNameLength);
 }
 
-void read_children(uintptr_t instance, std::vector<uint64_t>& out, const std::atomic<bool>* cancel,
-                   uint64_t started)
+void read_children(uintptr_t instance, std::vector<uint64_t>& out, const std::atomic<bool>* cancel, uint64_t started)
 {
     out.clear();
     uint64_t container = 0;

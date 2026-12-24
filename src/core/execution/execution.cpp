@@ -248,8 +248,7 @@ std::string Execution::CompileScriptTracked(std::string Source, int optimization
         const BytecodeCacheKey key{HashSourceFnv1a(Source), Source.size()};
         const size_t entryBytes = Source.size() + Bytecode.size();
         std::lock_guard<std::mutex> lock(g_BytecodeCacheMutex);
-        if (g_BytecodeCache.size() >= kMaxCacheEntries ||
-            g_BytecodeCacheTotalBytes + entryBytes > kMaxCacheTotalBytes)
+        if (g_BytecodeCache.size() >= kMaxCacheEntries || g_BytecodeCacheTotalBytes + entryBytes > kMaxCacheTotalBytes)
             ClearBytecodeCacheLocked();
         auto existing = g_BytecodeCache.find(key);
         if (existing != g_BytecodeCache.end())

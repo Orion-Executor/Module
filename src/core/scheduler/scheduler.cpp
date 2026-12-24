@@ -815,8 +815,7 @@ static void StartHangWatchdogOnce()
                                         }
                                         if (gotSecond)
                                         {
-                                            LOGF("Watchdog",
-                                                 "  Thread tid=%lu rip1=%s rip2=%s [%s] moduleStack=[%s]",
+                                            LOGF("Watchdog", "  Thread tid=%lu rip1=%s rip2=%s [%s] moduleStack=[%s]",
                                                  static_cast<unsigned long>(te.th32ThreadID), tDesc, tDesc2,
                                                  (tRip == tRip2) ? "STUCK/BLOCKED" : "SPINNING", modHits);
                                         }
