@@ -199,7 +199,8 @@ static const std::vector<const char*> blocked_func_names = {
 static const std::unordered_set<std::string> blocked_funcs = []
 {
     std::unordered_set<std::string> out;
-    for (const char* name : blocked_func_names) out.insert(AsciiLowerCopy(name));
+    for (const char* name : blocked_func_names)
+        out.insert(AsciiLowerCopy(name));
     return out;
 }();
 
@@ -212,7 +213,8 @@ static const std::vector<const char*> blocked_service_names = {
 static const std::unordered_set<std::string> blocked_services = []
 {
     std::unordered_set<std::string> out;
-    for (const char* name : blocked_service_names) out.insert(AsciiLowerCopy(name));
+    for (const char* name : blocked_service_names)
+        out.insert(AsciiLowerCopy(name));
     return out;
 }();
 
