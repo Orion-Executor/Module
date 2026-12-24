@@ -177,6 +177,7 @@
   <ItemGroup>
     <ClInclude Include="src\client\env\env.hpp" />
     <ClInclude Include="src\client\env\hooks\hooks.hpp" />
+    <ClInclude Include="src\client\env\hooks\blocklist_targets.hpp" />
     <ClInclude Include="src\client\env\libs\actor\actor.hpp" />
     <ClInclude Include="src\client\env\libs\bit\bit.hpp" />
     <ClInclude Include="src\client\env\libs\cache\cache.hpp" />

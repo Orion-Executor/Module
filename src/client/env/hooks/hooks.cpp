@@ -6,6 +6,7 @@
 #include "client/env/libs/misc/misc.hpp"
 #include "client/env/libs/oth/oth.hpp"
 #include "client/env/libs/reflection/reflection.hpp"
+#include "client/env/hooks/blocklist_targets.hpp"
 #include "client/env/libs/signals/signals.hpp"
 #include "core/globals.hpp"
 
@@ -569,6 +570,22 @@ bool IsBlockedFunction(std::string_view name)
         return false;
     std::shared_lock<std::shared_mutex> lock(g_blockListMutex);
     return g_disabled_funcs.find(key) == g_disabled_funcs.end();
+}
+
+static bool IsBlockedFunctionFor(lua_State* L, int targetIdx, std::string_view name)
+{
+    const std::string key = AsciiLowerCopy(name);
+    if (blocked_funcs.find(key) == blocked_funcs.end())
+        return false;
+    {
+        std::shared_lock<std::shared_mutex> lock(g_blockListMutex);
+        if (g_disabled_funcs.find(key) != g_disabled_funcs.end())
+            return false;
+    }
+    std::string className;
+    if (!Reflection::get_object_class_name(L, targetIdx, className))
+        return false;
+    return SmartBlock::IsMatch(name, className);
 }
 
 bool IsBlockedService(std::string_view name)
@@ -1152,7 +1169,7 @@ int index_hook(lua_State* L)
     if (key.empty())
         return original_index(L);
 
-    if (IsBlockedFunction(key))
+    if (IsBlockedFunctionFor(L, 1, key))
     {
         luaL_error(L, "attempt to access blocked function '%.*s'", static_cast<int>(key.size()), key.data());
         return 0;
@@ -1349,7 +1366,7 @@ int namecall_hook(lua_State* L)
             return 0;
         }
 
-        if (IsBlockedFunction(key))
+        if (IsBlockedFunctionFor(L, 1, key))
         {
             luaL_error(L, "attempt to access blocked function '%.*s'", static_cast<int>(key.size()), key.data());
             return 0;

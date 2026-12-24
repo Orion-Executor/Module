@@ -69,6 +69,7 @@ int get_property_type(uintptr_t prop);
 uintptr_t get_property_getter(uintptr_t prop);
 uintptr_t get_property_setter(uintptr_t prop);
 
+bool get_object_class_name(lua_State* L, int idx, std::string& out);
 int protected_getfield(lua_State* L);
 int protected_setfield(lua_State* L);
 bool set_property_value(lua_State* L, int instanceIndex, int propertyIndex, int valueIndex);

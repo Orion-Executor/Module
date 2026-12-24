@@ -1282,6 +1282,24 @@ static bool read_object_class_name(uintptr_t instance, char* out, size_t outSize
     return false;
 }
 
+bool get_object_class_name(lua_State* L, int idx, std::string& out)
+{
+    out.clear();
+    if (!L || !lua_isuserdata(L, idx) || lua_objlen(L, idx) < sizeof(uintptr_t))
+        return false;
+    void* userdata = lua_touserdata(L, idx);
+    if (!userdata || !can_read(reinterpret_cast<uintptr_t>(userdata), sizeof(uintptr_t)))
+        return false;
+    uintptr_t instance = 0;
+    if (!read_value(reinterpret_cast<uintptr_t>(userdata), instance) || !instance)
+        return false;
+    char className[128]{};
+    if (!read_object_class_name(instance, className, sizeof(className)))
+        return false;
+    out = className;
+    return true;
+}
+
 static bool is_roblox_object(lua_State* L, int idx, uintptr_t& outInstance)
 {
     outInstance = 0;
