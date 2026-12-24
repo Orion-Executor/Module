@@ -29,6 +29,7 @@ struct ComponentStatus
     std::string name;
     bool ok = false;
     bool heartbeat = false;
+    bool watchdogStale = false;
     uint64_t staleAfterMs = 0;
     uint64_t lastBeatMs = 0;
     std::string detail;
