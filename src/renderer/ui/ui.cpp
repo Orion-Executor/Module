@@ -6816,17 +6816,6 @@ void module::core::graphics::ui::c_ui::draw()
                 SetMouseCursor(ImGuiMouseCursor_ResizeNESW);
 
             // ── BlazeUI shell: frosted glass backdrop + two inset inner panels ──
-            {
-                ImDrawList* bgdl = GetBackgroundDrawList();
-                const float ex[4] = {4.0f, 10.0f, 20.0f, 34.0f};
-                const int al[4] = {36, 28, 18, 12};
-                for (int i = 0; i < 4; ++i)
-                {
-                    const float e = ex[i] * scale;
-                    bgdl->AddRectFilled(ImVec2(win_min.x - e, win_min.y - e), ImVec2(win_max.x + e, win_max.y + e),
-                                        IM_COL32(0, 0, 0, al[i]), shell_round + e * 0.55f);
-                }
-            }
             if (c_ui::backdrop_blur_texture)
             {
                 const ImVec2 ds = GetIO().DisplaySize;
@@ -7724,14 +7713,14 @@ void module::core::graphics::ui::c_ui::draw()
                         const ImVec2 l_org = GetWindowPos();
                         ImFont* mono = blaze_mono_font();
                         ImFont* reg = blaze_reg_font();
-                        const float ts_sz = 11.5f * scale;
-                        const float msg_sz = 12.0f * scale;
+                        const float ts_sz = 12.5f * scale;
+                        const float msg_sz = 13.0f * scale;
                         const float row_pad_l = 12.0f * scale;
-                        const float ts_w = 142.0f * scale;
-                        const float tag_w = 56.0f * scale;
-                        const float src_w = 96.0f * scale;
+                        const float ts_w = 150.0f * scale;
+                        const float tag_w = 64.0f * scale;
+                        const float src_w = 112.0f * scale;
                         const float col_gap = 10.0f * scale;
-                        const float tag_h = 17.0f * scale;
+                        const float tag_h = 20.0f * scale;
                         const float msg_off = row_pad_l + ts_w + col_gap + tag_w + col_gap + src_w + col_gap;
                         const float row_w = card_max.x - card_min.x - 8.0f * scale;
                         const float wrap_w = ImMax(80.0f * scale, row_w - msg_off - 12.0f * scale);
@@ -7794,7 +7783,7 @@ void module::core::graphics::ui::c_ui::draw()
                             while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
                                 text.pop_back();
                             const ImVec2 msz = mono->CalcTextSizeA(msg_sz, FLT_MAX, wrap_w, text.c_str());
-                            const float row_h = ImMax(28.0f * scale, msz.y + 12.0f * scale);
+                            const float row_h = ImMax(34.0f * scale, msz.y + 14.0f * scale);
                             const float cy = y + row_h * 0.5f;
                             if (y + row_h >= l_org.y && y <= l_org.y + (card_max.y - card_min.y))
                             {
@@ -7804,18 +7793,18 @@ void module::core::graphics::ui::c_ui::draw()
                                              ts.c_str());
                                 ldl->PopClipRect();
                                 const float tag_x = l_org.x + row_pad_l + ts_w + col_gap;
-                                const ImVec2 tsz = GetFont()->CalcTextSizeA(10.0f * scale, FLT_MAX, 0.0f, tag);
-                                const float tag_box_w = ImMax(tag_w, tsz.x + 12.0f * scale);
+                                const ImVec2 tsz = GetFont()->CalcTextSizeA(11.5f * scale, FLT_MAX, 0.0f, tag);
+                                const float tag_box_w = ImMax(tag_w, tsz.x + 14.0f * scale);
                                 ldl->AddRectFilled(ImVec2(tag_x, cy - tag_h * 0.5f),
-                                                   ImVec2(tag_x + tag_box_w, cy + tag_h * 0.5f), tag_bg, 5.0f * scale);
-                                ldl->AddText(GetFont(), 10.0f * scale,
+                                                   ImVec2(tag_x + tag_box_w, cy + tag_h * 0.5f), tag_bg, 6.0f * scale);
+                                ldl->AddText(GetFont(), 11.5f * scale,
                                              ImVec2(tag_x + (tag_box_w - tsz.x) * 0.5f, cy - tsz.y * 0.5f), tag_fg,
                                              tag);
                                 if (!l.source.empty())
                                 {
                                     const float sx2 = l_org.x + row_pad_l + ts_w + col_gap + tag_w + col_gap;
                                     ldl->PushClipRect(ImVec2(sx2, y), ImVec2(sx2 + src_w - 4.0f * scale, y + row_h), true);
-                                    ldl->AddText(reg, 11.0f * scale, ImVec2(sx2, cy - 6.0f * scale), kTextMuted,
+                                    ldl->AddText(reg, 12.5f * scale, ImVec2(sx2, cy - 7.0f * scale), kTextSecondary,
                                                  l.source.c_str());
                                     ldl->PopClipRect();
                                 }
@@ -11220,15 +11209,7 @@ void module::core::graphics::ui::c_ui::draw()
                             const float ch = 392.0f * scale;
                             const ImVec2 cmin((disp.x - cw) * 0.5f + wpos.x, (disp.y - ch) * 0.5f + wpos.y);
                             const ImVec2 cmax(cmin.x + cw, cmin.y + ch);
-                            // Shadow + card
-                            const float ex[3] = {4.0f, 12.0f, 26.0f};
-                            const int al[3] = {40, 32, 20};
-                            for (int li = 0; li < 3; ++li)
-                            {
-                                const float e = ex[li] * scale;
-                                m->AddRectFilled(ImVec2(cmin.x - e, cmin.y - e), ImVec2(cmax.x + e, cmax.y + e),
-                                                 IM_COL32(0, 0, 0, al[li]), 16.0f * scale + e * 0.5f);
-                            }
+                            // Card (no drop shadow)
                             m->AddRectFilled(cmin, cmax, with_alpha(kGlassPopup, 1.0f), 16.0f * scale);
                             m->AddRect(cmin, cmax, kBorder, 16.0f * scale, 0, 1.0f);
                             const float pad = 20.0f * scale;

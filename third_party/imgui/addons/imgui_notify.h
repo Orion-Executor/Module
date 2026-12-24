@@ -340,8 +340,6 @@ namespace ImGui
 			const float opacity = toast->get_fade_percent();
 			const ImVec2 pmin(base_x, card_y);
 			const ImVec2 pmax(base_x + card_w, card_y + card_h);
-			dl->AddRectFilled(ImVec2(pmin.x - 2.0f * s, pmin.y), ImVec2(pmax.x + 2.0f * s, pmax.y + 6.0f * s),
-				ToastAlpha(IM_COL32(0, 0, 0, 60), opacity), round + 2.0f * s);
 			dl->AddRectFilled(pmin, pmax, ToastAlpha(card_bg, opacity), round);
 			dl->AddRect(pmin, pmax, ToastAlpha(border, opacity), round, 0, 1.0f * s);
 
