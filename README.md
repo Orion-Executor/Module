@@ -649,21 +649,6 @@ module/
 
 ---
 
-## Contributors
-
-| Contributor | Contributions |
-| --- | ---: |
-| [llevel](https://github.com/llevel) | 207 |
-| [atilla245](https://github.com/atilla245) | 39 |
-| [nildadevalt](https://github.com/nildadevalt) | 32 |
-| [Liveplayer19](https://github.com/Liveplayer19) | 12 |
-| [EmmMoreno](https://github.com/EmmMoreno) | 5 |
-| [Zemon101](https://github.com/Zemon101) | 4 |
-
-Additional compatibility references and research come from the executor community, including Volt, Potassium, Real and Madium documentation and test suites. Third-party libraries are vendored under `third_party/`.
-
----
-
 ## Special thanks
 
 - **Kiet1308** and Tovek contributors for the embedded Luau decompiler (MIT)
