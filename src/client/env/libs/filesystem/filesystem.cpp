@@ -14,6 +14,7 @@
 #include <lualib.h>
 
 #include <cwctype>
+#include <exception>
 #include <fstream>
 #include <mutex>
 #include <sstream>
@@ -1096,42 +1097,57 @@ static int PublishCustomAsset(lua_State* L, const wchar_t* path)
 {
     static std::string randomFolder = GenerateRandomName(10);
 
-    char exePath[MAX_PATH];
-    GetModuleFileNameA(nullptr, exePath, MAX_PATH);
-    auto base = std::filesystem::path(exePath).parent_path();
-    auto assetDir = base / ("content") / ("textures") / randomFolder;
-
-    if (!std::filesystem::exists(assetDir))
-        std::filesystem::create_directories(assetDir);
-
-    // Hash file contents so updating a file produces a distinct rbxasset URL
-    // instead of serving Roblox's cached version of the old content.
-    uint64_t hash = 14695981039346656037ULL;
-    char* fileData = nullptr;
-    size_t fileLen = 0;
-    if (FileIO(path, &fileData, &fileLen, nullptr, 0, false))
+    try
     {
-        for (size_t i = 0; i < fileLen; ++i)
+        char exePath[MAX_PATH]{};
+        const DWORD exeLen = GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+        if (exeLen == 0 || exeLen >= MAX_PATH)
+            return Err(L, ("failed to resolve client path"));
+        const auto base = std::filesystem::path(exePath).parent_path();
+        const auto assetDir = base / ("content") / ("textures") / randomFolder;
+
+        std::error_code ec;
+        if (!std::filesystem::exists(assetDir, ec))
         {
-            hash ^= static_cast<uint8_t>(fileData[i]);
-            hash *= 1099511628211ULL;
+            ec.clear();
+            std::filesystem::create_directories(assetDir, ec);
         }
-        HeapFree(GetProcessHeap(), 0, fileData);
+        if (ec)
+            return Err(L, ("failed to prepare asset directory"));
+
+        // Hash file contents so updating a file produces a distinct rbxasset URL
+        // instead of serving Roblox's cached version of the old content.
+        uint64_t hash = 14695981039346656037ULL;
+        char* fileData = nullptr;
+        size_t fileLen = 0;
+        if (FileIO(path, &fileData, &fileLen, nullptr, 0, false))
+        {
+            for (size_t i = 0; i < fileLen; ++i)
+            {
+                hash ^= static_cast<uint8_t>(fileData[i]);
+                hash *= 1099511628211ULL;
+            }
+            HeapFree(GetProcessHeap(), 0, fileData);
+        }
+        char hashHex[20]{};
+        snprintf(hashHex, sizeof(hashHex), "%016llx", static_cast<unsigned long long>(hash));
+
+        const std::filesystem::path src(path);
+        const std::string hashedName = src.stem().string() + "_" + hashHex + src.extension().string();
+        const auto dest = assetDir / hashedName;
+        ec.clear();
+        if (!std::filesystem::exists(dest, ec))
+            std::filesystem::copy_file(src, dest, std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec)
+            return Err(L, ("failed to copy asset"));
+
+        lua_pushstring(L, (std::string(("rbxasset://textures/")) + randomFolder + ("/") + hashedName).c_str());
+        return 1;
     }
-    char hashHex[20]{};
-    snprintf(hashHex, sizeof(hashHex), "%016llx", static_cast<unsigned long long>(hash));
-
-    std::filesystem::path src(path);
-    std::string hashedName = src.stem().string() + "_" + hashHex + src.extension().string();
-    auto dest = assetDir / hashedName;
-    std::error_code ec;
-    if (!std::filesystem::exists(dest, ec))
-        std::filesystem::copy_file(src, dest, std::filesystem::copy_options::overwrite_existing, ec);
-    if (ec)
-        return Err(L, ("failed to copy asset"));
-
-    lua_pushstring(L, (std::string(("rbxasset://textures/")) + randomFolder + ("/") + hashedName).c_str());
-    return 1;
+    catch (const std::exception&)
+    {
+        return Err(L, ("failed to publish custom asset"));
+    }
 }
 
 int getcustomasset(lua_State* L)
