@@ -2117,7 +2117,6 @@ void register_lib(lua_State* L)
     Environment->make_global(L, ("getreferencedby"), getreferencedby, Reflection::funcnameinc++);
     Environment->make_global(L, ("getreferences"), getreferencedby, Reflection::funcnameinc++);
     Environment->make_global(L, ("isscriptable"), isscriptable, Reflection::funcnameinc++);
-    Environment->make_global(L, ("isscriptable"), isscriptable, Reflection::funcnameinc++);
     Environment->make_global(L, ("is_scriptable"), isscriptable, Reflection::funcnameinc++);
 
     Environment->make_global(L, ("setscriptable"), setscriptable, Reflection::funcnameinc++);
