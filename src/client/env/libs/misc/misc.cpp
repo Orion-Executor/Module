@@ -926,31 +926,31 @@ int decompile(lua_State* L)
         headers["x-dont-reuse-var"] = "true";
     if (lua_isyieldable(L))
     {
-        return Yielding::YieldExecution(
-            L,
-            [bytecode = std::move(bytecode), scriptName = std::move(scriptName), options, headers = std::move(headers),
-             start]() -> std::function<int(lua_State*)>
-            {
-                int status = 0;
-                std::string source = DecompileWithHeader(bytecode, scriptName, headers, options, status);
-                std::string output;
-                if (status == 200)
-                {
-                    output = source;
-                }
-                else
-                {
-                    output = "-- decompile failed";
-                    if (status > 0)
-                        output += " (status " + std::to_string(status) + ")";
-                    output += ": " + source;
-                }
-                return [out = std::move(output)](lua_State* rL) -> int
-                {
-                    lua_pushlstring(rL, out.c_str(), out.size());
-                    return 1;
-                };
-            });
+        return Yielding::YieldExecution(L,
+                                        [bytecode = std::move(bytecode), scriptName = std::move(scriptName), options,
+                                         headers = std::move(headers), start]() -> std::function<int(lua_State*)>
+                                        {
+                                            int status = 0;
+                                            std::string source =
+                                                DecompileWithHeader(bytecode, scriptName, headers, options, status);
+                                            std::string output;
+                                            if (status == 200)
+                                            {
+                                                output = source;
+                                            }
+                                            else
+                                            {
+                                                output = "-- decompile failed";
+                                                if (status > 0)
+                                                    output += " (status " + std::to_string(status) + ")";
+                                                output += ": " + source;
+                                            }
+                                            return [out = std::move(output)](lua_State* rL) -> int
+                                            {
+                                                lua_pushlstring(rL, out.c_str(), out.size());
+                                                return 1;
+                                            };
+                                        });
     }
 
     int status = 0;

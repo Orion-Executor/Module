@@ -680,9 +680,8 @@ ScopedScriptable::ScopedScriptable(lua_State* L, int udIndex, const char* propNa
         {
             const uintptr_t typeAddr = typeDescriptor + ClientOffsets::TypeInfo::TypeNum;
             int origType = -1;
-            if (read_value(typeAddr, origType) &&
-                (origType == BinaryStringType || origType == SharedStringType ||
-                 is_string_like_property_type(prop, origType)))
+            if (read_value(typeAddr, origType) && (origType == BinaryStringType || origType == SharedStringType ||
+                                                   is_string_like_property_type(prop, origType)))
             {
                 __try
                 {
@@ -1043,8 +1042,7 @@ static bool call_color3uint8_getter_seh(uintptr_t getter_addr, void* getset, voi
     }
 }
 
-static bool call_system_address_getter_seh(uintptr_t getter_addr, void* getset, void* inst,
-                                            uint64_t out[8]) noexcept
+static bool call_system_address_getter_seh(uintptr_t getter_addr, void* getset, void* inst, uint64_t out[8]) noexcept
 {
     __try
     {
@@ -1106,8 +1104,8 @@ static bool is_string_like_property_type(uintptr_t prop, int propType)
     if (propType == 6 || propType == 30 || propType == 63)
         return true;
     const std::string typeName = get_property_type_name_lower(prop);
-    return typeName == "string" || typeName == "binarystring" || typeName == "sharedstring" ||
-           typeName == "content" || typeName == "contentid" || typeName == "protectedstring";
+    return typeName == "string" || typeName == "binarystring" || typeName == "sharedstring" || typeName == "content" ||
+           typeName == "contentid" || typeName == "protectedstring";
 }
 
 static bool push_vector3_lua(lua_State* L, float x, float y, float z)

@@ -3,8 +3,8 @@
 #include "client/env/libs/drawing/drawing.hpp"
 #include "core/diagnostics/log.hpp"
 
-#include <objbase.h>
 #include <gdiplus.h>
+#include <objbase.h>
 
 #include <algorithm>
 #include <cmath>
@@ -109,10 +109,9 @@ bool EnsureOverlay(int width, int height)
 
     if (!g_overlayHwnd)
     {
-        g_overlayHwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
-                                            WS_EX_TOPMOST,
-                                        kOverlayClass, L"OrionStreamproof", WS_POPUP, 0, 0, width, height, nullptr,
-                                        nullptr, GetModuleHandleW(nullptr), nullptr);
+        g_overlayHwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, kOverlayClass,
+            L"OrionStreamproof", WS_POPUP, 0, 0, width, height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!g_overlayHwnd)
             return false;
         SetWindowDisplayAffinity(g_overlayHwnd, kWdaExcludeFromCapture);
@@ -243,7 +242,8 @@ void DrawObjects(Gdiplus::Graphics& g, const std::vector<Object*>& objects, floa
         {
         case Kind::Line:
         {
-            if (!std::isfinite(o->fromX) || !std::isfinite(o->fromY) || !std::isfinite(o->toX) || !std::isfinite(o->toY))
+            if (!std::isfinite(o->fromX) || !std::isfinite(o->fromY) || !std::isfinite(o->toX) ||
+                !std::isfinite(o->toY))
                 break;
             Gdiplus::Pen pen(color, lineW);
             pen.SetStartCap(Gdiplus::LineCapRound);
@@ -270,10 +270,14 @@ void DrawObjects(Gdiplus::Graphics& g, const std::vector<Object*>& objects, floa
                 const Gdiplus::Color oc = ToColor(o->outR, o->outG, o->outB, alpha);
                 Gdiplus::SolidBrush obrush(oc);
                 const float ox = 1.0f * s;
-                g.DrawString(text.c_str(), static_cast<INT>(text.size()), &font, Gdiplus::PointF(x - ox, y), &fmt, &obrush);
-                g.DrawString(text.c_str(), static_cast<INT>(text.size()), &font, Gdiplus::PointF(x + ox, y), &fmt, &obrush);
-                g.DrawString(text.c_str(), static_cast<INT>(text.size()), &font, Gdiplus::PointF(x, y - ox), &fmt, &obrush);
-                g.DrawString(text.c_str(), static_cast<INT>(text.size()), &font, Gdiplus::PointF(x, y + ox), &fmt, &obrush);
+                g.DrawString(text.c_str(), static_cast<INT>(text.size()), &font, Gdiplus::PointF(x - ox, y), &fmt,
+                             &obrush);
+                g.DrawString(text.c_str(), static_cast<INT>(text.size()), &font, Gdiplus::PointF(x + ox, y), &fmt,
+                             &obrush);
+                g.DrawString(text.c_str(), static_cast<INT>(text.size()), &font, Gdiplus::PointF(x, y - ox), &fmt,
+                             &obrush);
+                g.DrawString(text.c_str(), static_cast<INT>(text.size()), &font, Gdiplus::PointF(x, y + ox), &fmt,
+                             &obrush);
             }
             Gdiplus::SolidBrush brush(color);
             g.DrawString(text.c_str(), static_cast<INT>(text.size()), &font, Gdiplus::PointF(x, y), &fmt, &brush);
@@ -397,8 +401,7 @@ void RenderStreamproofOverlay(const std::vector<Object*>& objects, int width, in
         HideStreamproofOverlay();
         return;
     }
-    if (!
-EnsureOverlay(width, height))
+    if (!EnsureOverlay(width, height))
         return;
 
     Gdiplus::Bitmap bmp(g_width, g_height, g_width * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(g_bits));
