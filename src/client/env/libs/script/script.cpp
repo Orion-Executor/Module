@@ -1880,6 +1880,11 @@ static lua_State* FindScriptThread(lua_State* L, std::uintptr_t script)
 int getsenv(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TUSERDATA);
+    if (lua_objlen(L, 1) < sizeof(std::uintptr_t))
+    {
+        lua_pushnil(L);
+        return 1;
+    }
 
     auto script = *reinterpret_cast<std::uintptr_t*>(lua_touserdata(L, 1));
     if (!script)
@@ -1889,6 +1894,12 @@ int getsenv(lua_State* L)
     }
 
     lua_getfield(L, 1, ("ClassName"));
+    if (!lua_isstring(L, -1))
+    {
+        lua_pop(L, 1);
+        lua_pushnil(L);
+        return 1;
+    }
     std::string className = lua_tostring(L, -1);
     lua_pop(L, 1);
 

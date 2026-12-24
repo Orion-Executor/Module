@@ -2029,6 +2029,11 @@ int getbspval(lua_State* L)
 int getreferencedby(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TUSERDATA);
+    if (lua_objlen(L, 1) < sizeof(void*))
+    {
+        lua_newtable(L);
+        return 1;
+    }
     void* targetPtr = *static_cast<void**>(lua_touserdata(L, 1));
 
     lua_newtable(L);
@@ -2044,6 +2049,12 @@ int getreferencedby(lua_State* L)
 
     auto oldThreshold = L->global->GCthreshold;
     L->global->GCthreshold = SIZE_MAX;
+    struct GcThresholdGuard
+    {
+        lua_State* L;
+        size_t old;
+        ~GcThresholdGuard() { L->global->GCthreshold = old; }
+    } gcGuard{L, oldThreshold};
 
     luaM_visitgco(L, &ctx,
                   [](void* rawCtx, lua_Page*, GCObject* gco) -> bool
@@ -2062,8 +2073,10 @@ int getreferencedby(lua_State* L)
                               const TValue* v = &t->array[i];
                               if (ttisuserdata(v))
                               {
-                                  void* ud = uvalue(v)->data;
-                                  if (ud && *static_cast<void**>(ud) == c->targetPtr)
+                                  Udata* u = uvalue(v);
+                                  void* ud = u ? u->data : nullptr;
+                                  if (u && u->len >= sizeof(void*) && ud &&
+                                      *static_cast<void**>(ud) == c->targetPtr)
                                       found = true;
                               }
                           }
@@ -2077,20 +2090,26 @@ int getreferencedby(lua_State* L)
 
                               if (ttisuserdata(&n->val))
                               {
-                                  void* ud = uvalue(&n->val)->data;
-                                  if (ud && *static_cast<void**>(ud) == c->targetPtr)
+                                  Udata* u = uvalue(&n->val);
+                                  void* ud = u ? u->data : nullptr;
+                                  if (u && u->len >= sizeof(void*) && ud &&
+                                      *static_cast<void**>(ud) == c->targetPtr)
                                       found = true;
                               }
                               else if (ttisuserdata(&n->key))
                               {
-                                  void* ud = uvalue(&n->key)->data;
-                                  if (ud && *static_cast<void**>(ud) == c->targetPtr)
+                                  Udata* u = uvalue(&n->key);
+                                  void* ud = u ? u->data : nullptr;
+                                  if (u && u->len >= sizeof(void*) && ud &&
+                                      *static_cast<void**>(ud) == c->targetPtr)
                                       found = true;
                               }
                           }
 
                           if (found)
                           {
+                              if (!lua_checkstack(c->L, 2))
+                                  return false;
                               TValue* top = c->L->top;
                               sethvalue(c->L, top, t);
                               c->L->top++;
@@ -2103,7 +2122,6 @@ int getreferencedby(lua_State* L)
                       return false;
                   });
 
-    L->global->GCthreshold = oldThreshold;
     return 1;
 }
 

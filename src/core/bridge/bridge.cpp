@@ -3,6 +3,7 @@
 #include "client/env/hooks/hooks.hpp"
 #include "core/autoexec/autoexec.hpp"
 #include "core/diagnostics/log.hpp"
+#include "core/diagnostics/secure_file.hpp"
 #include "core/embed/embedded_scripts.hpp"
 #include "core/emulator/emu_bridge.hpp"
 #include "core/features/feature_gates.hpp"
@@ -74,9 +75,8 @@ void WriteRegistration(unsigned short port, const std::string& token)
     std::filesystem::create_directories(folder, ec);
     const auto path = folder / (L"bridge-" + std::to_wstring(GetCurrentProcessId()) + L".json");
     json j{{"port", port}, {"token", token}, {"pid", GetCurrentProcessId()}, {"version", ModuleInfo::Version}};
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (out)
-        out << j.dump();
+    if (!SecureFile::WritePrivateFile(path, j.dump()))
+        LOG_ERROR("Bridge", "Failed to write bridge registration file");
 }
 
 // ---------------------------------------------------------------------------
@@ -502,9 +502,15 @@ bool EmulatorStateJson(json& out)
         });
     }
     char statusBuf[4096]{};
+    constexpr int statusCap = static_cast<int>(sizeof(statusBuf) - 1);
     int statusLen = 0;
     if (api->status)
         statusLen = api->status(statusBuf, sizeof(statusBuf));
+    statusBuf[statusCap] = '\0';
+    if (statusLen < 0)
+        statusLen = 0;
+    else if (statusLen > statusCap)
+        statusLen = statusCap;
     int consoleOpen = -2;
     if (api->console)
         consoleOpen = api->console(-1);
@@ -514,7 +520,7 @@ bool EmulatorStateJson(json& out)
         {"flags", flags},
         {"seed", api->seed ? api->seed() : 0u},
         {"moduleStatus", api->module_status && api->module_status() ? api->module_status() : ""},
-        {"status", statusLen > 0 ? std::string(statusBuf, static_cast<size_t>(statusLen)) : std::string()},
+        {"status", std::string(statusBuf, static_cast<size_t>(statusLen))},
         {"console", consoleOpen},
     };
     return true;

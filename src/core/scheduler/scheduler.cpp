@@ -294,11 +294,18 @@ static int ScopedRequireDispatch(lua_State* L)
         *Bypass = TRUE;
     }
 
-    const int Results = g_OriginalRequireFunction ? g_OriginalRequireFunction(L) : 0;
+    struct BypassRestore
+    {
+        BOOLEAN* ptr = nullptr;
+        BOOLEAN previous = FALSE;
+        ~BypassRestore()
+        {
+            if (ptr)
+                *ptr = previous;
+        }
+    } restore{Bypass, Previous};
 
-    if (Bypass)
-        *Bypass = Previous;
-    return Results;
+    return g_OriginalRequireFunction ? g_OriginalRequireFunction(L) : 0;
 }
 
 static void InstallScopedRequire(lua_State* L)
@@ -557,8 +564,13 @@ static bool TryDumpLuaStateStack(uintptr_t cand, char* out, size_t outSize)
     }
 }
 
-static void DumpLuaStackFromContext(const CONTEXT& ctx, DWORD tid)
+// Captures stack text only; caller logs after ResumeThread so no log/heap lock is
+// taken while the target thread is suspended.
+static bool DumpLuaStackFromContext(const CONTEXT& ctx, char* out, size_t outSize)
 {
+    if (!out || outSize == 0)
+        return false;
+    out[0] = '\0';
     const uintptr_t regs[] = {
         ctx.Rax, ctx.Rbx, ctx.Rcx, ctx.Rdx, ctx.Rsi, ctx.Rdi, ctx.Rbp, ctx.Rsp,
         ctx.R8,  ctx.R9,  ctx.R10, ctx.R11, ctx.R12, ctx.R13, ctx.R14, ctx.R15,
@@ -568,8 +580,8 @@ static void DumpLuaStackFromContext(const CONTEXT& ctx, DWORD tid)
     {
         if (TryDumpLuaStateStack(r, buf, sizeof(buf)))
         {
-            LOGF("Watchdog", "  LuaStack(reg) tid=%lu %s", static_cast<unsigned long>(tid), buf);
-            return;
+            snprintf(out, outSize, "LuaStack(reg) %s", buf);
+            return true;
         }
     }
     if (ctx.Rsp > 0x10000)
@@ -588,11 +600,12 @@ static void DumpLuaStackFromContext(const CONTEXT& ctx, DWORD tid)
             }
             if (TryDumpLuaStateStack(val, buf, sizeof(buf)))
             {
-                LOGF("Watchdog", "  LuaStack(rsp+%d) tid=%lu %s", s * 8, static_cast<unsigned long>(tid), buf);
-                return;
+                snprintf(out, outSize, "LuaStack(rsp+%d) %s", s * 8, buf);
+                return true;
             }
         }
     }
+    return false;
 }
 
 static void StartHangWatchdogOnce()
@@ -603,11 +616,21 @@ static void StartHangWatchdogOnce()
     std::thread(
         []()
         {
+            wchar_t watchdogMarker[MAX_PATH]{};
+            {
+                wchar_t appdata[MAX_PATH]{};
+                const DWORD len = GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH);
+                if (len > 0 && len < MAX_PATH)
+                    swprintf_s(watchdogMarker, L"%s\\Orion\\watchdog.on", appdata);
+            }
             bool reported = false;
             while (true)
             {
                 Sleep(1000);
-                if (!FeatureGates::Logs() || !Shared::IsInitializedOnGame || Shared::JobStepLocked)
+                // Stack-sampling every process thread is diagnostic-only and can
+                // stall a big game while it loads; require an explicit marker.
+                if (watchdogMarker[0] == L'\0' || GetFileAttributesW(watchdogMarker) == INVALID_FILE_ATTRIBUTES ||
+                    !FeatureGates::Logs() || !Shared::IsInitializedOnGame || Shared::JobStepLocked)
                 {
                     reported = false;
                     continue;
@@ -769,10 +792,14 @@ static void StartHangWatchdogOnce()
                                 {
                                     if (!inSystemWait)
                                     {
-                                        DumpLuaStackFromContext(tctx, te.th32ThreadID);
+                                        char luaStack1[1024]{};
+                                        DumpLuaStackFromContext(tctx, luaStack1, sizeof(luaStack1));
                                         ResumeThread(hT);
                                         Sleep(50);
                                         uintptr_t tRip2 = tRip;
+                                        char tDesc2[128]{};
+                                        char luaStack2[1024]{};
+                                        bool gotSecond = false;
                                         if (SuspendThread(hT) != static_cast<DWORD>(-1))
                                         {
                                             CONTEXT tctx2{};
@@ -780,14 +807,28 @@ static void StartHangWatchdogOnce()
                                             if (GetThreadContext(hT, &tctx2))
                                             {
                                                 tRip2 = static_cast<uintptr_t>(tctx2.Rip);
-                                                char tDesc2[128]{};
                                                 DescribeAddress(tRip2, tDesc2, sizeof(tDesc2));
-                                                LOGF("Watchdog",
-                                                     "  Thread tid=%lu rip1=%s rip2=%s [%s] moduleStack=[%s]",
-                                                     static_cast<unsigned long>(te.th32ThreadID), tDesc, tDesc2,
-                                                     (tRip == tRip2) ? "STUCK/BLOCKED" : "SPINNING", modHits);
-                                                DumpLuaStackFromContext(tctx2, te.th32ThreadID);
+                                                DumpLuaStackFromContext(tctx2, luaStack2, sizeof(luaStack2));
+                                                gotSecond = true;
                                             }
+                                            ResumeThread(hT);
+                                        }
+                                        if (gotSecond)
+                                        {
+                                            LOGF("Watchdog",
+                                                 "  Thread tid=%lu rip1=%s rip2=%s [%s] moduleStack=[%s]",
+                                                 static_cast<unsigned long>(te.th32ThreadID), tDesc, tDesc2,
+                                                 (tRip == tRip2) ? "STUCK/BLOCKED" : "SPINNING", modHits);
+                                        }
+                                        if (luaStack1[0])
+                                        {
+                                            LOGF("Watchdog", "  %s tid=%lu", luaStack1,
+                                                 static_cast<unsigned long>(te.th32ThreadID));
+                                        }
+                                        if (luaStack2[0])
+                                        {
+                                            LOGF("Watchdog", "  %s tid=%lu", luaStack2,
+                                                 static_cast<unsigned long>(te.th32ThreadID));
                                         }
                                     }
                                     else
@@ -1314,22 +1355,46 @@ void task_scheduler::TeleportHandler()
         Shared::LastWaitingHybridScriptsJob = GameWHSJ;
         LOGF("TaskScheduler", "Hybrid script job=%p", reinterpret_cast<void*>(GameWHSJ));
 
+        if (!CheckMemory(Shared::LastWaitingHybridScriptsJob))
+        {
+            Reset("hybrid job unreadable");
+            Shared::LastDataModel = 0;
+            continue;
+        }
         const auto jobVFtable = *reinterpret_cast<uintptr_t**>(Shared::LastWaitingHybridScriptsJob);
+        if (!jobVFtable)
+        {
+            Reset("hybrid job vtable null");
+            Shared::LastDataModel = 0;
+            continue;
+        }
         if (Shared::HybridJobVtable == nullptr || Shared::OriginalHybridJobVtable != jobVFtable)
         {
             auto* newVFtable = new uintptr_t[kJobVtableSlots]{};
+            bool copiedAll = true;
             for (size_t i = 0; i < kJobVtableSlots; ++i)
             {
                 if (!CheckMemory(reinterpret_cast<uintptr_t>(jobVFtable + i)))
+                {
+                    copiedAll = false;
                     break;
+                }
                 newVFtable[i] = jobVFtable[i];
+            }
+            if (!copiedAll)
+            {
+                delete[] newVFtable;
+                Reset("hybrid job vtable unreadable");
+                Shared::LastDataModel = 0;
+                continue;
             }
 
             Shared::OriginalHybridJobVtable = jobVFtable;
-            Shared::OriginalStepFunction = reinterpret_cast<Shared::JobStep_t>(jobVFtable[8]);
+            Shared::OriginalStepFunction = reinterpret_cast<Shared::JobStep_t>(newVFtable[8]);
             newVFtable[8] = reinterpret_cast<uintptr_t>(&stepHook);
 
-            delete[] Shared::HybridJobVtable;
+            // Keep the previous vtable alive: a live job may still hold its
+            // vptr until the assignment below swaps it.
             Shared::HybridJobVtable = newVFtable;
         }
 

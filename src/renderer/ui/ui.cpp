@@ -4347,6 +4347,20 @@ std::shared_ptr<const tree_snapshot_t> g_tree_snapshot;
 std::atomic_bool g_tree_refresh_pending{false};
 std::atomic_bool g_tree_force_refresh{false};
 std::atomic_bool g_tree_memory_scan_running{false};
+std::atomic_bool g_tree_scan_cancel{false};
+std::thread g_tree_scan_thread;
+// Join the scan worker on module teardown so the walk cannot keep reading
+// addresses after the DLL's code is unmapped.
+struct tree_scan_join_guard_t
+{
+    ~tree_scan_join_guard_t()
+    {
+        g_tree_scan_cancel.store(true, std::memory_order_release);
+        if (g_tree_scan_thread.joinable())
+            g_tree_scan_thread.join();
+    }
+};
+tree_scan_join_guard_t g_tree_scan_join_guard;
 std::atomic<uint64_t> g_explorer_refs_built_generation{0};
 std::shared_ptr<tree_snapshot_t> g_tree_build_candidate;
 int g_tree_step_ref = LUA_NOREF;
@@ -4586,6 +4600,14 @@ bool explorer_push_ref(lua_State* L, uint64_t generation, int node_id)
         // Reject an address that has been recycled between scan and action.
         const uintptr_t descriptor = explorer_safe_read_ptr(node.address + Offsets::Instance::ClassDescriptor);
         if (!descriptor)
+        {
+            lua_pop(L, 1);
+            return false;
+        }
+        // A non-null descriptor is not enough: the slot can be reused by a new
+        // instance of another class. Re-read the class name through the same
+        // SEH-guarded path the scanner used and require it to match the snapshot.
+        if (node.class_name.empty() || !explorer_verify_class(static_cast<uint64_t>(node.address), node.class_name))
         {
             lua_pop(L, 1);
             return false;
@@ -5044,22 +5066,32 @@ void tree_request_refresh()
         return;
     if (g_tree_memory_scan_running.exchange(true))
         return;
-    std::thread(
+    // Reap the previous worker before starting a new one instead of detaching
+    // threads that can outlive the module or race a new scan.
+    if (g_tree_scan_thread.joinable())
+        g_tree_scan_thread.join();
+    g_tree_scan_cancel.store(false, std::memory_order_release);
+    g_tree_scan_thread = std::thread(
         []()
         {
             const uint64_t started = GetTickCount64();
-            explorer_scan_result_t scan = explorer_scan_datamodel(25000);
-            g_tree_memory_scan_running.store(false, std::memory_order_release);
+            explorer_scan_result_t scan = explorer_scan_datamodel(25000, &g_tree_scan_cancel);
+            if (g_tree_scan_cancel.load(std::memory_order_acquire))
+            {
+                g_tree_memory_scan_running.store(false, std::memory_order_release);
+                return;
+            }
             if (!scan.ok)
             {
+                g_tree_memory_scan_running.store(false, std::memory_order_release);
                 // Offset probe failed for this client build: keep the pending
                 // flag set so the Lua scanner can run its multi-frame path.
                 module::core::graphics::ui::c_ui::queue_callback([](lua_State* L) { tree_step_lua(L); });
                 return;
             }
             tree_publish_memory_scan(scan, started);
-        })
-        .detach();
+            g_tree_memory_scan_running.store(false, std::memory_order_release);
+        });
 }
 
 std::shared_ptr<const tree_snapshot_t> tree_get_snapshot()

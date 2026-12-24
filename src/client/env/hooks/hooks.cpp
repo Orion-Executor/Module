@@ -680,8 +680,7 @@ static bool is_executor_state(lua_State* L)
     if (Oth::g_trampolineGameThread.load(std::memory_order_acquire) > 0)
         return false;
 
-    uintptr_t actorPtr = 0;
-    if (Actor::GetActorPtrByState(L, actorPtr))
+    if (Shared::ExploitThread && L == Shared::ExploitThread)
         return true;
 
     if (!L->userdata)
@@ -696,8 +695,15 @@ static bool is_executor_state(lua_State* L)
     if (executorCaps && (data->Script.expired() || !data->Actor.expired()))
         return true;
 
+    // Normal game scripts return before the actor-map lock and closure-stack
+    // walk below; those are far too expensive to run on every index/namecall
+    // during a large game load.
     if (!data->Script.expired())
         return false;
+
+    uintptr_t actorPtr = 0;
+    if (Actor::GetActorPtrByState(L, actorPtr))
+        return true;
 
     if (Oth::g_inTrampoline.load(std::memory_order_acquire) && data->Capabilities != Shared::MaxCapabilities)
         return false;

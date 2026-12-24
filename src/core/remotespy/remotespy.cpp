@@ -31,7 +31,7 @@ struct State
     std::deque<CallInfo> calls;
     uint64_t next_id = 1;
     uint64_t next_call_id = 1;
-    bool paused = false;
+    std::atomic<bool> paused{false};
     std::atomic<bool> enabled{false}; // default off; only the user can turn hooks on
     bool watcher_installed = false;
     uint64_t watcher_generation = 0;
@@ -305,7 +305,7 @@ void RecordCall(lua_State* L, int targetIdx, const std::string& method, int argS
                 bool blocked)
 {
     State& st = GetState();
-    if (!st.enabled || st.paused)
+    if (!st.enabled.load(std::memory_order_acquire) || st.paused.load(std::memory_order_acquire))
         return;
     std::string class_name;
     if (!Reflection::get_object_class_name(L, targetIdx, class_name))
@@ -830,6 +830,11 @@ void Tick(lua_State* L)
         return;
     if (!st.watcher_installed || st.watcher_lua != L)
     {
+        if (st.watcher_lua != nullptr && st.watcher_lua != L)
+        {
+            std::lock_guard<std::mutex> lock(st.mutex);
+            st.attached_instances.clear();
+        }
         st.watcher_installed = true;
         st.watcher_lua = L;
         spy_install_watcher(L);
@@ -894,14 +899,14 @@ void SetPaused(bool paused)
 {
     State& st = GetState();
     std::lock_guard<std::mutex> lock(st.mutex);
-    st.paused = paused;
+    st.paused.store(paused, std::memory_order_release);
 }
 
 bool IsPaused()
 {
     State& st = GetState();
     std::lock_guard<std::mutex> lock(st.mutex);
-    return st.paused;
+    return st.paused.load(std::memory_order_acquire);
 }
 
 void SetEnabled(bool enabled)

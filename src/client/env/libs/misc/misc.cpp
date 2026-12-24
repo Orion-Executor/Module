@@ -2030,7 +2030,10 @@ int saveinstance(lua_State* L)
             // Non-yieldable context: run the same serializer to completion.
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::hours(1);
             while (!task->finished)
+            {
                 rbxl_advance_save(*task, deadline);
+                Sleep(1);
+            }
             save_progress::hide();
             g_saveActive.store(false);
             if (task->resultIsString)

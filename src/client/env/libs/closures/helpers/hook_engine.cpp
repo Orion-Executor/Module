@@ -127,38 +127,102 @@ inline std::unordered_map<Closure*, int> HiddenClosureRefs;
 
 void ResetLibraryState()
 {
+    // Registry refs can be shared between records (clone_closure copies
+    // NewCClosureRefs::FunctionRef and HookRecord snapshots share layer refs),
+    // so release every distinct ref exactly once before dropping the maps.
+    std::unordered_set<int> registryRefs;
+    auto collectRef = [&registryRefs](int ref)
+    {
+        if (ref > LUA_REFNIL)
+            registryRefs.insert(ref);
+    };
+
     {
         std::unique_lock<std::shared_mutex> lk(HookRecordsMutex);
+        for (const auto& entry : HookRecords)
+        {
+            const HookRecord& record = entry.second;
+            collectRef(record.TargetRef);
+            collectRef(record.OriginalRef);
+            collectRef(record.HookRef);
+            for (const auto& layer : record.Layers)
+            {
+                collectRef(layer.HandleRef);
+                collectRef(layer.BodyRef);
+                collectRef(layer.HookRef);
+            }
+        }
         HookRecords.clear();
         HookedCClosureCount.store(0, std::memory_order_release);
     }
     {
         std::unique_lock<std::shared_mutex> lk(HookRecordsMutex);
+        for (const auto& entry : HookProtoRecords)
+            collectRef(entry.second);
         HookProtoRecords.clear();
+        for (const auto& entry : LuaHookDispatcherRefs)
+            collectRef(entry.second);
         LuaHookDispatcherRefs.clear();
+    }
+    for (const auto& entry : HookedProtos)
+    {
+        collectRef(entry.second.HookRef);
+        collectRef(entry.second.DispatcherRef);
     }
     HookedProtos.clear();
     ClonedProtoOrigins.clear();
-    NewCClosureRefs.clear();
+    {
+        std::unique_lock<std::shared_mutex> lk(NewCClosureMutex);
+        for (const auto& entry : NewCClosureRefs)
+            collectRef(entry.second.FunctionRef);
+        NewCClosureRefs.clear();
+    }
     WrappedClosures.clear();
     PendingRestoreCont.clear();
     {
         std::lock_guard<std::mutex> lk(NamecallFramesMutex);
+        for (const auto& entry : NamecallFrames)
+        {
+            for (const auto& frame : entry.second)
+            {
+                collectRef(frame.AtomRef);
+                collectRef(frame.ThreadRef);
+            }
+        }
         NamecallFrames.clear();
         ActiveNamecallFrameCount.store(0, std::memory_order_release);
     }
+    for (const auto& entry : SignalRecords)
+    {
+        collectRef(entry.second.SignalRef);
+        collectRef(entry.second.ConnectionsRef);
+        collectRef(entry.second.FunctionsRef);
+        collectRef(entry.second.HookRef);
+        collectRef(entry.second.CallbackRef);
+    }
     SignalRecords.clear();
+    collectRef(InvokeOriginalRef);
     InvokeOriginalRef = LUA_NOREF;
     InvokeHookInstalled = false;
+    collectRef(DebugInfoOriginalRef);
     DebugInfoOriginalRef = LUA_NOREF;
     OrigDebugInfoFn = nullptr;
     OrigDebugTracebackFn = nullptr;
     OrigErrorFn = nullptr;
     HiddenClosures.clear();
     HiddenLevels.clear();
+    for (const auto& entry : HiddenClosureRefs)
+        collectRef(entry.second);
     HiddenClosureRefs.clear();
     HardenedErrorFrames.clear();
     ProtectedClosures.clear();
+
+    lua_State* L = Shared::ExploitThread ? Shared::ExploitThread : Shared::RobloxState;
+    if (L)
+    {
+        for (int ref : registryRefs)
+            lua_unref(L, ref);
+    }
 }
 
 void HideClosure(lua_State* L, Closure* cl)

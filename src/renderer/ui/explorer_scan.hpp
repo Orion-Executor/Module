@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -26,4 +27,11 @@ struct explorer_scan_result_t
 };
 
 // maxNodes bounds the traversal; the DataModel root is node 0 when ok is true.
-explorer_scan_result_t explorer_scan_datamodel(size_t maxNodes);
+// Optional cancel flag is polled during the walk; a set flag stops the scan
+// early and returns a truncated result so a teardown cannot block on the walk.
+explorer_scan_result_t explorer_scan_datamodel(size_t maxNodes, const std::atomic<bool>* cancel = nullptr);
+
+// Re-reads the class name at `address` through the same SEH-guarded path the
+// scan uses and compares it with the snapshot's class name. False means the
+// address is now invalid or has been recycled to a different class.
+bool explorer_verify_class(uint64_t address, const std::string& expected_class_name);

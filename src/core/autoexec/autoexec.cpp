@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cwctype>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -69,9 +70,59 @@ void CollectScriptsInDir(const std::filesystem::path& dir, std::vector<std::file
     out.insert(out.end(), local.begin(), local.end());
 }
 
+bool ComponentEquals(const std::filesystem::path& A, const std::filesystem::path& B)
+{
+    const auto& a = A.native();
+    const auto& b = B.native();
+    if (a.size() != b.size())
+        return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+    {
+        if (std::towlower(a[i]) != std::towlower(b[i]))
+            return false;
+    }
+    return true;
+}
+
+// Resolves Path and rejects anything that is not strictly inside
+// Shared::autoexecute_folder. Comparison is component-wise so a sibling folder
+// sharing a name prefix cannot pass, and weakly_canonical collapses ".." and
+// follows symlinks before the check runs.
+bool ResolveContainedPath(const std::filesystem::path& Path, std::filesystem::path& Out)
+{
+    if (Shared::autoexecute_folder.empty() || Path.empty())
+        return false;
+
+    std::error_code Ec;
+    const std::filesystem::path Root = std::filesystem::weakly_canonical(Shared::autoexecute_folder, Ec);
+    if (Ec)
+        return false;
+    const std::filesystem::path Candidate = std::filesystem::weakly_canonical(Path, Ec);
+    if (Ec)
+        return false;
+
+    auto RootIt = Root.begin();
+    auto CandidateIt = Candidate.begin();
+    for (; RootIt != Root.end(); ++RootIt, ++CandidateIt)
+    {
+        if (CandidateIt == Candidate.end() || !ComponentEquals(*RootIt, *CandidateIt))
+            return false;
+    }
+    // The folder itself is not a script.
+    if (CandidateIt == Candidate.end())
+        return false;
+
+    Out = Candidate;
+    return true;
+}
+
 bool ReadScriptFile(const std::filesystem::path& Path, std::string& OutSource)
 {
-    std::ifstream File(Path, std::ios::binary);
+    std::filesystem::path Resolved;
+    if (!ResolveContainedPath(Path, Resolved))
+        return false;
+
+    std::ifstream File(Resolved, std::ios::binary);
     if (!File)
         return false;
 
@@ -218,7 +269,9 @@ bool AutoExec::SetScriptEnabled(const std::string& fullPath, bool enabled)
 {
     if (fullPath.empty())
         return false;
-    std::filesystem::path src = Utf8ToPath(fullPath);
+    std::filesystem::path src;
+    if (!ResolveContainedPath(Utf8ToPath(fullPath), src))
+        return false;
     std::error_code ec;
     if (!std::filesystem::exists(src, ec) || ec)
         return false;

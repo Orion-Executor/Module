@@ -16,10 +16,26 @@ constexpr uint64_t kChildStride = 16;
 constexpr uint64_t kMaxChildrenPerInstance = 10000;
 constexpr size_t kMaxNameLength = 256;
 constexpr size_t kMaxClassNameLength = 128;
+// Hard ceiling on the walk: a caller asking for more gets a truncated result
+// instead of an unbounded allocation.
+constexpr size_t kMaxScanNodes = 100000;
+// Wall-clock ceiling. A stale pointer can make SEH reads slow; the scan must
+// never hold the worker (or a module unload join) hostage.
+constexpr uint64_t kMaxScanMs = 5000;
 
 inline bool plausible(uintptr_t value)
 {
     return value >= kMinPointer && value <= kMaxPointer;
+}
+
+inline bool scan_cancelled(const std::atomic<bool>* cancel) noexcept
+{
+    return cancel != nullptr && cancel->load(std::memory_order_relaxed);
+}
+
+inline bool scan_expired(uint64_t started) noexcept
+{
+    return GetTickCount64() - started >= kMaxScanMs;
 }
 
 bool seh_copy(void* dst, const void* src, size_t size) noexcept
@@ -52,7 +68,8 @@ std::string read_engine_string(uintptr_t object, size_t maxLength)
     uint64_t capacity = 0;
     if (!read_u64(object + 0x10, length) || !read_u64(object + 0x18, capacity))
         return {};
-    if (length == 0 || length > maxLength || capacity < length || capacity > (1ULL << 24))
+    if (length == 0 || length > maxLength || length > kMaxNameLength || capacity < length ||
+        capacity > (1ULL << 24))
         return {};
 
     uintptr_t data = object;
@@ -92,7 +109,8 @@ std::string read_class_name(uintptr_t instance)
     return read_engine_string(static_cast<uintptr_t>(descriptor) + Offsets::Instance::ClassName, kMaxClassNameLength);
 }
 
-void read_children(uintptr_t instance, std::vector<uint64_t>& out)
+void read_children(uintptr_t instance, std::vector<uint64_t>& out, const std::atomic<bool>* cancel,
+                   uint64_t started)
 {
     out.clear();
     uint64_t container = 0;
@@ -114,6 +132,8 @@ void read_children(uintptr_t instance, std::vector<uint64_t>& out)
     out.reserve(static_cast<size_t>(count));
     for (uint64_t i = 0; i < count; ++i)
     {
+        if (scan_cancelled(cancel) || scan_expired(started))
+            break;
         uint64_t child = 0;
         if (read_u64(static_cast<uintptr_t>(start + i * kChildStride), child) && plausible(child))
             out.push_back(child);
@@ -225,15 +245,19 @@ int service_priority(const std::string& name)
 }
 } // namespace
 
-explorer_scan_result_t explorer_scan_datamodel(size_t maxNodes)
+explorer_scan_result_t explorer_scan_datamodel(size_t maxNodes, const std::atomic<bool>* cancel)
 {
     explorer_scan_result_t result;
     const uint64_t started = GetTickCount64();
-    if (maxNodes == 0)
+    if (maxNodes == 0 || scan_cancelled(cancel))
         return result;
 
+    const size_t nodeCap = maxNodes < kMaxScanNodes ? maxNodes : kMaxScanNodes;
+    if (nodeCap < maxNodes)
+        result.truncated = true;
+
     const uintptr_t dataModel = get_data_model();
-    if (!dataModel)
+    if (!dataModel || scan_cancelled(cancel) || scan_expired(started))
         return result;
 
     struct raw_node_t
@@ -248,9 +272,9 @@ explorer_scan_result_t explorer_scan_datamodel(size_t maxNodes)
     };
 
     std::vector<raw_node_t> raw;
-    raw.reserve(std::min<size_t>(maxNodes, 4096));
+    raw.reserve(std::min<size_t>(nodeCap, 4096));
     std::unordered_set<uint64_t> visited;
-    visited.reserve(std::min<size_t>(maxNodes * 2, 16384));
+    visited.reserve(std::min<size_t>(nodeCap * 2, 16384));
 
     name_layout_t layout;
     bool layout_checked = false;
@@ -269,19 +293,33 @@ explorer_scan_result_t explorer_scan_datamodel(size_t maxNodes)
     }
 
     // Level-order expansion, same shape as the old Lua scanner.
-    for (size_t i = 0; i < raw.size(); ++i)
+    bool stopped = false;
+    for (size_t i = 0; i < raw.size() && !stopped; ++i)
     {
-        if (raw.size() >= maxNodes)
+        if (raw.size() >= nodeCap)
         {
             result.truncated = true;
             break;
         }
-        read_children(raw[i].address, childAddresses);
+        if (scan_cancelled(cancel) || scan_expired(started))
+        {
+            result.truncated = true;
+            stopped = true;
+            break;
+        }
+        read_children(raw[i].address, childAddresses, cancel, started);
         for (uint64_t child : childAddresses)
         {
-            if (raw.size() >= maxNodes)
+            if (raw.size() >= nodeCap)
             {
                 result.truncated = true;
+                stopped = true;
+                break;
+            }
+            if (scan_cancelled(cancel) || scan_expired(started))
+            {
+                result.truncated = true;
+                stopped = true;
                 break;
             }
             if (child == 0 || visited.find(child) != visited.end())
@@ -314,6 +352,11 @@ explorer_scan_result_t explorer_scan_datamodel(size_t maxNodes)
 
     for (size_t i = 0; i < raw.size(); ++i)
     {
+        if (scan_cancelled(cancel) || scan_expired(started))
+        {
+            result.truncated = true;
+            return result;
+        }
         raw_node_t& node = raw[i];
         if (node.name.empty())
             node.name = read_instance_name(node.address, layout);
@@ -365,6 +408,11 @@ explorer_scan_result_t explorer_scan_datamodel(size_t maxNodes)
     stack.push_back(0);
     while (!stack.empty())
     {
+        if (scan_cancelled(cancel) || scan_expired(started))
+        {
+            result.truncated = true;
+            return result;
+        }
         const int index = stack.back();
         stack.pop_back();
         const raw_node_t& node = raw[index];
@@ -386,4 +434,18 @@ explorer_scan_result_t explorer_scan_datamodel(size_t maxNodes)
     result.ok = !result.nodes.empty();
     result.build_ms = GetTickCount64() - started;
     return result;
+}
+
+bool explorer_verify_class(uint64_t address, const std::string& expected_class_name)
+{
+    if (address == 0 || expected_class_name.empty())
+        return false;
+    const uintptr_t instance = static_cast<uintptr_t>(address);
+    if (!plausible(instance))
+        return false;
+    uint64_t descriptor = 0;
+    if (!read_u64(instance + Offsets::Instance::ClassDescriptor, descriptor) || !plausible(descriptor))
+        return false;
+    const std::string actual = read_class_name(instance);
+    return !actual.empty() && actual == expected_class_name;
 }

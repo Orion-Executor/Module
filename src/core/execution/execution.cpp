@@ -48,10 +48,25 @@ uint64_t HashSourceFnv1a(const std::string& s)
     return h;
 }
 
+struct BytecodeCacheEntry
+{
+    std::string source;
+    std::string bytecode;
+};
+
 std::mutex g_BytecodeCacheMutex;
-std::unordered_map<BytecodeCacheKey, std::string, BytecodeCacheKeyHasher> g_BytecodeCache;
+std::unordered_map<BytecodeCacheKey, BytecodeCacheEntry, BytecodeCacheKeyHasher> g_BytecodeCache;
+size_t g_BytecodeCacheTotalBytes = 0;
 constexpr size_t kMaxCachedSourceBytes = 512 * 1024;
+constexpr size_t kMaxCachedBytecodeBytes = 2 * 1024 * 1024;
 constexpr size_t kMaxCacheEntries = 48;
+constexpr size_t kMaxCacheTotalBytes = 8 * 1024 * 1024;
+
+void ClearBytecodeCacheLocked()
+{
+    g_BytecodeCache.clear();
+    g_BytecodeCacheTotalBytes = 0;
+}
 
 double SteadyNowMs()
 {
@@ -187,7 +202,11 @@ bool Execution::TryGetCachedBytecode(const std::string& Source, std::string& Out
     auto it = g_BytecodeCache.find(key);
     if (it == g_BytecodeCache.end())
         return false;
-    OutBytecode = it->second;
+    // A matching hash and length is not identity: a collision would hand back
+    // another script's bytecode, so the stored source must match byte for byte.
+    if (it->second.source != Source)
+        return false;
+    OutBytecode = it->second.bytecode;
     return true;
 }
 
@@ -223,13 +242,27 @@ std::string Execution::CompileScriptTracked(std::string Source, int optimization
 
     std::string Bytecode = Luau::compile(Source, Options, {}, &BytecodeEncoding);
 
-    if (useBytecodeCache && !Bytecode.empty() && Bytecode[0] != 0 && Source.size() <= kMaxCachedSourceBytes)
+    if (useBytecodeCache && !Bytecode.empty() && Bytecode[0] != 0 && Source.size() <= kMaxCachedSourceBytes &&
+        Bytecode.size() <= kMaxCachedBytecodeBytes)
     {
         const BytecodeCacheKey key{HashSourceFnv1a(Source), Source.size()};
+        const size_t entryBytes = Source.size() + Bytecode.size();
         std::lock_guard<std::mutex> lock(g_BytecodeCacheMutex);
-        if (g_BytecodeCache.size() >= kMaxCacheEntries)
-            g_BytecodeCache.clear();
-        g_BytecodeCache.emplace(key, Bytecode);
+        if (g_BytecodeCache.size() >= kMaxCacheEntries ||
+            g_BytecodeCacheTotalBytes + entryBytes > kMaxCacheTotalBytes)
+            ClearBytecodeCacheLocked();
+        auto existing = g_BytecodeCache.find(key);
+        if (existing != g_BytecodeCache.end())
+        {
+            g_BytecodeCacheTotalBytes -= existing->second.source.size() + existing->second.bytecode.size();
+            existing->second.source = Source;
+            existing->second.bytecode = Bytecode;
+        }
+        else
+        {
+            g_BytecodeCache.emplace(key, BytecodeCacheEntry{Source, Bytecode});
+        }
+        g_BytecodeCacheTotalBytes += entryBytes;
     }
 
     outInfo.bytecodeBytes = Bytecode.size();
@@ -405,6 +438,8 @@ Execution::Result ExecuteBytecodeImpl(lua_State* L, const std::string& Bytecode,
             const std::string ErrorText = Error ? Error : "non-string error";
             LOGF("Execution", "Direct execution failed (%d): %s", Status, ErrorText.c_str());
             lua_pop(ExecutionThread, 1);
+            DiscardPendingCompile(perfId);
+            perfId = 0;
             Result.code = Execution::ResultCode::RuntimeFailed;
             Result.error = ErrorText;
         }

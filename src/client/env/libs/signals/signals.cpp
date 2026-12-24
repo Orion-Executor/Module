@@ -774,6 +774,18 @@ static int conn_disconnect(lua_State* L)
     mark_connection_disconnected(con->connection);
     refresh_connection_generation();
     g_extra_disconnected[con->connection] = {get_weak_object_ptr(con->connection), get_wait_thread(con->connection)};
+    Signals::TrackedConnectionsByConn.erase(con->connection);
+    for (auto& entry : Signals::TrackedConnectionsBySignal)
+    {
+        auto& list = entry.second;
+        for (auto it = list.begin(); it != list.end();)
+        {
+            if (it->Internal == con->connection)
+                it = list.erase(it);
+            else
+                ++it;
+        }
+    }
     int unrefId = LUA_NOREF;
     {
         std::lock_guard<std::mutex> lk(g_connection_cache_mutex);
@@ -1238,6 +1250,41 @@ static int tracked_defer_connection(lua_State* ls)
     return 1;
 }
 
+static int tracked_conn_disable(lua_State* L)
+{
+    auto* con = get_con_from_table(L, 1);
+    if (!con || !con->connection || !con->IsValid)
+        return 0;
+    conn_disable(L);
+    lua_pushboolean(L, false);
+    lua_setfield(L, 1, ("Enabled"));
+    return 0;
+}
+
+static int tracked_conn_enable(lua_State* L)
+{
+    auto* con = get_con_from_table(L, 1);
+    if (!con || !con->connection || !con->IsValid)
+        return 0;
+    conn_enable(L);
+    lua_pushboolean(L, con_enabled(con));
+    lua_setfield(L, 1, ("Enabled"));
+    return 0;
+}
+
+static int tracked_conn_disconnect(lua_State* L)
+{
+    auto* con = get_con_from_table(L, 1);
+    if (!con || !con->connection)
+        return 0;
+    conn_disconnect(L);
+    lua_pushboolean(L, false);
+    lua_setfield(L, 1, ("Enabled"));
+    lua_pushboolean(L, false);
+    lua_setfield(L, 1, ("LuaConnection"));
+    return 0;
+}
+
 void PushTrackedConnections(lua_State* L, int signalIndex)
 {
     const uintptr_t identity = GetSignalIdentity(L, signalIndex);
@@ -1256,7 +1303,21 @@ void PushTrackedConnections(lua_State* L, int signalIndex)
             continue;
 
         lua_newtable(L);
-        lua_pushboolean(L, true);
+        auto* con = static_cast<connection_struct*>(lua_newuserdata(L, sizeof(connection_struct)));
+        con->connection = connection.Internal;
+        std::uintptr_t enabled_val = 0;
+        signal_safe_read(reinterpret_cast<void*>(connection.Internal + ConnOffsets::Connection::enabled), &enabled_val,
+                         sizeof(enabled_val));
+        con->oldEnabled = enabled_val;
+        con->IsValid = true;
+        con->ForeignState = false;
+        lua_pushlightuserdata(L, con);
+        lua_setfield(L, -3, ("Object"));
+        lua_pushvalue(L, -1);
+        lua_setfield(L, -3, ("_UD"));
+        lua_pop(L, 1);
+
+        lua_pushboolean(L, con_enabled(con));
         lua_setfield(L, -2, ("Enabled"));
         lua_pushboolean(L, false);
         lua_setfield(L, -2, ("ForeignState"));
@@ -1275,11 +1336,11 @@ void PushTrackedConnections(lua_State* L, int signalIndex)
         lua_pushcclosure(L, tracked_defer_connection, ("Connection.Defer"), 1);
         lua_setfield(L, -2, ("Defer"));
 
-        lua_pushcfunction(L, conn_noop, ("Connection.Disable"));
+        lua_pushcfunction(L, tracked_conn_disable, ("Connection.Disable"));
         lua_setfield(L, -2, ("Disable"));
-        lua_pushcfunction(L, conn_noop, ("Connection.Enable"));
+        lua_pushcfunction(L, tracked_conn_enable, ("Connection.Enable"));
         lua_setfield(L, -2, ("Enable"));
-        lua_pushcfunction(L, conn_noop, ("Connection.Disconnect"));
+        lua_pushcfunction(L, tracked_conn_disconnect, ("Connection.Disconnect"));
         lua_setfield(L, -2, ("Disconnect"));
 
         lua_rawseti(L, -2, outputIndex++);
@@ -1864,10 +1925,15 @@ static bool copy_signal_value(lua_State* from, int index, lua_State* to, CrossSt
         return true;
     }
     case LUA_TUSERDATA:
-        if (strcmp(luaL_typename(from, index), ("Instance")) == 0)
+        if (strcmp(luaL_typename(from, index), ("Instance")) == 0 &&
+            lua_objlen(from, index) >= sizeof(uintptr_t))
         {
-            Roblox::PushInstance(to, lua_touserdata(from, index));
-            return !lua_isnil(to, -1);
+            const uintptr_t instance = *reinterpret_cast<uintptr_t*>(lua_touserdata(from, index));
+            if (instance)
+            {
+                Roblox::PushInstance(to, reinterpret_cast<void*>(instance));
+                return !lua_isnil(to, -1);
+            }
         }
         lua_pushnil(to);
         return false;
@@ -2482,17 +2548,12 @@ int firetouchinterest(lua_State* LS)
     int Toggle = 0;
     if (lua_isboolean(LS, 3))
     {
+        Toggle = lua_toboolean(LS, 3) ? 1 : 0;
         std::lock_guard<std::mutex> lock(s_touchMutex);
-        if (s_activeTouches.contains(pairKey))
-        {
-            Toggle = 1;
-            s_activeTouches.erase(pairKey);
-        }
-        else
-        {
-            Toggle = 0;
+        if (Toggle == 0)
             s_activeTouches.insert(pairKey);
-        }
+        else
+            s_activeTouches.erase(pairKey);
     }
     else if (lua_isnumber(LS, 3))
     {

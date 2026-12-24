@@ -301,21 +301,8 @@ int Input::messagebox(lua_State* L)
     std::string sText = text ? text : "";
     std::string sCaption = caption ? caption : "";
 
-    // Show on a separate thread to avoid blocking the game thread (e.g. debUNC).
-    std::thread([sText, sCaption, flags]() { MessageBoxA(nullptr, sText.c_str(), sCaption.c_str(), flags); }).detach();
-
-    int defaultResult = IDOK;
-    if (flags & MB_YESNO)
-        defaultResult = IDYES;
-    else if (flags & MB_OKCANCEL)
-        defaultResult = IDOK;
-    else if (flags & MB_YESNOCANCEL)
-        defaultResult = IDYES;
-    else if (flags & MB_RETRYCANCEL)
-        defaultResult = IDRETRY;
-    else if (flags & MB_ABORTRETRYIGNORE)
-        defaultResult = IDRETRY;
-    lua_pushinteger(L, defaultResult);
+    const int result = MessageBoxA(nullptr, sText.c_str(), sCaption.c_str(), flags);
+    lua_pushinteger(L, result);
     return 1;
 }
 

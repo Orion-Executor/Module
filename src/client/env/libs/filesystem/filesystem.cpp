@@ -333,24 +333,25 @@ bool FileIO(const wchar_t* path, char** data, size_t* len, const char* writeData
 
 bool DeleteFolder(const wchar_t* path)
 {
-    wchar_t search[MAX_PATH_W];
-    swprintf_s(search, L"%s\\*", path);
+    if (!path)
+        return false;
+    const std::wstring base(path);
+    const std::wstring search = base + L"\\*";
     WIN32_FIND_DATAW fd = {};
-    HANDLE h = FindFirstFileW(search, &fd);
+    HANDLE h = FindFirstFileW(search.c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE)
     {
         do
         {
             if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L".."))
                 continue;
-            wchar_t child[MAX_PATH_W];
-            swprintf_s(child, L"%s\\%s", path, fd.cFileName);
+            const std::wstring child = base + L"\\" + fd.cFileName;
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-                DeleteFolder(child);
+                DeleteFolder(child.c_str());
             else
             {
-                SetFileAttributesW(child, FILE_ATTRIBUTE_NORMAL);
-                DeleteFileW(child);
+                SetFileAttributesW(child.c_str(), FILE_ATTRIBUTE_NORMAL);
+                DeleteFileW(child.c_str());
             }
         } while (FindNextFileW(h, &fd));
         FindClose(h);
@@ -734,21 +735,19 @@ int loadfileasync(lua_State* L)
 static void CollectListEntries(lua_State* L, const std::wstring& dir, const wchar_t* root, size_t rootLen,
                                bool recursive, int tableIdx, int& index)
 {
-    wchar_t search[MAX_PATH_W];
-    swprintf_s(search, L"%s\\*", dir.c_str());
+    const std::wstring search = dir + L"\\*";
     WIN32_FIND_DATAW fd = {};
-    HANDLE h = FindFirstFileW(search, &fd);
+    HANDLE h = FindFirstFileW(search.c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE)
         return;
     do
     {
         if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L".."))
             continue;
-        wchar_t full[MAX_PATH_W];
-        swprintf_s(full, L"%s\\%s", dir.c_str(), fd.cFileName);
-        const wchar_t* rel = full;
-        if (_wcsnicmp(full, root, rootLen) == 0 && full[rootLen] == L'\\')
-            rel = full + rootLen + 1;
+        const std::wstring full = dir + L"\\" + fd.cFileName;
+        const wchar_t* rel = full.c_str();
+        if (_wcsnicmp(full.c_str(), root, rootLen) == 0 && full[rootLen] == L'\\')
+            rel = full.c_str() + rootLen + 1;
         char utf8[2048];
         if (WideCharToMultiByte(CP_UTF8, 0, rel, -1, utf8, sizeof(utf8), nullptr, nullptr) > 0)
         {

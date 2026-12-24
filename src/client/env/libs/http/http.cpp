@@ -195,8 +195,21 @@ module::core::environment::parsed_url_t module::core::environment::c_http::parse
     size_t colon = host_port.find(':');
     if (colon != std::string::npos)
     {
+        const std::string portText = host_port.substr(colon + 1);
+        if (portText.empty() || portText.size() > 5 ||
+            portText.find_first_not_of("0123456789") != std::string::npos)
+        {
+            p.host.clear();
+            return p;
+        }
+        const int port = std::atoi(portText.c_str());
+        if (port <= 0 || port > 65535)
+        {
+            p.host.clear();
+            return p;
+        }
         p.host = host_port.substr(0, colon);
-        p.port = std::stoi(host_port.substr(colon + 1));
+        p.port = port;
     }
     else
     {

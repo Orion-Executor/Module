@@ -185,9 +185,9 @@ void release(const std::shared_ptr<connection>& state)
     if (state->reader.joinable())
         state->reader.detach();
 
-    // Reader will release handles on exit; if no reader, release now.
-    if (!state->reader.joinable() && !state->session && !state->client && !state->socket)
-        return;
+    // Close whatever handles still exist; release_handles is idempotent and
+    // nulls the fields under the lock so the detached reader cannot double-close.
+    release_handles(state);
 }
 
 void pump(std::shared_ptr<connection> state)

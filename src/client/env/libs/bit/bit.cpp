@@ -132,7 +132,7 @@ int ror(lua_State* L)
 {
     uint32_t val = checkuint(L, 1);
     int count = static_cast<int>(luaL_checknumber(L, 2)) & 31;
-    uint32_t result = (val >> count) | (val << (32 - count));
+    uint32_t result = count == 0 ? val : ((val >> count) | (val << (32 - count)));
     lua_pushnumber(L, frombit(result));
     return 1;
 }
@@ -141,7 +141,7 @@ int rol(lua_State* L)
 {
     uint32_t val = checkuint(L, 1);
     int count = static_cast<int>(luaL_checknumber(L, 2)) & 31;
-    uint32_t result = (val << count) | (val >> (32 - count));
+    uint32_t result = count == 0 ? val : ((val << count) | (val >> (32 - count)));
     lua_pushnumber(L, frombit(result));
     return 1;
 }
