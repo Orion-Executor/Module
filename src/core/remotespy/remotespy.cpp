@@ -322,8 +322,29 @@ void RecordCall(lua_State* L, int targetIdx, const std::string& method, int argS
     }
     if (!address)
         return;
-    std::string remoteName = ReadInstanceName(L, targetIdx);
-    std::string remotePath = ReadInstancePath(L, targetIdx);
+    std::string remoteName;
+    std::string remotePath;
+    bool knownRemote = false;
+    {
+        std::lock_guard<std::mutex> lock(st.mutex);
+        auto it = st.remote_by_address.find(address);
+        if (it != st.remote_by_address.end())
+        {
+            for (const auto& r : st.remotes)
+                if (r.id == it->second)
+                {
+                    remoteName = r.name;
+                    remotePath = r.path;
+                    knownRemote = true;
+                    break;
+                }
+        }
+    }
+    if (!knownRemote)
+    {
+        remoteName = ReadInstanceName(L, targetIdx);
+        remotePath = ReadInstancePath(L, targetIdx);
+    }
     std::string args = FormatArgs(L, argStart, argEnd);
     std::string origin = CurrentOrigin(L);
     const uint64_t now = GetTickCount64();

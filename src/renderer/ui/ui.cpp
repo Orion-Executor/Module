@@ -1052,6 +1052,10 @@ std::string g_localplayer_display = "Player";
 uint64_t g_localplayer_userid = 0;
 std::atomic<bool> g_localplayer_fetch_busy{false};
 std::atomic<uint64_t> g_localplayer_avatar_userid{0};
+std::atomic<uint64_t> g_avatar_attempted_uid{0};
+std::mutex g_avatar_pending_mutex;
+std::string g_avatar_pending_bytes;
+uint64_t g_avatar_pending_uid = 0;
 
 bool winhttp_get_bytes(const std::string& url, std::string& out, size_t max_bytes = 4 * 1024 * 1024)
 {
@@ -1151,12 +1155,12 @@ void fetch_localplayer_avatar(uint64_t userid)
     std::string bytes;
     if (!winhttp_get_bytes(clean, bytes, 4 * 1024 * 1024) || bytes.empty())
         return;
-    int w = 0, h = 0;
-    void* srv = module::core::graphics::upload_image_memory(bytes.data(), bytes.size(), &w, &h);
-    if (srv)
+    // Never touch the D3D11 device from this worker thread. The render thread
+    // uploads the pending bytes on its next frame.
     {
-        g_localplayer_avatar_userid.store(userid, std::memory_order_release);
-        module::core::graphics::ui::c_ui::localplayer_avatar_texture = srv;
+        std::lock_guard<std::mutex> lock(g_avatar_pending_mutex);
+        g_avatar_pending_bytes = std::move(bytes);
+        g_avatar_pending_uid = userid;
     }
 }
 
@@ -1197,8 +1201,13 @@ void request_localplayer_profile()
                             if (disp && disp[0])
                                 g_localplayer_display = disp;
                         }
-                        if (uid != 0 && (uid != previous || g_localplayer_avatar_userid.load(std::memory_order_acquire) != uid))
+                        const uint64_t attempted = g_avatar_attempted_uid.load(std::memory_order_acquire);
+                        if (uid != 0 && uid != attempted &&
+                            (uid != previous || g_localplayer_avatar_userid.load(std::memory_order_acquire) != uid))
+                        {
+                            g_avatar_attempted_uid.store(uid, std::memory_order_release);
                             std::thread([uid]() { fetch_localplayer_avatar(uid); }).detach();
+                        }
                     }
                 }
             }
@@ -6599,6 +6608,29 @@ void module::core::graphics::ui::c_ui::draw()
         for (auto& f : opened)
             add_tab(f.name, f.content);
     }
+    {
+        std::string bytes;
+        uint64_t uid = 0;
+        {
+            std::lock_guard<std::mutex> lk(g_avatar_pending_mutex);
+            if (!g_avatar_pending_bytes.empty())
+            {
+                bytes.swap(g_avatar_pending_bytes);
+                uid = g_avatar_pending_uid;
+                g_avatar_pending_uid = 0;
+            }
+        }
+        if (!bytes.empty())
+        {
+            int w = 0, h = 0;
+            void* srv = module::core::graphics::upload_image_memory(bytes.data(), bytes.size(), &w, &h);
+            if (srv)
+            {
+                g_localplayer_avatar_userid.store(uid, std::memory_order_release);
+                c_ui::localplayer_avatar_texture = srv;
+            }
+        }
+    }
 
     static int active_view = 0;               // 0 Editor, 1 Console, 2 Settings, 3 Script Browser, 5 Explorer
     static size_t instances_batch_offset = 0; // 0 = latest dispatch batch
@@ -9358,7 +9390,7 @@ void module::core::graphics::ui::c_ui::draw()
                 else if (active_view == 6)
                 {
                     const double now_sec = ImGui::GetTime();
-                    if (now_sec - spy_last_snapshot >= 0.1)
+                    if (now_sec - spy_last_snapshot >= 0.2)
                     {
                         spy_last_snapshot = now_sec;
                         RemoteSpy::Snapshot(spy_remotes, spy_calls);

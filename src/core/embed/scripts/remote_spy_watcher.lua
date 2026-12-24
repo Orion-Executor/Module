@@ -44,9 +44,11 @@ if ok then
         if typeof(inst) == "Instance" and (inst.ClassName == "RemoteEvent" or inst.ClassName == "UnreliableRemoteEvent" or
             inst.ClassName == "BindableEvent" or inst.ClassName == "RemoteFunction" or inst.ClassName == "BindableFunction") then
             pcall(attach, inst)
-            pcall(function()
-                task.delay(0.25, function() pcall(attach, inst) end)
-            end)
+            if inst.ClassName == "RemoteFunction" or inst.ClassName == "BindableFunction" then
+                pcall(function()
+                    task.delay(0.25, function() pcall(attach, inst) end)
+                end)
+            end
         end
     end
 end
@@ -56,9 +58,11 @@ pcall(function()
         if cls == "RemoteEvent" or cls == "UnreliableRemoteEvent" or cls == "BindableEvent" or
             cls == "RemoteFunction" or cls == "BindableFunction" then
             pcall(attach, inst)
-            pcall(function()
-                task.delay(0.25, function() pcall(attach, inst) end)
-            end)
+            if inst.ClassName == "RemoteFunction" or inst.ClassName == "BindableFunction" then
+                pcall(function()
+                    task.delay(0.25, function() pcall(attach, inst) end)
+                end)
+            end
         end
     end)
 end)
