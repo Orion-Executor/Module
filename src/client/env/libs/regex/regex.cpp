@@ -254,7 +254,7 @@ int regex_escape(lua_State* L)
         {
             const char c = str[i];
             if (c != 0 && strchr(R"(\.^$|?*+()[]{})", c))
-                result += '\'';
+                result += '\\';
             result += c;
         }
     }
