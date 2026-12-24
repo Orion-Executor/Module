@@ -1203,8 +1203,7 @@ int tc(lua_State* L)
         else
         {
             if (auto lockedScript = targetThread->userdata->Script.lock())
-                Roblox::InstanceBridge::SharedInstance(
-                    L, std::reinterpret_pointer_cast<std::uintptr_t*>(lockedScript));
+                Roblox::InstanceBridge::SharedInstance(L, std::reinterpret_pointer_cast<std::uintptr_t*>(lockedScript));
             else
                 lua_pushnil(L);
         }

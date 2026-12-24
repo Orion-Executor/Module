@@ -1743,8 +1743,7 @@ static int PushCallingScript(lua_State* L, lua_State* Source)
     // A stale or reused CallInfo can carry a non-stack func slot;
     // ttisfunction(Frame->func) would dereference it. Bound the walk to
     // this thread's own ci array and stack allocation first.
-    if (!Source || !Source->base_ci || !Source->end_ci || Source->ci < Source->base_ci ||
-        Source->ci >= Source->end_ci)
+    if (!Source || !Source->base_ci || !Source->end_ci || Source->ci < Source->base_ci || Source->ci >= Source->end_ci)
     {
         lua_pushnil(L);
         return 1;

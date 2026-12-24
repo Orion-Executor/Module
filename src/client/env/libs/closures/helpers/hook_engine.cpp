@@ -2047,8 +2047,7 @@ static int debug_info_wrapper(lua_State* L)
             int fakeFrameLine = 0;
             int fakeFrameFuncRef = LUA_NOREF;
             const bool useFakeFrame =
-                requested >= 2 &&
-                Oth::TryGetFakeFrame(L, requested, fakeFrameName, fakeFrameLine, &fakeFrameFuncRef);
+                requested >= 2 && Oth::TryGetFakeFrame(L, requested, fakeFrameName, fakeFrameLine, &fakeFrameFuncRef);
             if (!useFakeFrame)
             {
                 lua_rawcheckstack(L, 2);
