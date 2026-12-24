@@ -25,6 +25,21 @@ static Proto* ResolveProtoOrigin(Proto* p)
     return p;
 }
 
+static bool ProtoIsActive(lua_State* L, Proto* target)
+{
+    if (!L || !target)
+        return false;
+    for (CallInfo* ci = L->ci; ci && ci >= L->base_ci; --ci)
+    {
+        if (!ci->func || !ttisfunction(ci->func))
+            continue;
+        Closure* cl = clvalue(ci->func);
+        if (cl && !cl->isC && cl->l.p == target)
+            return true;
+    }
+    return false;
+}
+
 static void PatchSingleProto(lua_State* L, Proto* target, int hookStackIdx)
 {
     auto& backup = HookedProtos[target];
@@ -58,24 +73,31 @@ static void PatchSingleProto(lua_State* L, Proto* target, int hookStackIdx)
         backup.DispatcherRef = lua_ref(L, -1);
         lua_pop(L, 1);
 
-        target->code = disp->code;
-        target->sizecode = disp->sizecode;
-        target->codeentry = disp->codeentry;
-        target->execdata = disp->execdata;
-        target->exectarget = disp->exectarget;
-        target->execflags = disp->execflags;
-        target->k = disp->k;
-        target->sizek = disp->sizek;
-        target->p = disp->p;
-        target->sizep = disp->sizep;
-        target->lineinfo = disp->lineinfo;
-        target->sizelineinfo = disp->sizelineinfo;
-        target->abslineinfo = disp->abslineinfo;
-        target->linegaplog2 = disp->linegaplog2;
-        target->maxstacksize = disp->maxstacksize;
-        target->numparams = disp->numparams;
-        target->is_vararg = disp->is_vararg;
-        task_scheduler::SetProtoCapabilities(target, &MaxCapabilities);
+        // Patching the code of a Proto that is currently executing can make
+        // the active frame fetch unrelated instructions or stale GC metadata.
+        // Keep the backup/record so restoreproto is balanced, but defer the
+        // actual swap until a safe future call. Inactive protos patch normally.
+        if (!ProtoIsActive(L, target))
+        {
+            target->code = disp->code;
+            target->sizecode = disp->sizecode;
+            target->codeentry = disp->codeentry;
+            target->execdata = disp->execdata;
+            target->exectarget = disp->exectarget;
+            target->execflags = disp->execflags;
+            target->k = disp->k;
+            target->sizek = disp->sizek;
+            target->p = disp->p;
+            target->sizep = disp->sizep;
+            target->lineinfo = disp->lineinfo;
+            target->sizelineinfo = disp->sizelineinfo;
+            target->abslineinfo = disp->abslineinfo;
+            target->linegaplog2 = disp->linegaplog2;
+            target->maxstacksize = disp->maxstacksize;
+            target->numparams = disp->numparams;
+            target->is_vararg = disp->is_vararg;
+            task_scheduler::SetProtoCapabilities(target, &MaxCapabilities);
+        }
     }
 
     if (backup.HookRef != LUA_NOREF)

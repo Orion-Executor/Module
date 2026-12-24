@@ -1,4 +1,5 @@
 #include "client/env/libs/actor/actor.hpp"
+#include "client/env/hooks/hooks.hpp"
 
 #include "client/env/env.hpp"
 #include "client/env/libs/cache/cache.hpp"
@@ -424,6 +425,7 @@ int run_on_actor(lua_State* L)
     Regex::register_lib(NL);
     FileDialog::register_lib(NL);
     Actor::register_lib(NL);
+    initialize_hooks(NL);
 
     {
         // Keep the sandboxed executor environment so LuaStateProxy:Execute
@@ -438,8 +440,9 @@ int run_on_actor(lua_State* L)
     // Inject isparallel Lua wrapper (overrides C-level with coroutine-aware version)
     // The loaded code must run in Roblox's VM, which decodes client opcodes.
 
-    // Deep copy helper (cycle-safe, depth-bounded, never crosses global_States with lua_xmove)
-    std::unordered_set<const void*> visitedTables;
+    // Deep copy helper (cycle-preserving, depth-bounded, never crosses global_States with lua_xmove)
+    std::unordered_map<const void*, int> copiedTables;
+    std::vector<int> copiedTableRefs;
     std::function<void(lua_State*, lua_State*, int, int)> deepCopy =
         [&](lua_State* src, lua_State* dst, int idx, int depth)
     {
@@ -454,12 +457,18 @@ int run_on_actor(lua_State* L)
         case LUA_TTABLE:
         {
             const void* tblPtr = lua_topointer(src, absIdx);
-            if (!visitedTables.insert(tblPtr).second)
+            auto existing = copiedTables.find(tblPtr);
+            if (existing != copiedTables.end())
             {
-                lua_pushnil(dst);
-                return;
+                lua_getref(dst, existing->second);
+                break;
             }
             lua_newtable(dst);
+            lua_pushvalue(dst, -1);
+            const int dstRef = lua_ref(dst, -1);
+            lua_pop(dst, 1);
+            copiedTables.emplace(tblPtr, dstRef);
+            copiedTableRefs.push_back(dstRef);
             lua_pushnil(src);
             while (lua_next(src, absIdx))
             {
@@ -471,7 +480,6 @@ int run_on_actor(lua_State* L)
                     lua_settable(dst, -3);
                 lua_pop(src, 1);
             }
-            visitedTables.erase(tblPtr);
             break;
         }
         case LUA_TUSERDATA:
@@ -541,6 +549,9 @@ int run_on_actor(lua_State* L)
                 task_scheduler::SetProtoCapabilities(Cl->l.p, &MaxCapabilities);
         for (int i{1}; i <= Args; i++)
             deepCopy(L, NL, i, 0);
+        for (int ref : copiedTableRefs)
+            lua_unref(NL, ref);
+        copiedTableRefs.clear();
         lua_getglobal(NL, "task");
         lua_getfield(NL, -1, "defer");
         lua_remove(NL, -2);
@@ -1035,8 +1046,8 @@ int get_comm_channel(lua_State* L)
     }
     if (missing)
     {
-        luaL_error(L, "get_comm_channel: invalid channel id");
-        return 0;
+        lua_pushnil(L);
+        return 1;
     }
 
     if (isSameVm)

@@ -1,5 +1,6 @@
 #include "client/env/hooks/hooks.hpp"
 
+#include "client/env/libs/actor/actor.hpp"
 #include "client/env/libs/closures/closures.hpp"
 #include "client/env/libs/http/http.hpp"
 #include "client/env/libs/misc/misc.hpp"
@@ -195,6 +196,39 @@ static const std::vector<const char*> blocked_func_names = {
     // "PromptImportFile", doesnt exist
     //   "PromptImportFiles", doesnt exist
     // "UninstallPlugin", x2
+    "PromptRobloxSubscriptionPurchase",
+    "PromptVIPServerPurchase",
+    "PromptNativePurchaseWithContext",
+    "PerformSubscriptionPurchaseV3Async",
+    "PerformSubscriptionPurchaseWithRobuxAsync",
+    "RedeemGamePassFreeTrial",
+    "PerformCreatorStorePurchase",
+    "GetUserDataAsync",
+    "SetRequestHandler",
+    "PickFilesAsync",
+    "ExecuteScript",
+    "WriteAsync",
+    "ReadAsync",
+    "ListAsync",
+    "LoadLocalAsset",
+    "Load",
+    "ReportChatAbuse",
+    "ReportAvatarAbuse",
+    "SetPermissions",
+    "MagicLogin",
+    "SetUserDataAsync",
+    "UploadPostAsync",
+    "UploadCaptureAndPostMoment",
+    "DeleteVideoCapture",
+    "DeleteVideoCaptureAsync",
+    "SaveVideoCaptureToExternalStorage",
+    "SaveCaptureObjectToExternalStorage",
+    "SendUniverseChatMessageAsync",
+    "SendUniverseChatPresetAsync",
+    "StartCall",
+    "InvokeIrisInvite",
+    "AddToBlockList",
+    "UpdatePlayerBlocked",
 };
 static const std::unordered_set<std::string> blocked_funcs = []
 {
@@ -205,10 +239,7 @@ static const std::unordered_set<std::string> blocked_funcs = []
 }();
 
 static const std::vector<const char*> blocked_service_names = {
-    "BrowserService",      "ScriptContext",  "ScriptProfilerService", "MicroProfilerService", "TestService",
-    "StudioService",       "AccountService", "MessageBusService",     "OpenCloudService",     "HttpRbxApiService",
-    "AvatarEditorService", "CaptureService", "LinkingService",        "FileManagerService", // wheres PaymentsProtocol
-    "TextChatService",     "WebViewService",
+    "MicroProfilerService", "TestService", "StudioService",
 };
 static const std::unordered_set<std::string> blocked_services = []
 {
@@ -278,23 +309,7 @@ const char* const kDefaultDisabledFuncNames[] = {
     "SignalUpdateOutfitPermissionDenied",
 };
 const char* const kDefaultDisabledServiceNames[] = {
-    "FileManagerService",
-    "TextChatService",
-    "CaptureService",
-    // Popular hubs (Infinite Yield and friends) resolve game:GetService for a
-    // fixed list of services at load time; when one of them throws, the whole
-    // script aborts with "Invalid Service: <name>" before the UI ever opens.
-    // Keep these available by default - users can still turn them back on in
-    // Settings > Blocklist.
-    "AvatarEditorService",
-    "LinkingService",
-    "BrowserService",
-    "FileManagerService",
-    "TextChatService",
-    "CaptureService",
-    "StudioService",
-    "MicroProfilerService",
-    "TestService",
+    "MicroProfilerService", "TestService", "StudioService",
 };
 
 std::filesystem::path BlockListConfigPath()
@@ -624,13 +639,27 @@ static inline bool has_hooked_c_closure()
 
 static bool is_executor_state(lua_State* L)
 {
-    if (!L || !L->userdata)
+    if (!L)
         return false;
 
     if (Oth::g_trampolineGameThread.load(std::memory_order_acquire) > 0)
         return false;
 
+    uintptr_t actorPtr = 0;
+    if (Actor::GetActorPtrByState(L, actorPtr))
+        return true;
+
+    if (!L->userdata)
+        return false;
+
     auto* data = static_cast<RobloxExtraSpace*>(L->userdata);
+    const bool executorCaps = data->Capabilities == Shared::MaxCapabilities;
+
+    // Executor actor threads carry an Actor but no game Script owner. Game
+    // scripts can transiently carry max caps after an identity test, so keep
+    // the Script ownership rule for non-Actor threads.
+    if (executorCaps && (data->Script.expired() || !data->Actor.expired()))
+        return true;
 
     if (!data->Script.expired())
         return false;
