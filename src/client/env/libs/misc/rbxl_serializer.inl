@@ -1150,6 +1150,38 @@ static bool rbxl_bool_prop(lua_State* L, int instIdx, const char* key, bool defa
     return value;
 }
 
+static bool rbxl_protected_string_prop(lua_State* L, int instIdx, const char* key, std::string& out)
+{
+    const int top = lua_gettop(L);
+    instIdx = lua_absindex(L, instIdx);
+    if (!lua_isuserdata(L, instIdx))
+        return false;
+    lua_pushcfunction(L, Reflection::protected_getfield, "rbxl_getprop");
+    lua_pushvalue(L, instIdx);
+    lua_pushstring(L, key);
+    const int status = lua_pcall(L, 2, 1, 0);
+    bool ok = false;
+    if (status == LUA_OK && lua_isstring(L, -1))
+    {
+        size_t len = 0;
+        const char* s = lua_tolstring(L, -1, &len);
+        out.assign(s ? s : "", len);
+        ok = !out.empty();
+    }
+    lua_settop(L, top);
+    return ok;
+}
+
+static bool rbxl_is_script_class(const std::string& className)
+{
+    return className == "Script" || className == "LocalScript" || className == "ModuleScript";
+}
+
+static bool rbxl_has_mesh_id(const std::string& className)
+{
+    return className == "MeshPart" || className == "SpecialMesh" || className == "FileMesh";
+}
+
 static bool rbxl_service_whitelisted(const std::string& className)
 {
     static const std::unordered_set<std::string> kServices = {
@@ -1230,7 +1262,7 @@ static void rbxl_serialize_node(lua_State* L, int instanceIdx, int depth, std::s
         return;
 
     const std::string classLower = rbxl::to_lower_ascii(className);
-    const bool looks_like_script = classLower.find("script") != std::string::npos;
+    const bool looks_like_script = rbxl_is_script_class(className);
 
     std::string script_source;
     bool has_script_source = false;
@@ -1243,12 +1275,13 @@ static void rbxl_serialize_node(lua_State* L, int instanceIdx, int depth, std::s
             if (BytecodeFromInstance(L, instanceIdx, bytecode, readError) && !bytecode.empty())
             {
                 int status = 0;
-                std::string source = Tovek::Request(bytecode, rawName, status, g_save.decompilerHeaders);
+                std::string source = DecompileWithHeader(bytecode, rawName, g_save.decompilerHeaders,
+                                                         g_save.decompileFormatting, status);
                 ++g_save.decompiled;
                 if (status == 200)
                 {
                     has_script_source = true;
-                    script_source = ApplyDecompilerFormatting(source, g_save.decompileFormatting);
+                    script_source = std::move(source);
                 }
             }
         }
@@ -1288,6 +1321,8 @@ static void rbxl_serialize_node(lua_State* L, int instanceIdx, int depth, std::s
 
     emit_text("string", "Name", rbxl::xml_escape(rawName));
     emit_text("bool", "Archivable", archivable ? "true" : "false");
+    if (looks_like_script && has_script_source)
+        emit_text("ProtectedString", "Source", rbxl::xml_escape(script_source));
 
     bool timedOut = false;
     if (classInfo)
@@ -1301,11 +1336,8 @@ static void rbxl_serialize_node(lua_State* L, int instanceIdx, int depth, std::s
                 timedOut = true;
                 break;
             }
-            if (looks_like_script && cp.xml_name == "Source" && has_script_source)
-            {
-                emit_text("ProtectedString", "Source", rbxl::xml_escape(script_source));
+            if (looks_like_script && cp.xml_name == "Source")
                 continue;
-            }
             const int top = lua_gettop(L);
             if (!rbxl::push_member(L, instanceIdx, cp.name.c_str()))
             {
@@ -1324,6 +1356,12 @@ static void rbxl_serialize_node(lua_State* L, int instanceIdx, int depth, std::s
     }
     if (!timedOut && std::chrono::steady_clock::now() - nodeStart > instanceTimeout)
         timedOut = true;
+    if (!timedOut && rbxl_has_mesh_id(className))
+    {
+        std::string meshId;
+        if (rbxl_protected_string_prop(L, instanceIdx, "MeshId", meshId))
+            emit_text("Content", "MeshId", "<url>" + rbxl::xml_escape(meshId) + "</url>");
+    }
     out += indent;
     out += "  </Properties>\n";
 
@@ -1674,14 +1712,8 @@ static int rbxl_read_properties_batch(lua_State* L)
     rbxl::g_direct_lookup = true;
     for (const rbxl::CachedProp& cp : ctx->classInfo->props)
     {
-        if (ctx->looksLikeScript && cp.xml_name == "Source" && ctx->hasScriptSource)
-        {
-            ctx->out->append(*ctx->pindent);
-            ctx->out->append("<ProtectedString name=\"Source\">");
-            ctx->out->append(rbxl::xml_escape(*ctx->scriptSource));
-            ctx->out->append("</ProtectedString>\n");
+        if (ctx->looksLikeScript && cp.xml_name == "Source")
             continue;
-        }
         lua_getfield(L, instIdx, cp.name.c_str());
         if (!lua_isnil(L, -1))
         {
@@ -1758,7 +1790,7 @@ static bool rbxl_open_frame_async(lua_State* W, AsyncSaveTask& task, SaveWalkFra
     }
 
     const std::string classLower = rbxl::to_lower_ascii(className);
-    const bool looks_like_script = classLower.find("script") != std::string::npos;
+    const bool looks_like_script = rbxl_is_script_class(className);
 
     std::string script_source;
     bool has_script_source = false;
@@ -1770,12 +1802,13 @@ static bool rbxl_open_frame_async(lua_State* W, AsyncSaveTask& task, SaveWalkFra
         if (BytecodeFromInstance(W, instIdx, bytecode, readError) && !bytecode.empty())
         {
             int status = 0;
-            std::string source = Tovek::Request(bytecode, rawName, status, opt.decompilerHeaders);
+            std::string source = DecompileWithHeader(bytecode, rawName, opt.decompilerHeaders,
+                                                     opt.decompileFormatting, status);
             ++opt.decompiled;
             if (status == 200)
             {
                 has_script_source = true;
-                script_source = ApplyDecompilerFormatting(source, opt.decompileFormatting);
+                script_source = std::move(source);
             }
         }
     }
@@ -1815,6 +1848,8 @@ static bool rbxl_open_frame_async(lua_State* W, AsyncSaveTask& task, SaveWalkFra
 
     emit_text("string", "Name", rbxl::xml_escape(rawName));
     emit_text("bool", "Archivable", archivable ? "true" : "false");
+    if (looks_like_script && has_script_source)
+        emit_text("ProtectedString", "Source", rbxl::xml_escape(script_source));
 
     const auto nodeStart = std::chrono::steady_clock::now();
     const int timeoutSetting = opt.instanceTimeoutMs < 50 ? 50 : opt.instanceTimeoutMs;
@@ -1830,8 +1865,8 @@ static bool rbxl_open_frame_async(lua_State* W, AsyncSaveTask& task, SaveWalkFra
         bctx.out = &out;
         bctx.pindent = &pindent;
         bctx.looksLikeScript = looks_like_script;
-        bctx.hasScriptSource = has_script_source;
-        bctx.scriptSource = &script_source;
+        bctx.hasScriptSource = false;
+        bctx.scriptSource = nullptr;
         lua_rawcheckstack(W, 4);
         lua_pushcfunction(W, rbxl_read_properties_batch, "rbxl_props_batch");
         lua_pushvalue(W, instIdx);
@@ -1855,11 +1890,8 @@ static bool rbxl_open_frame_async(lua_State* W, AsyncSaveTask& task, SaveWalkFra
                     timedOut = true;
                     break;
                 }
-                if (looks_like_script && cp.xml_name == "Source" && has_script_source)
-                {
-                    emit_text("ProtectedString", "Source", rbxl::xml_escape(script_source));
+                if (looks_like_script && cp.xml_name == "Source")
                     continue;
-                }
                 const int top = lua_gettop(W);
                 if (!rbxl::push_member(W, instIdx, cp.name.c_str()))
                 {
@@ -1889,6 +1921,12 @@ static bool rbxl_open_frame_async(lua_State* W, AsyncSaveTask& task, SaveWalkFra
     }
     if (!timedOut && std::chrono::steady_clock::now() - nodeStart > instanceTimeout)
         timedOut = true;
+    if (!timedOut && rbxl_has_mesh_id(className))
+    {
+        std::string meshId;
+        if (rbxl_protected_string_prop(W, instIdx, "MeshId", meshId))
+            emit_text("Content", "MeshId", "<url>" + rbxl::xml_escape(meshId) + "</url>");
+    }
     out += indent;
     out += "  </Properties>\n";
     if (timedOut)

@@ -110,6 +110,7 @@
     <ClCompile Include="src\client\env\libs\crypt\crypt.cpp" />
     <ClCompile Include="src\client\env\libs\debug\debug.cpp" />
     <ClCompile Include="src\client\env\libs\drawing\drawing.cpp" />
+    <ClCompile Include="src\client\env\libs\drawing\streamproof.cpp" />
     <ClCompile Include="src\client\env\libs\drawing\helpers\drawfont.cpp" />
     <ClCompile Include="src\client\env\libs\drawing\helpers\immediate.cpp" />
     <ClCompile Include="src\client\env\libs\emu\emu.cpp" />
@@ -184,6 +185,7 @@
     <ClInclude Include="src\client\env\libs\crypt\helpers\sha3.hpp" />
     <ClInclude Include="src\client\env\libs\debug\debug.hpp" />
     <ClInclude Include="src\client\env\libs\drawing\drawing.hpp" />
+    <ClInclude Include="src\client\env\libs\drawing\streamproof.hpp" />
     <ClInclude Include="src\client\env\libs\drawing\helpers\drawfont.hpp" />
     <ClInclude Include="src\client\env\libs\drawing\helpers\immediate.hpp" />
     <ClInclude Include="src\client\env\libs\file_dialog\file_dialog.hpp" />

@@ -180,6 +180,9 @@
     <ClCompile Include="src\client\env\libs\drawing\drawing.cpp">
       <Filter>src\client\env\libs\drawing</Filter>
     </ClCompile>
+    <ClCompile Include="src\client\env\libs\drawing\streamproof.cpp">
+      <Filter>Source Files\Client\Env\Libs\Drawing</Filter>
+    </ClCompile>
     <ClCompile Include="src\client\env\libs\drawing\helpers\immediate.cpp">
       <Filter>src\client\env\libs\drawing\helpers</Filter>
     </ClCompile>
@@ -349,6 +352,9 @@
     </ClInclude>
     <ClInclude Include="src\client\env\libs\drawing\drawing.hpp">
       <Filter>src\client\env\libs\drawing</Filter>
+    </ClInclude>
+    <ClInclude Include="src\client\env\libs\drawing\streamproof.hpp">
+      <Filter>Header Files\Client\Env\Libs\Drawing</Filter>
     </ClInclude>
     <ClInclude Include="src\client\env\libs\drawing\helpers\immediate.hpp">
       <Filter>src\client\env\libs\drawing\helpers</Filter>

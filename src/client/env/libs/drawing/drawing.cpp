@@ -2,6 +2,7 @@
 
 #include "client/env/env.hpp"
 #include "client/env/libs/drawing/helpers/drawfont.hpp"
+#include "client/env/libs/drawing/streamproof.hpp"
 #include "core/execution/execution.hpp"
 #include "core/globals.hpp"
 #include "utils/utils.hpp"
@@ -427,6 +428,11 @@ int PushProperty(lua_State* L, const ObjectRef& ref, const char* key)
         lua_pushboolean(L, o->visible);
         return 1;
     }
+    if (!strcmp(key, ("Streamproof")) || !strcmp(key, ("StreamProof")))
+    {
+        lua_pushboolean(L, o->streamproof);
+        return 1;
+    }
     if (!strcmp(key, ("Transparency")))
     {
         lua_pushnumber(L, o->transparency);
@@ -730,6 +736,12 @@ void AssignProperty(lua_State* L, const ObjectRef& ref, const char* key, int vid
     {
         luaL_checktype(L, vidx, LUA_TBOOLEAN);
         o->visible = lua_toboolean(L, vidx) != 0;
+        return;
+    }
+    if (!strcmp(key, ("Streamproof")) || !strcmp(key, ("StreamProof")))
+    {
+        luaL_checktype(L, vidx, LUA_TBOOLEAN);
+        o->streamproof = lua_toboolean(L, vidx) != 0;
         return;
     }
     if (!strcmp(key, ("Transparency")))
@@ -1096,6 +1108,7 @@ namespace Drawing
 {
 void ClearAll()
 {
+    HideStreamproofOverlay();
     {
         std::lock_guard<std::mutex> lk(g_pendingMutex);
         g_pending.clear();
@@ -1479,13 +1492,19 @@ void RenderAll(ImDrawList* dl)
 {
     DrainPendingReleases();
     if (!dl || !ImGuiReady())
+    {
+        HideStreamproofOverlay();
         return;
+    }
 
     DrainPendingImages();
 
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     if (display.x <= 0.0f || display.y <= 0.0f)
+    {
+        HideStreamproofOverlay();
         return;
+    }
 
     const float s = g_dpiScale > 0.0f ? g_dpiScale : 1.0f;
 
@@ -1495,7 +1514,10 @@ void RenderAll(ImDrawList* dl)
     std::lock_guard<std::recursive_mutex> lk(g_mutex);
 
     if (g_objects.empty())
+    {
+        HideStreamproofOverlay();
         return;
+    }
 
     ordered.reserve(g_objects.size());
     for (auto& u : g_objects)
@@ -1503,7 +1525,10 @@ void RenderAll(ImDrawList* dl)
             ordered.push_back(u.get());
 
     if (ordered.empty())
+    {
+        HideStreamproofOverlay();
         return;
+    }
 
     std::sort(ordered.begin(), ordered.end(),
               [](const Object* a, const Object* b)
@@ -1513,8 +1538,18 @@ void RenderAll(ImDrawList* dl)
                   return a->id < b->id;
               });
 
+    static std::vector<Object*> streamproofObjects;
+    streamproofObjects.clear();
+    const bool streamproofAll = IsStreamproofEnabled();
+    for (Object* o : ordered)
+        if (streamproofAll || o->streamproof)
+            streamproofObjects.push_back(o);
+    RenderStreamproofOverlay(streamproofObjects, static_cast<int>(display.x), static_cast<int>(display.y), s);
+
     for (Object* o : ordered)
     {
+        if (streamproofAll || o->streamproof)
+            continue;
         // Transparency is true transparency: 0 is fully opaque, 1 is fully
         // transparent. Convert it to the alpha used by the renderer.
         float transparency = o->transparency;
@@ -1744,6 +1779,39 @@ void ResetLibraryState()
     ClearAll();
 }
 
+int L_StreamproofEnable(lua_State* L)
+{
+    (void)L;
+    SetStreamproofEnabled(true);
+    return 0;
+}
+
+int L_StreamproofDisable(lua_State* L)
+{
+    (void)L;
+    SetStreamproofEnabled(false);
+    return 0;
+}
+
+int L_StreamproofIsEnabled(lua_State* L)
+{
+    lua_pushboolean(L, IsStreamproofEnabled() ? 1 : 0);
+    return 1;
+}
+
+int L_StreamproofSetEnabled(lua_State* L)
+{
+    SetStreamproofEnabled(lua_toboolean(L, 1) != 0);
+    return 0;
+}
+
+int L_StreamproofToggle(lua_State* L)
+{
+    SetStreamproofEnabled(!IsStreamproofEnabled());
+    lua_pushboolean(L, IsStreamproofEnabled() ? 1 : 0);
+    return 1;
+}
+
 void register_lib(lua_State* L)
 {
     funcnameinc = 0;
@@ -1789,5 +1857,23 @@ void register_lib(lua_State* L)
     Environment->make_global(L, ("set_render_property"), L_SetRenderProperty, funcnameinc++);
     Environment->make_global(L, ("createrenderobj"), L_New, funcnameinc++);
     Environment->make_global(L, ("createrenderobject"), L_New, funcnameinc++);
+
+    lua_newtable(L);
+    lua_pushcfunction(L, L_StreamproofEnable, ("enable"));
+    lua_setfield(L, -2, ("enable"));
+    lua_pushcfunction(L, L_StreamproofDisable, ("disable"));
+    lua_setfield(L, -2, ("disable"));
+    lua_pushcfunction(L, L_StreamproofIsEnabled, ("is_enabled"));
+    lua_setfield(L, -2, ("is_enabled"));
+    lua_pushcfunction(L, L_StreamproofIsEnabled, ("isenabled"));
+    lua_setfield(L, -2, ("isenabled"));
+    lua_pushcfunction(L, L_StreamproofSetEnabled, ("set_enabled"));
+    lua_setfield(L, -2, ("set_enabled"));
+    lua_pushcfunction(L, L_StreamproofToggle, ("toggle"));
+    lua_setfield(L, -2, ("toggle"));
+    lua_pushvalue(L, -1);
+    lua_setglobal(L, ("streamproof"));
+    lua_setglobal(L, ("StreamProof"));
+    SetStreamproofEnabled(false);
 }
 } // namespace Drawing

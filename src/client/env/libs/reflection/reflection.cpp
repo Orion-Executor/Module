@@ -12,6 +12,8 @@
 #include <lobject.h>
 
 #include <atomic>
+#include <cmath>
+#include <string>
 
 namespace Reflection
 {
@@ -631,6 +633,8 @@ static void store_scriptable_override(lua_State* L, int idx, const char* name, b
     lua_settop(L, top);
 }
 
+static bool is_string_like_property_type(uintptr_t prop, int propType);
+
 ScopedScriptable::ScopedScriptable(lua_State* L, int udIndex, const char* propName) noexcept
 {
     if (!L || !lua_isuserdata(L, udIndex) || !propName || !propName[0])
@@ -676,7 +680,9 @@ ScopedScriptable::ScopedScriptable(lua_State* L, int udIndex, const char* propNa
         {
             const uintptr_t typeAddr = typeDescriptor + ClientOffsets::TypeInfo::TypeNum;
             int origType = -1;
-            if (read_value(typeAddr, origType) && (origType == BinaryStringType || origType == SharedStringType))
+            if (read_value(typeAddr, origType) &&
+                (origType == BinaryStringType || origType == SharedStringType ||
+                 is_string_like_property_type(prop, origType)))
             {
                 __try
                 {
@@ -1037,6 +1043,101 @@ static bool call_color3uint8_getter_seh(uintptr_t getter_addr, void* getset, voi
     }
 }
 
+static bool call_system_address_getter_seh(uintptr_t getter_addr, void* getset, void* inst,
+                                            uint64_t out[8]) noexcept
+{
+    __try
+    {
+        using Fn = void(__fastcall*)(void*, void*, void*);
+        reinterpret_cast<Fn>(getter_addr)(getset, out, inst);
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+static bool call_vector3_getter_seh(uintptr_t getter_addr, void* getset, void* inst, float out[4]) noexcept
+{
+    __try
+    {
+        using Fn = void(__fastcall*)(void*, void*, void*);
+        reinterpret_cast<Fn>(getter_addr)(getset, out, inst);
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+static std::string get_property_type_name_lower(uintptr_t prop)
+{
+    const uintptr_t typeInfo = seh_read_ptr(prop + ClientOffsets::Property::TypeInfo);
+    if (!typeInfo || !Checker::CheckPointer(typeInfo))
+        return {};
+    const uintptr_t namePtr = seh_read_ptr(typeInfo + ClientOffsets::TypeInfo::Name);
+    const char* src = nullptr;
+    if (namePtr && can_read(namePtr, 1))
+        src = reinterpret_cast<const char*>(namePtr);
+    else if (can_read(typeInfo + ClientOffsets::TypeInfo::Name, 1))
+        src = reinterpret_cast<const char*>(typeInfo + ClientOffsets::TypeInfo::Name);
+    if (!src)
+        return {};
+    char buf[64] = {};
+    size_t len = 0;
+    for (; len + 1 < sizeof(buf); ++len)
+    {
+        const char c = src[len];
+        if (c == 0)
+            break;
+        if (c < 0x20 || c > 0x7E)
+            return {};
+        buf[len] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    }
+    if (len == 0)
+        return {};
+    return std::string(buf, len);
+}
+
+static bool is_string_like_property_type(uintptr_t prop, int propType)
+{
+    if (propType == 6 || propType == 30 || propType == 63)
+        return true;
+    const std::string typeName = get_property_type_name_lower(prop);
+    return typeName == "string" || typeName == "binarystring" || typeName == "sharedstring" ||
+           typeName == "content" || typeName == "contentid" || typeName == "protectedstring";
+}
+
+static bool push_vector3_lua(lua_State* L, float x, float y, float z)
+{
+    lua_getglobal(L, ("Vector3"));
+    if (!lua_istable(L, -1) && !lua_isuserdata(L, -1))
+    {
+        lua_pop(L, 1);
+        lua_newtable(L);
+        lua_pushnumber(L, x);
+        lua_setfield(L, -2, ("X"));
+        lua_pushnumber(L, y);
+        lua_setfield(L, -2, ("Y"));
+        lua_pushnumber(L, z);
+        lua_setfield(L, -2, ("Z"));
+        return true;
+    }
+    lua_getfield(L, -1, ("new"));
+    lua_remove(L, -2);
+    lua_pushnumber(L, x);
+    lua_pushnumber(L, y);
+    lua_pushnumber(L, z);
+    if (lua_pcall(L, 3, 1, 0) != LUA_OK)
+    {
+        lua_pop(L, 1);
+        return false;
+    }
+    return true;
+}
+
 bool push_property_value_direct(lua_State* L, uintptr_t instance, uintptr_t prop_desc)
 {
     uintptr_t getter_addr = get_property_getter(prop_desc);
@@ -1054,9 +1155,21 @@ bool push_property_value_direct(lua_State* L, uintptr_t instance, uintptr_t prop
     void* getset = reinterpret_cast<void*>(get_set_impl);
     void* inst = reinterpret_cast<void*>(instance);
 
-    // BinaryString has the same native string storage as String;
-    // preserve embedded NUL bytes instead of changing the shared type.
-    if (prop_type == 6 || prop_type == 30)
+    const std::string typeName = get_property_type_name_lower(prop_desc);
+
+    // String, BinaryString, SharedString and Content/ContentId all carry the
+    // same native string storage; preserve embedded NUL bytes instead of
+    // relying on the scriptable flag or on the numeric type id alone.
+    if (typeName == "content" || typeName == "contentid" || typeName == "sharedstring" || prop_type == 63)
+    {
+        std::string strResult;
+        if (!call_content_getter_seh(getter_addr, getset, inst, strResult))
+            return false;
+        lua_pushlstring(L, strResult.data(), strResult.size());
+        return true;
+    }
+    if (typeName == "string" || typeName == "binarystring" || typeName == "protectedstring" || prop_type == 6 ||
+        prop_type == 30)
     {
         std::string str_result;
         if (!call_string_getter_seh(getter_addr, getset, inst, &str_result))
@@ -1065,13 +1178,23 @@ bool push_property_value_direct(lua_State* L, uintptr_t instance, uintptr_t prop
         return true;
     }
 
-    if (prop_type == 63)
+    if (typeName == "systemaddress")
     {
-        std::string strResult;
-        if (!call_content_getter_seh(getter_addr, getset, inst, strResult))
+        uint64_t tmp[8] = {};
+        if (!call_system_address_getter_seh(getter_addr, getset, inst, tmp))
             return false;
-        lua_pushlstring(L, strResult.data(), strResult.size());
+        lua_pushinteger(L, static_cast<lua_Integer>(tmp[0]));
         return true;
+    }
+
+    if (typeName == "vector3")
+    {
+        float tmp[4] = {};
+        if (!call_vector3_getter_seh(getter_addr, getset, inst, tmp))
+            return false;
+        if (!std::isfinite(tmp[0]) || !std::isfinite(tmp[1]) || !std::isfinite(tmp[2]))
+            return false;
+        return push_vector3_lua(L, tmp[0], tmp[1], tmp[2]);
     }
 
     if (prop_type == 18)
@@ -1339,7 +1462,9 @@ int gethiddenproperty(lua_State* L)
         *reinterpret_cast<uint32_t*>(flagsAddress) = originalFlags | 0x10;
         flagsChanged = true;
 
-        if ((originalType == BinaryStringType || originalType == SharedStringType) && typeAddress)
+        if ((originalType == BinaryStringType || originalType == SharedStringType ||
+             is_string_like_property_type(propertyDescriptor, originalType)) &&
+            typeAddress)
         {
             *reinterpret_cast<int*>(typeAddress) = StringType;
             typeChanged = true;
@@ -1435,7 +1560,9 @@ int sethiddenproperty(lua_State* L)
             flagsChanged = true;
         }
 
-        if ((originalType == BinaryStringType || originalType == SharedStringType) && typeAddress)
+        if ((originalType == BinaryStringType || originalType == SharedStringType ||
+             is_string_like_property_type(propertyDescriptor, originalType)) &&
+            typeAddress)
         {
             *reinterpret_cast<int*>(typeAddress) = StringType;
             typeChanged = true;

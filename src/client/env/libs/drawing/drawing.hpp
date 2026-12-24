@@ -36,6 +36,7 @@ struct Object
     Kind kind = Kind::Invalid;
     bool visible = false;
     bool destroyed = false;
+    bool streamproof = false;
     float r = 1.0f, g = 1.0f, b = 1.0f;
     // 0 = fully opaque, 1 = fully transparent (sUNC semantics).
     float transparency = 0.0f;

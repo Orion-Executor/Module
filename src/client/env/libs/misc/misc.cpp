@@ -868,6 +868,22 @@ static bool BytecodeFromInstance(lua_State* L, int index, std::string& out, std:
     }
     return true;
 }
+
+static std::string DecompileWithHeader(const std::string& bytecode, const std::string& scriptName,
+                                       const std::unordered_map<std::string, std::string>& headers,
+                                       const DecompilerFormatOptions& formatting, int& status)
+{
+    const auto start = std::chrono::steady_clock::now();
+    std::string source = Tovek::Request(bytecode, scriptName, status, headers);
+    if (status != 200)
+        return source;
+    source = ApplyDecompilerFormatting(source, formatting);
+    const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    char header[96];
+    std::snprintf(header, sizeof(header), "-- Decompiled by Orion in %.1fs\n\n", elapsed);
+    return std::string(header) + source;
+}
+
 int decompile(lua_State* L)
 {
     if (!lua_isuserdata(L, 1) && lua_type(L, 1) != LUA_TSTRING)
@@ -916,15 +932,11 @@ int decompile(lua_State* L)
              start]() -> std::function<int(lua_State*)>
             {
                 int status = 0;
-                std::string source = Tovek::Request(bytecode, scriptName, status, headers);
-                double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+                std::string source = DecompileWithHeader(bytecode, scriptName, headers, options, status);
                 std::string output;
                 if (status == 200)
                 {
-                    source = ApplyDecompilerFormatting(source, options);
-                    char header[96];
-                    std::snprintf(header, sizeof(header), "-- Decompiled by Orion in %.1fs\n\n", elapsed);
-                    output = std::string(header) + source;
+                    output = source;
                 }
                 else
                 {
@@ -942,15 +954,10 @@ int decompile(lua_State* L)
     }
 
     int status = 0;
-    std::string source = Tovek::Request(bytecode, scriptName, status, headers);
-    double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    std::string source = DecompileWithHeader(bytecode, scriptName, headers, options, status);
     if (status == 200)
     {
-        source = ApplyDecompilerFormatting(source, options);
-        char header[96];
-        std::snprintf(header, sizeof(header), "-- Decompiled by Orion in %.1fs\n\n", elapsed);
-        std::string result = std::string(header) + source;
-        lua_pushlstring(L, result.c_str(), result.size());
+        lua_pushlstring(L, source.c_str(), source.size());
         return 1;
     }
     std::string message = "-- decompile failed";
@@ -1001,8 +1008,8 @@ struct SaveOptions
     bool copyToClipboard = false;
     bool savePlayers = false;
     bool savePlayerCharacters = false;
-    bool decompileScripts = false;
-    int decompileLimit = 32;
+    bool decompileScripts = true;
+    int decompileLimit = 1000;
     int decompiled = 0;
     bool openFolderAfterSave = false;
     bool progressWindow = true;
@@ -1124,7 +1131,8 @@ static void serialize_instance(lua_State* L, int instanceIdx, int depth, std::st
             if (BytecodeFromInstance(L, instanceIdx, bytecode, readError) && !bytecode.empty())
             {
                 int status = 0;
-                std::string source = Tovek::Request(bytecode, rawName, status, g_save.decompilerHeaders);
+                std::string source = DecompileWithHeader(bytecode, rawName, g_save.decompilerHeaders,
+                                                         g_save.decompileFormatting, status);
                 ++g_save.decompiled;
                 if (status == 200)
                 {
