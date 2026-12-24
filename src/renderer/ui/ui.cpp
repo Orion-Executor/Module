@@ -7219,8 +7219,7 @@ void module::core::graphics::ui::c_ui::draw()
 
                     SetCursorScreenPos(ImVec2(x_pill, pill_y));
                     int lvl = log_min_level;
-                    if (blaze_dropdown("##log_level", kBlazeLogLevels[log_min_level], kBlazeLogLevels, 6, &lvl,
-                                       scale))
+                    if (blaze_dropdown("##log_level", kBlazeLogLevels[log_min_level], kBlazeLogLevels, 6, &lvl, scale))
                         log_min_level = lvl;
                     SetCursorScreenPos(ImVec2(x_source, pill_y));
                     std::vector<const char*> source_labels;
@@ -7233,7 +7232,8 @@ void module::core::graphics::ui::c_ui::draw()
                             source_idx = static_cast<int>(si + 1);
                     if (blaze_dropdown("##log_source", source_labels[source_idx], source_labels.data(),
                                        static_cast<int>(source_labels.size()), &source_idx, scale))
-                        log_source_filter = source_idx > 0 ? log_sources[static_cast<size_t>(source_idx - 1)] : std::string();
+                        log_source_filter =
+                            source_idx > 0 ? log_sources[static_cast<size_t>(source_idx - 1)] : std::string();
                     SetCursorScreenPos(ImVec2(x_export, ib_y));
                     if (blaze_icon_btn("##log_export", ICON_EXPORT, scale, false, "Export filtered output (.log)"))
                     {
