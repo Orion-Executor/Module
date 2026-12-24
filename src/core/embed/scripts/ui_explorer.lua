@@ -4,7 +4,9 @@ if type(state.ids) ~= "table" then state.ids = {} end
 if type(state.next_id) ~= "number" then state.next_id = 1 end
 
 local ids = state.ids
-local SLICE_SECONDS = 0.0015
+-- os.clock() is process-wide CPU time on Roblox, so wall-clock tick() is used
+-- to keep each coroutine slice bounded to ~2.5ms of the game thread.
+local SLICE_SECONDS = 0.0005
 local MAX_NODES = 25000
 
 local function get_instance_id(inst)
@@ -17,11 +19,11 @@ local function get_instance_id(inst)
     return id
 end
 
-local slice_start = os.clock()
+local slice_start = tick()
 local function checkpoint()
-    if os.clock() - slice_start >= SLICE_SECONDS then
+    if tick() - slice_start >= SLICE_SECONDS then
         coroutine.yield()
-        slice_start = os.clock()
+        slice_start = tick()
     end
 end
 
@@ -86,7 +88,7 @@ local function worker()
                         queue[#queue + 1] = child
                     end
                 end
-                if (i % 63) == 0 then checkpoint() end
+                if (i % 31) == 0 then checkpoint() end
             end
         end
         if #nodes >= MAX_NODES then
@@ -207,11 +209,20 @@ local function worker()
 end
 
 local co = coroutine.create(worker)
+local STEP_BUDGET = 0.003
 return function()
-    local ok, first, second = coroutine.resume(co)
-    if not ok then error(first, 0) end
-    if coroutine.status(co) == "dead" then
-        return first, second
+    -- Multiple coroutine slices per game-thread callback: the callback queue
+    -- drains once per frame, so yielding to it for every slice would stretch a
+    -- 25k-node scan across hundreds of frames.
+    local deadline = tick() + STEP_BUDGET
+    while true do
+        local ok, first, second = coroutine.resume(co)
+        if not ok then error(first, 0) end
+        if coroutine.status(co) == "dead" then
+            return first, second
+        end
+        if tick() >= deadline then
+            return nil
+        end
     end
-    return nil
 end

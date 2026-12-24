@@ -1206,6 +1206,50 @@ bool Ready()
     return S().ready.load();
 }
 
+static void RepositionHostNow()
+{
+    State& s = S();
+    if (!s.host || !s.active.load())
+        return;
+    RECT r{};
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        r = s.rect;
+    }
+    int w = r.right - r.left;
+    int h = r.bottom - r.top;
+    if (w < 16 || h < 16)
+        return;
+    POINT origin{r.left, r.top};
+    RECT target{0, 0, 0, 0};
+    if (HWND game = s.game_hwnd.load())
+    {
+        ClientToScreen(game, &origin);
+        target = RECT{origin.x, origin.y, origin.x + w, origin.y + h};
+        RECT crect{};
+        GetClientRect(game, &crect);
+        POINT c0{crect.left, crect.top};
+        POINT c1{crect.right, crect.bottom};
+        ClientToScreen(game, &c0);
+        ClientToScreen(game, &c1);
+        const RECT cbox{c0.x, c0.y, c1.x, c1.y};
+        RECT clipped{};
+        if (!IntersectRect(&clipped, &target, &cbox))
+            return;
+        target = clipped;
+    }
+    else
+    {
+        target = RECT{origin.x, origin.y, origin.x + w, origin.y + h};
+    }
+    RECT actual{};
+    GetWindowRect(s.host, &actual);
+    if (actual.left != target.left || actual.top != target.top || actual.right != target.right ||
+        actual.bottom != target.bottom)
+        SetWindowPos(s.host, nullptr, target.left, target.top, target.right - target.left,
+                     target.bottom - target.top, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 void SetEditorRect(bool active, int x, int y, int w, int h)
 {
     State& s = S();
@@ -1224,6 +1268,8 @@ void SetEditorRect(bool active, int x, int y, int w, int h)
         PostMessageW(s.host, WM_APP_RECT, 0, 0);
     if (active)
         s.last_rect_tick_ms = GetTickCount64();
+    if (active && (changed || active_changed))
+        RepositionHostNow();
 }
 
 void NotifyGameWindowChanged(HWND game)
@@ -1233,6 +1279,7 @@ void NotifyGameWindowChanged(HWND game)
     s.last_game_move_ms.store(GetTickCount64());
     if (s.host)
         PostMessageW(s.host, WM_APP_RECT, 0, 0);
+    RepositionHostNow();
 }
 
 bool ContainsScreenPoint(POINT screen)

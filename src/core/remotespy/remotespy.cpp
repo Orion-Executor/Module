@@ -36,6 +36,7 @@ struct State
     bool watcher_installed = false;
     uint64_t watcher_generation = 0;
     lua_State* watcher_lua = nullptr;
+    std::unordered_set<uintptr_t> attached_instances;
     std::string pending_execute;
 };
 
@@ -373,6 +374,292 @@ void RecordCall(lua_State* L, int targetIdx, const std::string& method, int argS
     if (st.calls.size() > 4000)
         st.calls.pop_front();
 }
+
+// ── C++ watcher ─────────────────────────────────────────────────────────────
+// Discovery and interception live here instead of in a Lua chunk: the Lua
+// script had to be compiled and executed in the game state, scanned the whole
+// tree through GetDescendants, and wrapped every fired event in a Lua closure
+// plus pcall. Connections are still engine signals, but their callbacks are C
+// closures registered from C++, so a remote call costs one C call and no Lua
+// allocation.
+
+uintptr_t instance_address_from_userdata(lua_State* L, int idx)
+{
+    if (!L || !lua_isuserdata(L, idx))
+        return 0;
+    void* ud = lua_touserdata(L, idx);
+    if (!ud || !Reflection::can_read(reinterpret_cast<uintptr_t>(ud), sizeof(uintptr_t)))
+        return 0;
+    return *reinterpret_cast<uintptr_t*>(ud);
+}
+
+void remote_flags_for(uintptr_t addr, bool& blocked, bool& ignored)
+{
+    blocked = false;
+    ignored = false;
+    State& st = GetState();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    auto it = st.remote_by_address.find(addr);
+    if (it == st.remote_by_address.end())
+        return;
+    for (const auto& r : st.remotes)
+        if (r.id == it->second)
+        {
+            blocked = r.blocked;
+            ignored = r.ignored;
+            break;
+        }
+}
+
+int spy_event_handler(lua_State* L)
+{
+    const int nargs = lua_gettop(L);
+    State& st = GetState();
+    if (!st.enabled.load(std::memory_order_acquire))
+        return 0;
+    lua_pushvalue(L, lua_upvalueindex(1));
+    const uintptr_t addr = instance_address_from_userdata(L, -1);
+    const char* method = lua_tostring(L, lua_upvalueindex(2));
+    if (!addr || !method)
+    {
+        lua_pop(L, 1);
+        return 0;
+    }
+    bool blocked = false;
+    bool ignored = false;
+    remote_flags_for(addr, blocked, ignored);
+    if (!ignored)
+        RecordCall(L, nargs + 1, std::string(method), 1, nargs, false, blocked);
+    lua_pop(L, 1);
+    return 0;
+}
+
+int spy_callback_handler(lua_State* L)
+{
+    const int nargs = lua_gettop(L);
+    State& st = GetState();
+    bool blocked = false;
+    if (st.enabled.load(std::memory_order_acquire))
+    {
+        lua_pushvalue(L, lua_upvalueindex(2));
+        const uintptr_t addr = instance_address_from_userdata(L, -1);
+        const char* method = lua_tostring(L, lua_upvalueindex(3));
+        if (addr && method)
+        {
+            bool ignored = false;
+            remote_flags_for(addr, blocked, ignored);
+            if (!ignored)
+                RecordCall(L, nargs + 1, std::string(method), 1, nargs, false, blocked);
+        }
+        lua_pop(L, 1);
+        if (blocked)
+            return 0;
+    }
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    if (lua_pcall(L, nargs, LUA_MULTRET, 0) != LUA_OK)
+    {
+        lua_pop(L, 1);
+        return 0;
+    }
+    return lua_gettop(L);
+}
+
+void spy_keep_userdata(lua_State* L, int idx)
+{
+    static char table_key = 0;
+    idx = lua_absindex(L, idx);
+    lua_pushlightuserdata(L, &table_key);
+    lua_gettable(L, LUA_REGISTRYINDEX);
+    if (!lua_istable(L, -1))
+    {
+        lua_pop(L, 1);
+        lua_newtable(L);
+        lua_pushlightuserdata(L, &table_key);
+        lua_pushvalue(L, -2);
+        lua_settable(L, LUA_REGISTRYINDEX);
+    }
+    const int n = static_cast<int>(lua_objlen(L, -1));
+    lua_pushvalue(L, idx);
+    lua_rawseti(L, -2, n + 1);
+    lua_pop(L, 1);
+}
+
+void spy_attach_instance(lua_State* L, int instIdx);
+
+int spy_descendant_added(lua_State* L)
+{
+    State& st = GetState();
+    if (!st.enabled.load(std::memory_order_acquire))
+        return 0;
+    if (lua_isuserdata(L, 1))
+        spy_attach_instance(L, 1);
+    return 0;
+}
+
+void spy_attach_instance(lua_State* L, int instIdx)
+{
+    if (!L || !lua_isuserdata(L, instIdx))
+        return;
+    instIdx = lua_absindex(L, instIdx);
+    const uintptr_t addr = instance_address_from_userdata(L, instIdx);
+    if (!addr)
+        return;
+    const int top = lua_gettop(L);
+    lua_getfield(L, instIdx, "ClassName");
+    std::string cls;
+    if (lua_isstring(L, -1))
+    {
+        size_t len = 0;
+        const char* s = lua_tolstring(L, -1, &len);
+        if (s)
+            cls.assign(s, len);
+    }
+    lua_settop(L, top);
+    if (cls.empty())
+        return;
+
+    const bool event = cls == "RemoteEvent" || cls == "UnreliableRemoteEvent" || cls == "BindableEvent";
+    const bool callback = cls == "RemoteFunction" || cls == "BindableFunction";
+    if (!event && !callback)
+        return;
+    const char* signalField = cls == "BindableEvent" ? "Event" : "OnClientEvent";
+    const char* method = cls == "BindableEvent"               ? "Event"
+                         : cls == "BindableFunction"           ? "OnInvoke"
+                         : cls == "RemoteFunction"             ? "OnClientInvoke"
+                                                                : "OnClientEvent";
+    {
+        State& st = GetState();
+        std::lock_guard<std::mutex> lock(st.mutex);
+        if (!st.attached_instances.insert(addr).second)
+            return;
+    }
+
+    if (event)
+    {
+        lua_pushvalue(L, instIdx);
+        lua_pushstring(L, method);
+        lua_pushcclosure(L, spy_event_handler, "RemoteSpyEvent", 2);
+        const int handlerIdx = lua_gettop(L);
+        lua_getfield(L, instIdx, signalField);
+        const int sigIdx = lua_gettop(L);
+        if (lua_isuserdata(L, sigIdx))
+        {
+            lua_getfield(L, sigIdx, "Connect");
+            if (lua_isfunction(L, -1))
+            {
+                lua_pushvalue(L, sigIdx);
+                lua_pushvalue(L, handlerIdx);
+                if (lua_pcall(L, 2, 1, 0) == LUA_OK)
+                {
+                    if (lua_isuserdata(L, -1))
+                        spy_keep_userdata(L, -1);
+                    lua_pop(L, 1);
+                }
+                else
+                    lua_pop(L, 1);
+            }
+            else
+                lua_pop(L, 1);
+        }
+        lua_settop(L, top);
+        return;
+    }
+
+    lua_getglobal(L, "getcallbackvalue");
+    if (lua_isfunction(L, -1))
+    {
+        lua_pushvalue(L, instIdx);
+        lua_pushstring(L, method);
+        if (lua_pcall(L, 2, 1, 0) == LUA_OK)
+        {
+            if (lua_isfunction(L, -1))
+            {
+                const int origIdx = lua_gettop(L);
+                lua_getglobal(L, "setcallbackvalue");
+                if (lua_isfunction(L, -1))
+                {
+                    lua_pushvalue(L, instIdx);
+                    lua_pushstring(L, method);
+                    lua_pushvalue(L, origIdx);
+                    lua_pushvalue(L, instIdx);
+                    lua_pushstring(L, method);
+                    lua_pushcclosure(L, spy_callback_handler, "RemoteSpyCallback", 3);
+                    if (lua_pcall(L, 3, 0, 0) != LUA_OK)
+                        lua_pop(L, 1);
+                }
+                else
+                    lua_pop(L, 1);
+            }
+        }
+        else
+            lua_pop(L, 1);
+    }
+    lua_settop(L, top);
+}
+
+void spy_install_watcher(lua_State* L)
+{
+    if (!L)
+        return;
+    const int top = lua_gettop(L);
+    lua_getglobal(L, "game");
+    if (!lua_isuserdata(L, -1))
+    {
+        lua_settop(L, top);
+        return;
+    }
+    const int gameIdx = lua_gettop(L);
+
+    lua_getfield(L, gameIdx, "QueryDescendants");
+    if (lua_isfunction(L, -1))
+    {
+        lua_pushvalue(L, gameIdx);
+        lua_pushstring(L, "RemoteEvent, RemoteFunction, UnreliableRemoteEvent, BindableEvent, BindableFunction");
+        if (lua_pcall(L, 2, 1, 0) == LUA_OK)
+        {
+            if (lua_istable(L, -1))
+            {
+                const int tblIdx = lua_gettop(L);
+                const int n = static_cast<int>(lua_objlen(L, tblIdx));
+                for (int i = 1; i <= n && i <= 8192; ++i)
+                {
+                    lua_rawgeti(L, tblIdx, i);
+                    spy_attach_instance(L, -1);
+                    lua_pop(L, 1);
+                }
+            }
+            lua_pop(L, 1);
+        }
+        else
+            lua_pop(L, 1);
+    }
+    else
+        lua_pop(L, 1);
+
+    lua_getfield(L, gameIdx, "DescendantAdded");
+    if (lua_isuserdata(L, -1))
+    {
+        const int sigIdx = lua_gettop(L);
+        lua_getfield(L, sigIdx, "Connect");
+        if (lua_isfunction(L, -1))
+        {
+            lua_pushvalue(L, sigIdx);
+            lua_pushcclosure(L, spy_descendant_added, "RemoteSpyAdded", 0);
+            if (lua_pcall(L, 2, 1, 0) == LUA_OK)
+            {
+                if (lua_isuserdata(L, -1))
+                    spy_keep_userdata(L, -1);
+                lua_pop(L, 1);
+            }
+            else
+                lua_pop(L, 1);
+        }
+        else
+            lua_pop(L, 1);
+    }
+    lua_settop(L, top);
+}
 } // namespace
 
 void RegisterLua(lua_State* L)
@@ -541,26 +828,11 @@ void Tick(lua_State* L)
     State& st = GetState();
     if (!st.enabled)
         return;
-    const uint64_t generation = Shared::StateGeneration.load(std::memory_order_acquire);
-    const bool watcher_current = st.watcher_installed && st.watcher_generation == generation && st.watcher_lua == L;
-    const bool generation_blocked = st.watcher_installed && st.watcher_generation == generation;
-    if (!watcher_current && !generation_blocked)
+    if (!st.watcher_installed || st.watcher_lua != L)
     {
-        const std::string& source = EmbeddedScripts::Get(EmbeddedScripts::Id::RemoteSpyWatcher);
         st.watcher_installed = true;
-        st.watcher_generation = generation;
         st.watcher_lua = L;
-        std::string bytecode = Execution::CompileScript(source);
-        if (!bytecode.empty())
-        {
-            if (luau_load(L, "=RemoteSpyWatcher", bytecode.data(), bytecode.size(), 0) == LUA_OK)
-            {
-                if (lua_pcall(L, 0, 0, 0) != LUA_OK)
-                    lua_pop(L, 1);
-            }
-            else
-                lua_pop(L, 1);
-        }
+        spy_install_watcher(L);
     }
     std::string pending;
     {

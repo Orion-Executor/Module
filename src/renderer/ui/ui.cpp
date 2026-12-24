@@ -21,6 +21,7 @@
 #include "renderer/anti_afk.hpp"
 #include "renderer/graphics.hpp"
 #include "renderer/ui/blaze_theme.hpp"
+#include "renderer/ui/explorer_scan.hpp"
 #include "renderer/ui/monaco_host.hpp"
 
 #include <Windows.h>
@@ -4326,6 +4327,7 @@ struct tree_node_t
     std::string path;     // unique internal key (clean path + instance id)
     std::string lua_path; // clean Luau path shown/copied by the UI
     uint64_t instance_id = 0;
+    uintptr_t address = 0; // direct-memory scan only; used to materialize Lua refs lazily
     bool truncated = false;
 };
 
@@ -4344,6 +4346,8 @@ std::mutex g_tree_snapshot_mutex;
 std::shared_ptr<const tree_snapshot_t> g_tree_snapshot;
 std::atomic_bool g_tree_refresh_pending{false};
 std::atomic_bool g_tree_force_refresh{false};
+std::atomic_bool g_tree_memory_scan_running{false};
+std::atomic<uint64_t> g_explorer_refs_built_generation{0};
 std::shared_ptr<tree_snapshot_t> g_tree_build_candidate;
 int g_tree_step_ref = LUA_NOREF;
 int g_tree_result_ref = LUA_NOREF;
@@ -4353,6 +4357,10 @@ uint64_t g_tree_build_started_tick = 0;
 int g_tree_parse_index = 1;
 int g_tree_parse_count = 0;
 bool g_tree_result_truncated = false;
+uint64_t g_tree_lua_calls = 0;
+uint64_t g_tree_lua_ms = 0;
+uint64_t g_tree_parse_calls = 0;
+uint64_t g_tree_parse_ms = 0;
 
 // Instance references for the current snapshot live in the Lua registry as a
 // table keyed by 1-based tree node id. The generation guards against callbacks
@@ -4520,24 +4528,78 @@ bool explorer_resolve_ref(uint64_t& generation, int& node_id, const std::string&
     return false;
 }
 
+uintptr_t explorer_safe_read_ptr(uintptr_t address) noexcept
+{
+    if (address < 0x10000 || address > 0x7FFFFFFFFFFFULL)
+        return 0;
+    __try
+    {
+        return *reinterpret_cast<const uintptr_t*>(address);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
 bool explorer_push_ref(lua_State* L, uint64_t generation, int node_id)
 {
     if (generation == 0 || g_explorer_generation.load(std::memory_order_acquire) != generation)
         return false;
     lua_pushlightuserdata(L, &g_explorer_ref_key);
     lua_gettable(L, LUA_REGISTRYINDEX);
-    if (!lua_istable(L, -1))
+    bool fresh_table = !lua_istable(L, -1);
+    if (!fresh_table && g_explorer_refs_built_generation.load(std::memory_order_acquire) != generation)
     {
+        // The snapshot came from the direct-memory scanner, which cannot touch
+        // the Lua VM from its worker thread; drop the previous generation's
+        // refs instead of resolving node ids against stale userdata.
         lua_pop(L, 1);
-        return false;
+        fresh_table = true;
     }
-    lua_rawgeti(L, -1, node_id + 1);
-    lua_remove(L, -2);
+    int table_idx = -1;
+    if (fresh_table)
+    {
+        lua_newtable(L);
+        table_idx = lua_gettop(L);
+        lua_pushlightuserdata(L, &g_explorer_ref_key);
+        lua_pushvalue(L, -2);
+        lua_settable(L, LUA_REGISTRYINDEX);
+        g_explorer_refs_built_generation.store(generation, std::memory_order_release);
+    }
+    else
+    {
+        table_idx = lua_gettop(L);
+    }
+    lua_rawgeti(L, table_idx, node_id + 1);
     if (lua_isnil(L, -1))
     {
         lua_pop(L, 1);
-        return false;
+        auto snap = tree_get_snapshot();
+        if (!snap || !snap->valid || snap->generation != generation || node_id < 0 ||
+            node_id >= static_cast<int>(snap->nodes.size()) || snap->nodes[node_id].address == 0)
+        {
+            lua_pop(L, 1);
+            return false;
+        }
+        const tree_node_t& node = snap->nodes[node_id];
+        // Reject an address that has been recycled between scan and action.
+        const uintptr_t descriptor = explorer_safe_read_ptr(node.address + Offsets::Instance::ClassDescriptor);
+        if (!descriptor)
+        {
+            lua_pop(L, 1);
+            return false;
+        }
+        Roblox::PushInstance(L, reinterpret_cast<void*>(node.address));
+        if (!lua_isuserdata(L, -1))
+        {
+            lua_pop(L, 2);
+            return false;
+        }
+        lua_pushvalue(L, -1);
+        lua_rawseti(L, table_idx, node_id + 1);
     }
+    lua_remove(L, table_idx);
     return true;
 }
 
@@ -4657,6 +4719,10 @@ void tree_reset_build(lua_State* L)
     g_tree_parse_index = 1;
     g_tree_parse_count = 0;
     g_tree_result_truncated = false;
+    g_tree_lua_calls = 0;
+    g_tree_lua_ms = 0;
+    g_tree_parse_calls = 0;
+    g_tree_parse_ms = 0;
 }
 
 void tree_publish_failure(lua_State* L, int top, const std::string& message)
@@ -4741,6 +4807,8 @@ void tree_step_lua(lua_State* L)
             lua_settop(L, top);
         }
 
+        const auto lua_started = std::chrono::steady_clock::now();
+        ++g_tree_lua_calls;
         lua_getref(L, g_tree_step_ref);
         if (lua_pcall(L, 0, 2, 0) != LUA_OK)
         {
@@ -4762,6 +4830,8 @@ void tree_step_lua(lua_State* L)
             return;
         }
 
+        g_tree_lua_ms += static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - lua_started).count());
         lua_pushvalue(L, -2);
         g_tree_result_ref = lua_ref(L, -1);
         lua_pop(L, 1);
@@ -4808,6 +4878,7 @@ void tree_step_lua(lua_State* L)
     };
 
     const auto parse_started = std::chrono::steady_clock::now();
+    ++g_tree_parse_calls;
     while (g_tree_parse_index <= g_tree_parse_count)
     {
         const int i = g_tree_parse_index;
@@ -4856,15 +4927,20 @@ void tree_step_lua(lua_State* L)
             lua_pop(L, 1);
         lua_pop(L, 1);
         g_tree_parse_index = i + 1;
-        if ((i % 32) == 0)
+        if ((i % 16) == 0)
         {
             const auto elapsed =
                 std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - parse_started)
                     .count();
-            if (elapsed >= 3000)
+            // Share the game thread with the Lua scan (3ms) so the Explorer
+            // snapshot lands quickly without a multi-frame freeze.
+            if (elapsed >= 2500)
                 break;
         }
     }
+    g_tree_parse_ms += static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - parse_started).count() /
+        1000);
     lua_settop(L, top);
     if (g_tree_parse_index <= g_tree_parse_count)
     {
@@ -4880,9 +4956,15 @@ void tree_step_lua(lua_State* L)
     snap->truncated = g_tree_result_truncated;
     const uint64_t generation = g_explorer_generation.load(std::memory_order_relaxed) + 1;
     g_explorer_generation.store(generation, std::memory_order_release);
+    g_explorer_refs_built_generation.store(generation, std::memory_order_release);
     snap->generation = generation;
     snap->valid = true;
     snap->build_ms = GetTickCount64() - g_tree_build_started_tick;
+    LOG_INFO("Explorer", "snapshot ready: nodes=%zu build_ms=%llu lua_calls=%llu lua_ms=%llu parse_calls=%llu parse_ms=%llu truncated=%d",
+             snap->nodes.size(), static_cast<unsigned long long>(snap->build_ms),
+             static_cast<unsigned long long>(g_tree_lua_calls), static_cast<unsigned long long>(g_tree_lua_ms),
+             static_cast<unsigned long long>(g_tree_parse_calls), static_cast<unsigned long long>(g_tree_parse_ms),
+             snap->truncated ? 1 : 0);
     {
         std::lock_guard<std::mutex> lock(g_tree_snapshot_mutex);
         g_tree_snapshot = snap;
@@ -4892,11 +4974,88 @@ void tree_step_lua(lua_State* L)
     lua_settop(L, top);
 }
 
+void tree_publish_memory_scan(const explorer_scan_result_t& scan, uint64_t started_tick)
+{
+    auto snap = std::make_shared<tree_snapshot_t>();
+    snap->nodes.reserve(scan.nodes.size());
+    for (size_t i = 0; i < scan.nodes.size(); ++i)
+    {
+        const explorer_scan_node_t& src = scan.nodes[i];
+        tree_node_t node;
+        node.name = src.name;
+        node.class_name = src.class_name;
+        node.address = static_cast<uintptr_t>(src.address);
+        node.instance_id = src.address;
+        node.parent = src.parent;
+        if (src.parent >= 0 && static_cast<size_t>(src.parent) < snap->nodes.size())
+        {
+            node.depth = snap->nodes[src.parent].depth + 1;
+            node.lua_path = tree_child_path(snap->nodes[src.parent].lua_path, node.name, node.depth);
+        }
+        else
+        {
+            node.parent = -1;
+            node.depth = 0;
+            node.lua_path = (i == 0) ? "game" : node.name;
+        }
+        node.path = node.lua_path + "#" + std::to_string(node.instance_id);
+        const int node_id = static_cast<int>(snap->nodes.size());
+        snap->nodes.push_back(std::move(node));
+        if (snap->nodes[node_id].parent >= 0)
+            snap->nodes[snap->nodes[node_id].parent].children.push_back(node_id);
+    }
+    snap->truncated = scan.truncated;
+    snap->fetched_tick = started_tick;
+    snap->build_ms = GetTickCount64() - started_tick;
+    const uint64_t generation = g_explorer_generation.load(std::memory_order_relaxed) + 1;
+    g_explorer_generation.store(generation, std::memory_order_release);
+    snap->generation = generation;
+    snap->valid = true;
+    LOG_INFO("Explorer", "memory snapshot ready: nodes=%zu build_ms=%llu name_kind=%d name_off=0x%llX truncated=%d",
+             snap->nodes.size(), static_cast<unsigned long long>(snap->build_ms), scan.name_kind,
+             static_cast<unsigned long long>(scan.name_offset), snap->truncated ? 1 : 0);
+    {
+        std::string sample;
+        const size_t sampleCount = snap->nodes.size() < 8 ? snap->nodes.size() : 8;
+        for (size_t i = 0; i < sampleCount; ++i)
+        {
+            if (i > 0)
+                sample += ", ";
+            sample += snap->nodes[i].class_name;
+            sample += ":";
+            sample += snap->nodes[i].name;
+        }
+        LOG_INFO("Explorer", "memory snapshot sample: %s", sample.c_str());
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_tree_snapshot_mutex);
+        g_tree_snapshot = snap;
+    }
+    g_tree_refresh_pending.store(false, std::memory_order_release);
+}
+
 void tree_request_refresh()
 {
     if (g_tree_refresh_pending.exchange(true))
         return;
-    module::core::graphics::ui::c_ui::queue_callback([](lua_State* L) { tree_step_lua(L); });
+    if (g_tree_memory_scan_running.exchange(true))
+        return;
+    std::thread(
+        []()
+        {
+            const uint64_t started = GetTickCount64();
+            explorer_scan_result_t scan = explorer_scan_datamodel(25000);
+            g_tree_memory_scan_running.store(false, std::memory_order_release);
+            if (!scan.ok)
+            {
+                // Offset probe failed for this client build: keep the pending
+                // flag set so the Lua scanner can run its multi-frame path.
+                module::core::graphics::ui::c_ui::queue_callback([](lua_State* L) { tree_step_lua(L); });
+                return;
+            }
+            tree_publish_memory_scan(scan, started);
+        })
+        .detach();
 }
 
 std::shared_ptr<const tree_snapshot_t> tree_get_snapshot()
@@ -6019,7 +6178,7 @@ void draw_tree_icon(ImDrawList* dl, ImVec2 center, float size, const std::string
     using namespace module::core::graphics::ui;
     (void)scale;
     void* atlas = c_ui::explorer_icon_atlas;
-    const char* key = cls == "DataModel" ? "Workspace" : cls.c_str();
+    const char* key = cls.c_str();
     int idx = roblox_icon_index(key);
     if (idx < 0 && cls.find("Script") != std::string::npos)
         idx = roblox_icon_index("Script");
@@ -6028,7 +6187,7 @@ void draw_tree_icon(ImDrawList* dl, ImVec2 center, float size, const std::string
     if (idx < 0 && cls.find("Gui") != std::string::npos)
         idx = roblox_icon_index("Frame");
     if (idx < 0)
-        idx = roblox_icon_index("Unknown");
+        idx = roblox_icon_index("Instance");
     if (atlas && idx >= 0)
     {
         const float hw = size * 0.5f;
@@ -6722,7 +6881,7 @@ void module::core::graphics::ui::c_ui::draw()
         {
             auto snap_now = tree_get_snapshot();
             const bool force_refresh = g_tree_force_refresh.exchange(false);
-            if (force_refresh || !snap_now || explorer_now - last_explorer_request_tick > 15000)
+            if (force_refresh || !snap_now || explorer_now - last_explorer_request_tick > 60000)
             {
                 last_explorer_request_tick = explorer_now;
                 tree_request_refresh();
@@ -9871,6 +10030,7 @@ void module::core::graphics::ui::c_ui::draw()
                         static uint64_t cached_rows_gen = ~0ULL;
                         static uint64_t cached_expanded_version = 0;
                         static uint64_t expanded_version = 0;
+                        static uint64_t expanded_root_gen = 0;
                         static std::string cached_filter;
                         static uint64_t selected_check_gen = 0;
                         // Docked properties pane, opened by double-clicking a row.
@@ -9901,6 +10061,17 @@ void module::core::graphics::ui::c_ui::draw()
                         const float bar_h = 58.0f * scale;
                         auto snapshot = tree_get_snapshot();
                         const uint64_t now_tick = GetTickCount64();
+
+                        // The root path carries the snapshot's instance id, so the
+                        // hardcoded "game" seed in expanded_paths never matches.
+                        // Open the root on the first frame of each new snapshot.
+                        if (snapshot && snapshot->valid && snapshot->generation != expanded_root_gen)
+                        {
+                            expanded_root_gen = snapshot->generation;
+                            if (!snapshot->nodes.empty() &&
+                                expanded_paths.insert(snapshot->nodes[0].path).second)
+                                expanded_version++;
+                        }
 
                         if (snapshot && snapshot->valid && !selected_path.empty() &&
                             snapshot->generation != selected_check_gen)
@@ -10114,11 +10285,18 @@ void module::core::graphics::ui::c_ui::draw()
                                 float y = t_org.y + 6.0f * scale - scroll_y;
                                 const float row_x = tree_x + 6.0f * scale;
                                 const float row_w = tree_w - 12.0f * scale;
-                                for (int idx : rows)
+                                const int first_row = ImMax(0, static_cast<int>((scroll_y - 6.0f * scale) / row_h) - 1);
+                                const int last_row = ImMin(static_cast<int>(rows.size()),
+                                                           first_row + static_cast<int>(xtree_body_h / row_h) + 3);
+                                for (int ri = first_row; ri < last_row; ++ri)
                                 {
+                                    const int idx = rows[ri];
                                     const tree_node_t& node = snapshot->nodes[idx];
                                     const bool has_children = !node.children.empty() || node.truncated;
                                     const bool selected = selected_path == node.path;
+                                    y = t_org.y + 6.0f * scale - scroll_y + static_cast<float>(ri) * row_h;
+                                    // rmin/rmax must use this row's y: the name text is clipped
+                                    // against them, and a stale y clipped every child row's label.
                                     const ImVec2 rmin(row_x, y);
                                     const ImVec2 rmax(row_x + row_w, y + row_h);
                                     const float row_cy = y + row_h * 0.5f;
@@ -10153,8 +10331,10 @@ void module::core::graphics::ui::c_ui::draw()
                                     const bool clicked = InvisibleButton("##explorer_row", ImVec2(row_w, row_h));
                                     const bool hovered = IsItemHovered() || arrow_hovered;
                                     if (IsItemClicked(ImGuiMouseButton_Right))
+                                    {
                                         selected_path = node.path;
-                                    explorer_context_menu(node, scale, selected_path, snapshot->generation, idx);
+                                        explorer_context_menu(node, scale, selected_path, snapshot->generation, idx);
+                                    }
 
                                     if (selected)
                                     {
@@ -10251,9 +10431,10 @@ void module::core::graphics::ui::c_ui::draw()
                                         }
                                     }
                                     PopID();
-                                    y += row_h;
                                 }
-                                SetCursorScreenPos(ImVec2(tree_x + 10.0f * scale, y + 8.0f * scale));
+                                SetCursorScreenPos(ImVec2(tree_x + 10.0f * scale,
+                                                          t_org.y + 6.0f * scale - scroll_y +
+                                                              static_cast<float>(rows.size()) * row_h + 8.0f * scale));
                                 Dummy(ImVec2(1.0f, 1.0f));
                             }
                         }

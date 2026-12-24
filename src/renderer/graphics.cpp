@@ -1,5 +1,7 @@
 #include "renderer/graphics.hpp"
 
+#include <atomic>
+
 #include "client/env/libs/drawing/drawing.hpp"
 #include "client/env/libs/drawing/helpers/immediate.hpp"
 #include "client/env/libs/luaui/luaui.hpp"
@@ -1052,11 +1054,36 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
     if (!FeatureGates::InternalUI())
         show_ui = false;
 
+    // Compile the blur pipeline (shaders + render targets) while the game is
+    // still loading so opening the panel does not pay the one-time cost.
+    if (!show_ui && ui::c_ui::ui_alpha <= 0.001f)
+    {
+        static std::atomic_bool blur_prewarmed{false};
+        if (!blur_prewarmed.load(std::memory_order_acquire))
+        {
+            ID3D11Texture2D* prewarm_bb = nullptr;
+            if (SUCCEEDED(swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D),
+                                               reinterpret_cast<void**>(&prewarm_bb))) &&
+                prewarm_bb)
+            {
+                D3D11_TEXTURE2D_DESC prewarm_desc{};
+                prewarm_bb->GetDesc(&prewarm_desc);
+                if (ensure_blur_pipeline(graphics->d3d11_device, prewarm_desc.Width, prewarm_desc.Height,
+                                         prewarm_desc.Format))
+                    blur_prewarmed.store(true, std::memory_order_release);
+                prewarm_bb->Release();
+            }
+        }
+    }
+
     // Frosted glass backdrop: blur the game back buffer (quarter-res separable
     // Gaussian) only while the main panel is visible or fading.
     ui::c_ui::backdrop_blur_texture = nullptr;
     if (FeatureGates::InternalUI() && (show_ui || ui::c_ui::ui_alpha > 0.001f))
     {
+        static ULONGLONG last_blur_tick = 0;
+        static UINT last_blur_w = 0;
+        static UINT last_blur_h = 0;
         ID3D11Texture2D* bb_tex = nullptr;
         if (SUCCEEDED(swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb_tex))) && bb_tex)
         {
@@ -1064,7 +1091,18 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
             bb_tex->GetDesc(&bdesc);
             if (ensure_blur_pipeline(graphics->d3d11_device, bdesc.Width, bdesc.Height, bdesc.Format))
             {
-                run_blur_pass(graphics->d3d11_devicecontext, bb_tex, module::core::graphics::ui::blaze::g.blur_radius);
+                const ULONGLONG now_tick = GetTickCount64();
+                const bool resized = last_blur_w != bdesc.Width || last_blur_h != bdesc.Height;
+                // Frosted glass only needs ~30fps; skipping full-screen blur
+                // passes on the remaining frames keeps the UI drag fluid.
+                if (resized || now_tick - last_blur_tick >= 33)
+                {
+                    run_blur_pass(graphics->d3d11_devicecontext, bb_tex,
+                                  module::core::graphics::ui::blaze::g.blur_radius);
+                    last_blur_tick = now_tick;
+                    last_blur_w = bdesc.Width;
+                    last_blur_h = bdesc.Height;
+                }
                 ui::c_ui::backdrop_blur_texture = g_blur.srv_a;
                 ID3D11RenderTargetView* restore_rtv = graphics->d3d11_rendertargetview;
                 if (restore_rtv)
