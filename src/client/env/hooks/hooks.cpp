@@ -239,7 +239,9 @@ static const std::unordered_set<std::string> blocked_funcs = []
 }();
 
 static const std::vector<const char*> blocked_service_names = {
-    "MicroProfilerService", "TestService", "StudioService",
+    "MicroProfilerService",
+    "TestService",
+    "StudioService",
 };
 static const std::unordered_set<std::string> blocked_services = []
 {
@@ -309,7 +311,9 @@ const char* const kDefaultDisabledFuncNames[] = {
     "SignalUpdateOutfitPermissionDenied",
 };
 const char* const kDefaultDisabledServiceNames[] = {
-    "MicroProfilerService", "TestService", "StudioService",
+    "MicroProfilerService",
+    "TestService",
+    "StudioService",
 };
 
 std::filesystem::path BlockListConfigPath()
