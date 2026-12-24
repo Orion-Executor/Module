@@ -594,9 +594,20 @@ int debug_getprotos(lua_State* L)
     Proto* p = nullptr;
     Closure* Func = nullptr;
 
+    int ownerIdx = 1; // absolute slot holding the owning function/proxy
     if (is_proto_proxy(L, 1))
     {
         p = check_proto_proxy(L, 1)->proto;
+    }
+    else if (lua_isnumber(L, 1))
+    {
+        // Keep the function resolved from the stack level on the stack so the
+        // ProtoProxy pins the owning closure instead of the numeric argument.
+        Func = header_get_function(L, false, false);
+        ownerIdx = lua_gettop(L);
+        if (Func && Func->isC)
+            luaL_argerror(L, 1, ("Lua function expected"));
+        p = Func ? (Proto*)Func->l.p : nullptr;
     }
     else
     {
@@ -607,10 +618,6 @@ int debug_getprotos(lua_State* L)
     }
     if (!p)
         luaL_argerror(L, 1, ("invalid Lua function"));
-
-    int ownerIdx = 1; // absolute slot holding the owning function/proxy
-    if (!is_proto_proxy(L, 1) && lua_isnumber(L, 1))
-        ownerIdx = lua_gettop(L);
 
     lua_createtable(L, p->sizep, 0);
     if (!active)

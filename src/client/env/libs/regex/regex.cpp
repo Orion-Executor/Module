@@ -19,8 +19,9 @@ int regex_match(lua_State* L)
     auto* obj = reinterpret_cast<RegexObject*>(lua_touserdata(L, 1));
     if (!obj || obj->magic != REGEX_MAGIC)
         luaL_error(L, ("invalid Regex object"));
-    const char* contents = luaL_checkstring(L, 2);
-    std::string str(contents);
+    size_t contentsLen = 0;
+    const char* contents = luaL_checklstring(L, 2, &contentsLen);
+    std::string str(contents ? contents : "", contentsLen);
     std::smatch match;
     bool found = false;
     try
@@ -70,8 +71,9 @@ int regex_matchmany(lua_State* L)
     auto* obj = reinterpret_cast<RegexObject*>(lua_touserdata(L, 1));
     if (!obj || obj->magic != REGEX_MAGIC)
         luaL_error(L, ("invalid Regex object"));
-    const char* contents = luaL_checkstring(L, 2);
-    std::string str(contents);
+    size_t contentsLen = 0;
+    const char* contents = luaL_checklstring(L, 2, &contentsLen);
+    std::string str(contents ? contents : "", contentsLen);
     std::vector<std::string> matches;
     try
     {
@@ -100,13 +102,16 @@ int regex_replace(lua_State* L)
     auto* obj = reinterpret_cast<RegexObject*>(lua_touserdata(L, 1));
     if (!obj || obj->magic != REGEX_MAGIC)
         luaL_error(L, ("invalid Regex object"));
-    const char* contents = luaL_checkstring(L, 2);
-    const char* replacement = luaL_checkstring(L, 3);
+    size_t contentsLen = 0;
+    const char* contents = luaL_checklstring(L, 2, &contentsLen);
+    size_t replacementLen = 0;
+    const char* replacement = luaL_checklstring(L, 3, &replacementLen);
     // Replace changes every match, not just the first one.
     std::string result;
     try
     {
-        result = std::regex_replace(std::string(contents), obj->pattern, std::string(replacement));
+        result = std::regex_replace(std::string(contents ? contents : "", contentsLen), obj->pattern,
+                                    std::string(replacement ? replacement : "", replacementLen));
     }
     catch (const std::regex_error& e)
     {
@@ -162,14 +167,15 @@ int regex_gc(lua_State* L)
 int regex_new(lua_State* L)
 {
 
-    const char* pattern = luaL_checkstring(L, 1);
+    size_t patternLen = 0;
+    const char* pattern = luaL_checklstring(L, 1, &patternLen);
     auto* obj = reinterpret_cast<RegexObject*>(lua_newuserdata(L, sizeof(RegexObject)));
 
     try
     {
         new (obj) RegexObject();
         obj->magic = REGEX_MAGIC;
-        obj->patternStr = pattern;
+        obj->patternStr.assign(pattern ? pattern : "", patternLen);
 
         std::string rewritten;
         int groupIndex = 0;
@@ -239,13 +245,18 @@ int regex_new(lua_State* L)
 int regex_escape(lua_State* L)
 {
 
-    const char* str = luaL_checkstring(L, 1);
+    size_t strLen = 0;
+    const char* str = luaL_checklstring(L, 1, &strLen);
     std::string result;
-    for (const char* c = str; *c; ++c)
+    if (str)
     {
-        if (strchr(R"(\.^$|?*+()[]{})", *c))
-            result += '\\';
-        result += *c;
+        for (size_t i = 0; i < strLen; ++i)
+        {
+            const char c = str[i];
+            if (c != 0 && strchr(R"(\.^$|?*+()[]{})", c))
+                result += '\'';
+            result += c;
+        }
     }
     lua_pushlstring(L, result.data(), result.size());
     return 1;
