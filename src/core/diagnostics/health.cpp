@@ -69,18 +69,23 @@ void WatchdogLoop()
                 const bool stale = now > component.lastBeatMs && (now - component.lastBeatMs) > component.staleAfterMs;
                 if (stale)
                 {
-                    if (component.ok)
+                    if (!component.watchdogStale)
                     {
-                        component.ok = false;
-                        char detail[128]{};
-                        snprintf(detail, sizeof(detail), "no heartbeat for %llu ms",
-                                 static_cast<unsigned long long>(now - component.lastBeatMs));
-                        component.detail = detail;
-                        newlyStale.push_back(component.name);
+                        component.watchdogStale = true;
+                        if (component.ok)
+                        {
+                            component.ok = false;
+                            char detail[128]{};
+                            snprintf(detail, sizeof(detail), "no heartbeat for %llu ms",
+                                     static_cast<unsigned long long>(now - component.lastBeatMs));
+                            component.detail = detail;
+                            newlyStale.push_back(component.name);
+                        }
                     }
                 }
-                else if (!component.ok)
+                else if (component.watchdogStale)
                 {
+                    component.watchdogStale = false;
                     component.ok = true;
                     component.detail.clear();
                     recovered.push_back(component.name);
@@ -255,9 +260,10 @@ void SetComponent(const std::string& name, bool ok, const std::string& detail)
             component = &manager.snapshot.components.back();
         }
         wasOk = component->ok;
-        if (component->ok != ok || component->detail != detail)
+        if (component->ok != ok || component->detail != detail || (ok && component->watchdogStale))
         {
             component->ok = ok;
+            component->watchdogStale = false;
             component->detail = detail;
             if (ok)
                 component->lastBeatMs = NowMs();
@@ -288,9 +294,10 @@ void Heartbeat(const std::string& name)
         component = &manager.snapshot.components.back();
     }
     component->lastBeatMs = NowMs();
-    if (!component->ok && component->heartbeat)
+    if (component->heartbeat && (!component->ok || component->watchdogStale))
     {
         component->ok = true;
+        component->watchdogStale = false;
         component->detail.clear();
     }
 }
