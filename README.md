@@ -653,7 +653,7 @@ module/
 
 - **Kiet1308** and Tovek contributors for the embedded Luau decompiler (MIT)
 - **27km** for latestv12
-- **vinyx** for latestv9
+- **rqxcq** for latestv9
 
 ---
 
