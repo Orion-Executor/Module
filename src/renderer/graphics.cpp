@@ -8,8 +8,8 @@
 #include "core/scheduler/scheduler.hpp"
 #include "renderer/render_chain.hpp"
 #include "renderer/ui/blaze_theme.hpp"
-#include "renderer/ui/poppins_fonts.hpp"
 #include "renderer/ui/monaco_host.hpp"
+#include "renderer/ui/poppins_fonts.hpp"
 #include "renderer/ui/ui.hpp"
 
 #include <d3dcompiler.h>
@@ -542,8 +542,8 @@ float4 ps_main(VSOut i) : SV_Target {
     ID3DBlob* vs_blob = nullptr;
     ID3DBlob* ps_blob = nullptr;
     ID3DBlob* err = nullptr;
-    const bool vs_ok = SUCCEEDED(D3DCompile(kHlsl, std::strlen(kHlsl), nullptr, nullptr, nullptr, "vs_main", "vs_4_0",
-                                            0, 0, &vs_blob, &err));
+    const bool vs_ok = SUCCEEDED(
+        D3DCompile(kHlsl, std::strlen(kHlsl), nullptr, nullptr, nullptr, "vs_main", "vs_4_0", 0, 0, &vs_blob, &err));
     if (err)
     {
         err->Release();
@@ -565,8 +565,8 @@ float4 ps_main(VSOut i) : SV_Target {
         release_blur_pipeline();
         return false;
     }
-    const HRESULT hr_vs = device->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr,
-                                                     &g_blur.vs);
+    const HRESULT hr_vs =
+        device->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &g_blur.vs);
     const HRESULT hr_ps =
         device->CreatePixelShader(ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(), nullptr, &g_blur.ps);
     vs_blob->Release();
@@ -659,8 +659,8 @@ void run_blur_pass(ID3D11DeviceContext* ctx, ID3D11Texture2D* backbuffer, float 
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (SUCCEEDED(ctx->Map(g_blur.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
         {
-            float data[8] = {1.0f / static_cast<float>(qw), 1.0f / static_cast<float>(qh), dx, dy, sg, 0.0f, 0.0f,
-                             0.0f};
+            float data[8] = {
+                1.0f / static_cast<float>(qw), 1.0f / static_cast<float>(qh), dx, dy, sg, 0.0f, 0.0f, 0.0f};
             std::memcpy(mapped.pData, data, sizeof(data));
             ctx->Unmap(g_blur.cb, 0);
         }
@@ -784,8 +784,7 @@ bool module::core::graphics::c_graphics::initialize_imgui()
         mono_cfg.OversampleH = 3;
         mono_cfg.OversampleV = 2;
         mono_cfg.PixelSnapH = true;
-        mono_font =
-            io.Fonts->AddFontFromFileTTF("C://Windows//Fonts//consola.ttf", mono_size, &mono_cfg, ui_ranges);
+        mono_font = io.Fonts->AddFontFromFileTTF("C://Windows//Fonts//consola.ttf", mono_size, &mono_cfg, ui_ranges);
     }
 
     ImFont* bold_font = load_embedded_font(poppins_bold, poppins_bold_size, bold_size, ui_ranges, 1.08f);

@@ -816,14 +816,11 @@ void apply_rect()
         RECT actual{};
         GetWindowRect(s.host, &actual);
         const bool was_visible = IsWindowVisible(s.host) != FALSE;
-        const bool rect_ok = actual.left >= target.left - kRectTolerance &&
-                             actual.left <= target.left + kRectTolerance &&
-                             actual.top >= target.top - kRectTolerance &&
-                             actual.top <= target.top + kRectTolerance &&
-                             actual.right >= target.right - kRectTolerance &&
-                             actual.right <= target.right + kRectTolerance &&
-                             actual.bottom >= target.bottom - kRectTolerance &&
-                             actual.bottom <= target.bottom + kRectTolerance;
+        const bool rect_ok =
+            actual.left >= target.left - kRectTolerance && actual.left <= target.left + kRectTolerance &&
+            actual.top >= target.top - kRectTolerance && actual.top <= target.top + kRectTolerance &&
+            actual.right >= target.right - kRectTolerance && actual.right <= target.right + kRectTolerance &&
+            actual.bottom >= target.bottom - kRectTolerance && actual.bottom <= target.bottom + kRectTolerance;
         if (!was_visible)
         {
             // Show once on a visibility transition; don't combine SWP_SHOWWINDOW

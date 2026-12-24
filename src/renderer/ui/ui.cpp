@@ -20,10 +20,11 @@
 #include "core/updater/updater.hpp"
 #include "renderer/anti_afk.hpp"
 #include "renderer/graphics.hpp"
-#include "renderer/ui/monaco_host.hpp"
 #include "renderer/ui/blaze_theme.hpp"
+#include "renderer/ui/monaco_host.hpp"
 
 #include <Windows.h>
+
 #include <shellapi.h>
 #include <winhttp.h>
 #pragma comment(lib, "shell32.lib")
@@ -1066,7 +1067,8 @@ bool winhttp_get_bytes(const std::string& url, std::string& out, size_t max_byte
     const bool https = url.compare(0, scheme_end, "https") == 0;
     const size_t host_start = scheme_end + 3;
     const size_t path_start = url.find('/', host_start);
-    const std::string host = url.substr(host_start, path_start == std::string::npos ? std::string::npos : path_start - host_start);
+    const std::string host =
+        url.substr(host_start, path_start == std::string::npos ? std::string::npos : path_start - host_start);
     const std::string path = path_start == std::string::npos ? "/" : url.substr(path_start);
     const std::wstring whost(host.begin(), host.end());
     const std::wstring wpath(path.begin(), path.end());
@@ -1075,7 +1077,8 @@ bool winhttp_get_bytes(const std::string& url, std::string& out, size_t max_byte
     if (!session)
         return false;
     WinHttpSetTimeouts(session, 5000, 5000, 8000, 8000);
-    HINTERNET connect = WinHttpConnect(session, whost.c_str(), https ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT, 0);
+    HINTERNET connect =
+        WinHttpConnect(session, whost.c_str(), https ? INTERNET_DEFAULT_HTTPS_PORT : INTERNET_DEFAULT_HTTP_PORT, 0);
     bool ok = false;
     if (connect)
     {
@@ -1088,8 +1091,8 @@ bool winhttp_get_bytes(const std::string& url, std::string& out, size_t max_byte
             {
                 DWORD status = 0;
                 DWORD status_size = sizeof(status);
-                WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-                                    &status, &status_size, WINHTTP_NO_HEADER_INDEX);
+                WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                    WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size, WINHTTP_NO_HEADER_INDEX);
                 if (status >= 200 && status < 300)
                 {
                     ok = true;
@@ -2764,7 +2767,7 @@ float g_scale = 1.0f;
 float g_win_x = 0.0f, g_win_y = 0.0f, g_win_w = 0.0f, g_win_h = 0.0f;
 DrawIconFn g_draw_icon = nullptr;
 int g_icon_info = 0, g_icon_success = 0, g_icon_warn = 0, g_icon_error = 0;
-}
+} // namespace ImGui::notify_host
 
 namespace
 {
@@ -3027,7 +3030,7 @@ void launch_save_file_dialog(std::string default_name, std::string content, Save
 
             OPENFILENAMEW ofn{};
             ofn.lStructSize = sizeof(ofn);
-            ofn.lpstrFilter = kind == SaveFileKind::Log  ? L"Log Files (*.log)\0*.log\0All Files (*.*)\0*.*\0"
+            ofn.lpstrFilter = kind == SaveFileKind::Log    ? L"Log Files (*.log)\0*.log\0All Files (*.*)\0*.*\0"
                               : kind == SaveFileKind::Html ? L"HTML Files (*.html)\0*.html\0All Files (*.*)\0*.*\0"
                                                            : L"Lua Scripts (*.lua)\0*.lua\0All Files (*.*)\0*.*\0";
             ofn.lpstrDefExt = kind == SaveFileKind::Log ? L"log" : (kind == SaveFileKind::Html ? L"html" : L"lua");
@@ -3908,8 +3911,8 @@ bool blaze_dd_pill(const char* id, const char* label, float scale, bool open = f
 }
 
 // Dropdown pill + BlazeUI popup menu with left checkmarks. Returns true when selection changed.
-bool blaze_dropdown(const char* id, const char* current, const char* const* items, int count, int* selected, float scale,
-                    float height = 26.0f, bool enabled = true)
+bool blaze_dropdown(const char* id, const char* current, const char* const* items, int count, int* selected,
+                    float scale, float height = 26.0f, bool enabled = true)
 {
     bool changed = false;
     ImGui::PushID(id);
@@ -3948,8 +3951,7 @@ bool blaze_dropdown(const char* id, const char* current, const char* const* item
                 draw_solar_icon(pdl, ICON_CHECK, ImVec2(rp.x + 10.0f * scale + 6.5f * scale, rp.y + row_h * 0.5f),
                                 13.0f * scale, kTextPrimary);
             const float th = f->CalcTextSizeA(ts, FLT_MAX, 0.0f, items[i]).y;
-            pdl->AddText(f, ts,
-                         ImVec2(rp.x + (10.0f + 13.0f + 9.0f) * scale, rp.y + (row_h - th) * 0.5f),
+            pdl->AddText(f, ts, ImVec2(rp.x + (10.0f + 13.0f + 9.0f) * scale, rp.y + (row_h - th) * 0.5f),
                          sel ? kTextPrimary : kTextSecondary, items[i]);
             if (row_clicked)
             {
@@ -3982,8 +3984,8 @@ bool blaze_toggle(const char* id, bool* value, float scale)
     const float kd = 14.0f * scale;
     const float kx = p.x + 2.0f * scale + (w - 4.0f * scale - kd) * t;
     const float ky = p.y + 2.0f * scale;
-    dl->AddCircleFilled(ImVec2(kx + kd * 0.5f, ky + kd * 0.5f), kd * 0.5f,
-                        mix_color(kToggleKnobOff, kToggleKnobOn, t), 20);
+    dl->AddCircleFilled(ImVec2(kx + kd * 0.5f, ky + kd * 0.5f), kd * 0.5f, mix_color(kToggleKnobOff, kToggleKnobOn, t),
+                        20);
     return clicked;
 }
 
@@ -4030,8 +4032,8 @@ bool blaze_slider(const char* id, float* value, float min_v, float max_v, float 
     const float t = max_v > min_v ? ImClamp((*value - min_v) / (max_v - min_v), 0.0f, 1.0f) : 0.0f;
     const float rail_y = start.y + track_h * 0.5f;
     const float rail_h = 4.0f * scale;
-    dl->AddRectFilled(ImVec2(track_min.x, rail_y - rail_h * 0.5f), ImVec2(track_min.x + track_w, rail_y + rail_h * 0.5f),
-                      kSliderTrack, rail_h * 0.5f);
+    dl->AddRectFilled(ImVec2(track_min.x, rail_y - rail_h * 0.5f),
+                      ImVec2(track_min.x + track_w, rail_y + rail_h * 0.5f), kSliderTrack, rail_h * 0.5f);
     const float fill_w = track_w * t;
     if (fill_w > 0.5f)
         dl->AddRectFilled(ImVec2(track_min.x, rail_y - rail_h * 0.5f),
@@ -4047,8 +4049,8 @@ bool blaze_slider(const char* id, float* value, float min_v, float max_v, float 
 }
 
 // .search-box — 310x36 radius 10, bg-input, border-control, 16px magnifier, 13px regular input.
-bool blaze_search_box(const char* id, char* buf, size_t buf_sz, const char* hint, float width, float height, float scale,
-                      bool* out_submit = nullptr)
+bool blaze_search_box(const char* id, char* buf, size_t buf_sz, const char* hint, float width, float height,
+                      float scale, bool* out_submit = nullptr)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -4070,8 +4072,7 @@ bool blaze_search_box(const char* id, char* buf, size_t buf_sz, const char* hint
     ImGui::PushStyleColor(ImGuiCol_TextDisabled, ImGui::ColorConvertU32ToFloat4(kTextMuted));
     ImGui::SetCursorScreenPos(ImVec2(text_x, p.y));
     ImGui::SetNextItemWidth(text_w);
-    const bool changed =
-        ImGui::InputTextWithHint("##input", hint, buf, buf_sz, ImGuiInputTextFlags_EnterReturnsTrue);
+    const bool changed = ImGui::InputTextWithHint("##input", hint, buf, buf_sz, ImGuiInputTextFlags_EnterReturnsTrue);
     const bool active = ImGui::IsItemActive();
     const bool hovered = ImGui::IsItemHovered();
     if (out_submit)
@@ -4117,8 +4118,8 @@ void blaze_panel_head(ImDrawList* dl, ImVec2 a, ImVec2 b, const char* title, flo
     dl->AddRectFilled(a, ImVec2(b.x, a.y + h), kPanelHeadBg, 12.0f * scale, ImDrawFlags_RoundCornersTop);
     dl->AddLine(ImVec2(a.x + 1.0f, a.y + h - 0.5f), ImVec2(b.x - 1.0f, a.y + h - 0.5f), kRowLine, 1.0f);
     const float tsz = 13.5f * scale;
-    blaze_text_tracked(dl, ImGui::GetFont(), tsz, ImVec2(a.x + 12.0f * scale, a.y + (h - tsz) * 0.5f), kTextMuted, title,
-                       1.0f * scale);
+    blaze_text_tracked(dl, ImGui::GetFont(), tsz, ImVec2(a.x + 12.0f * scale, a.y + (h - tsz) * 0.5f), kTextMuted,
+                       title, 1.0f * scale);
 }
 
 // ── New monochrome widgets ──────────────────────────────────────────────────
@@ -6947,22 +6948,23 @@ void module::core::graphics::ui::c_ui::draw()
                     drag_window();
                 const float mark_sz = 30.0f * scale;
                 const float brand_cy = s_org.y + 34.0f * scale;
-                draw_solar_icon(sdl, ICON_ORION_MARK,
-                                ImVec2(s_org.x + 18.0f * scale + mark_sz * 0.5f, brand_cy), mark_sz, kAccent);
+                draw_solar_icon(sdl, ICON_ORION_MARK, ImVec2(s_org.x + 18.0f * scale + mark_sz * 0.5f, brand_cy),
+                                mark_sz, kAccent);
                 {
                     ImFont* bf = blaze_brand_font();
                     const float bw_sz = 18.5f * scale;
                     const float bw_h = bf->CalcTextSizeA(bw_sz, FLT_MAX, 0.0f, "ORION").y;
-                    blaze_text_tracked(sdl, bf, bw_sz,
-                                       ImVec2(s_org.x + 18.0f * scale + mark_sz + 10.0f * scale, brand_cy - bw_h * 0.5f),
-                                       kTextPrimary, "ORION", 2.0f * scale);
+                    blaze_text_tracked(
+                        sdl, bf, bw_sz,
+                        ImVec2(s_org.x + 18.0f * scale + mark_sz + 10.0f * scale, brand_cy - bw_h * 0.5f), kTextPrimary,
+                        "ORION", 2.0f * scale);
                 }
 
-                static const char* const kNavLabels[6] = {"Editor", "Console", "Scripts",
+                static const char* const kNavLabels[6] = {"Editor",   "Console",    "Scripts",
                                                           "Explorer", "Remote Spy", "Settings"};
                 static const int kNavViews[6] = {0, 1, 3, 5, 6, 2};
                 static const int kNavIcons[6] = {ICON_CODE, ICON_TERMINAL, ICON_SCRIPT,
-                                                 ICON_TREE, ICON_RADAR, ICON_SETTINGS};
+                                                 ICON_TREE, ICON_RADAR,    ICON_SETTINGS};
                 const float item_h = 38.0f * scale;
                 const float item_gap = 4.0f * scale;
                 const float item_x = s_org.x + 10.0f * scale;
@@ -7028,8 +7030,7 @@ void module::core::graphics::ui::c_ui::draw()
                     if (c_ui::localplayer_avatar_texture)
                     {
                         sdl->AddImageRounded(reinterpret_cast<ImTextureID>(c_ui::localplayer_avatar_texture), av_min,
-                                             av_max, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), IM_COL32_WHITE,
-                                             av * 0.5f);
+                                             av_max, ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), IM_COL32_WHITE, av * 0.5f);
                     }
                     else
                     {
@@ -7037,8 +7038,7 @@ void module::core::graphics::ui::c_ui::draw()
                         ImFont* bf2 = blaze_bold_font();
                         const float isz = 15.0f * scale;
                         const ImVec2 its = bf2->CalcTextSizeA(isz, FLT_MAX, 0.0f, initial);
-                        sdl->AddText(bf2, isz,
-                                     ImVec2(av_min.x + (av - its.x) * 0.5f, av_min.y + (av - its.y) * 0.5f),
+                        sdl->AddText(bf2, isz, ImVec2(av_min.x + (av - its.x) * 0.5f, av_min.y + (av - its.y) * 0.5f),
                                      kTextSecondary, initial);
                     }
                     sdl->AddCircle(ImVec2(av_min.x + av * 0.5f, av_min.y + av * 0.5f), av * 0.5f - 0.5f * scale,
@@ -7046,8 +7046,8 @@ void module::core::graphics::ui::c_ui::draw()
                                    1.0f * scale);
                     const float ptx = av_max.x + 11.0f * scale;
                     const float max_tw = s_org.x + sidebar_w - 14.0f * scale - ptx;
-                    sdl->PushClipRect(ImVec2(ptx, av_min.y - 2.0f * scale), ImVec2(ptx + max_tw, av_max.y + 2.0f * scale),
-                                      true);
+                    sdl->PushClipRect(ImVec2(ptx, av_min.y - 2.0f * scale),
+                                      ImVec2(ptx + max_tw, av_max.y + 2.0f * scale), true);
                     const float nsz = 14.5f * scale;
                     const float nheight = GetFont()->CalcTextSizeA(nsz, FLT_MAX, 0.0f, disp.c_str()).y;
                     sdl->AddText(GetFont(), nsz, ImVec2(ptx, av_min.y + 3.0f * scale), kTextPrimary, disp.c_str());
@@ -7092,8 +7092,8 @@ void module::core::graphics::ui::c_ui::draw()
                 if (active_view == 0)
                 {
                     SetCursorScreenPos(ImVec2(sx, hdr_y));
-                    blaze_search_box("##hdr_editor_search", editor_search, sizeof(editor_search),
-                                     "Search open tabs...", search_w, search_h, scale);
+                    blaze_search_box("##hdr_editor_search", editor_search, sizeof(editor_search), "Search open tabs...",
+                                     search_w, search_h, scale);
                     const bool all_mode = g_execute_mode == Instances::DispatchMode::All;
                     const char* mode_label = all_mode ? "All" : "Current";
                     const bool can_run = active_tab >= 0 && active_tab < static_cast<int>(editor_tabs.size());
@@ -7117,13 +7117,13 @@ void module::core::graphics::ui::c_ui::draw()
 
                     SetCursorScreenPos(ImVec2(x_pill, pill_y));
                     if (blaze_dd_pill("##hdr_exec_mode", mode_label, scale))
-                        g_execute_mode =
-                            all_mode ? Instances::DispatchMode::Current : Instances::DispatchMode::All;
+                        g_execute_mode = all_mode ? Instances::DispatchMode::Current : Instances::DispatchMode::All;
                     if (IsItemHovered())
                         SetTooltip("Execution target: %s (click to cycle All / Current)",
                                    all_mode ? "all connected instances" : "current instance");
                     SetCursorScreenPos(ImVec2(x_exec, ctrl_y));
-                    if (blaze_btn("##hdr_execute", "Execute", ctrl_h, scale, blaze_btn_kind::primary, ICON_PLAY, can_run) &&
+                    if (blaze_btn("##hdr_execute", "Execute", ctrl_h, scale, blaze_btn_kind::primary, ICON_PLAY,
+                                  can_run) &&
                         can_run)
                     {
                         std::string incoming;
@@ -7168,8 +7168,7 @@ void module::core::graphics::ui::c_ui::draw()
                         if (log_filter[0] && !contains_icase(l.content, log_filter))
                             continue;
                         if (log_min_level > 0 &&
-                            static_cast<uint8_t>(l.level) <
-                                static_cast<uint8_t>(kBlazeLogThresholds[log_min_level]))
+                            static_cast<uint8_t>(l.level) < static_cast<uint8_t>(kBlazeLogThresholds[log_min_level]))
                             continue;
                         ++hdr_log_count;
                     }
@@ -7204,19 +7203,18 @@ void module::core::graphics::ui::c_ui::draw()
                     if (blaze_dropdown("##hdr_log_level", kBlazeLogLevels[log_min_level], kBlazeLogLevels, 6, &lvl,
                                        scale))
                         log_min_level = lvl;
-                    cdl->AddText(rf, asz,
-                                 ImVec2(x_auto, c_org.y + (header_h - rf->CalcTextSizeA(asz, FLT_MAX, 0.0f, auto_label).y) *
-                                                           0.5f),
-                                 kTextSecondary, auto_label);
+                    cdl->AddText(
+                        rf, asz,
+                        ImVec2(x_auto,
+                               c_org.y + (header_h - rf->CalcTextSizeA(asz, FLT_MAX, 0.0f, auto_label).y) * 0.5f),
+                        kTextSecondary, auto_label);
                     SetCursorScreenPos(
                         ImVec2(x_auto + al_w + 8.0f * scale, c_org.y + (header_h - 18.0f * scale) * 0.5f));
                     blaze_toggle("##hdr_auto_scroll", &auto_scroll, scale);
                     cdl->AddRectFilled(ImVec2(x_chip, c_org.y + (header_h - chip_h) * 0.5f),
                                        ImVec2(x_chip + chip_w, c_org.y + (header_h + chip_h) * 0.5f), kAccentSoft,
                                        6.0f * scale);
-                    cdl->AddText(GetFont(), csz,
-                                 ImVec2(x_chip + 7.0f * scale,
-                                        c_org.y + (header_h - cts.y) * 0.5f),
+                    cdl->AddText(GetFont(), csz, ImVec2(x_chip + 7.0f * scale, c_org.y + (header_h - cts.y) * 0.5f),
                                  kAccentLight, count_buf);
                     SetCursorScreenPos(ImVec2(x_clear, ctrl_y));
                     if (blaze_btn("##hdr_log_clear", "Clear", ctrl_h, scale, blaze_btn_kind::normal, ICON_DELETE))
@@ -7255,9 +7253,11 @@ void module::core::graphics::ui::c_ui::draw()
                         browser_scroll_reset = true;
                         browser_start_search(browser_query);
                     }
-                    cdl->AddText(rf, osz,
-                                 ImVec2(x_order, c_org.y + (header_h - rf->CalcTextSizeA(osz, FLT_MAX, 0.0f, order_text).y) * 0.5f),
-                                 kTextSecondary, order_text);
+                    cdl->AddText(
+                        rf, osz,
+                        ImVec2(x_order,
+                               c_org.y + (header_h - rf->CalcTextSizeA(osz, FLT_MAX, 0.0f, order_text).y) * 0.5f),
+                        kTextSecondary, order_text);
                     SetCursorScreenPos(ImVec2(x_sort, c_org.y + (header_h - 20.0f * scale) * 0.5f));
                     {
                         const bool clicked = InvisibleButton("##hdr_sort", ImVec2(20.0f * scale, 20.0f * scale));
@@ -7326,7 +7326,8 @@ void module::core::graphics::ui::c_ui::draw()
                         char tid[32];
                         snprintf(tid, sizeof(tid), "##hdr_tool_%d", t);
                         SetCursorScreenPos(ImVec2(tool_xs[t], ib_y));
-                        if (blaze_icon_btn(tid, tool_icons[t], scale, static_cast<int>(g_editor_tool) == t, tool_tips[t]))
+                        if (blaze_icon_btn(tid, tool_icons[t], scale, static_cast<int>(g_editor_tool) == t,
+                                           tool_tips[t]))
                         {
                             if (static_cast<int>(g_editor_tool) == t)
                                 g_editor_tool = editor_tool_t::none;
@@ -7374,8 +7375,9 @@ void module::core::graphics::ui::c_ui::draw()
                         const bool badge_clicked =
                             InvisibleButton("##hdr_spy_toggle", ImVec2(badge_w + 8.0f * scale, btn_h));
                         const bool badge_hov = IsItemHovered();
-                        const ImU32 bfg = badge_hov ? kTextPrimary
-                                          : (spy_enabled && spy_paused) ? kTextMuted : kAccentLight;
+                        const ImU32 bfg = badge_hov                     ? kTextPrimary
+                                          : (spy_enabled && spy_paused) ? kTextMuted
+                                                                        : kAccentLight;
                         const ImU32 bbg = (spy_enabled && spy_paused) ? IM_COL32(0x28, 0x2A, 0x34, 255) : kAccentSoft;
                         blaze_badge(cdl, badge_pos, badge_text, bfg, bbg, scale);
                         if (badge_hov)
@@ -7456,9 +7458,11 @@ void module::core::graphics::ui::c_ui::draw()
                     rx -= 12.0f * scale;
                     rx -= u_w;
                     const float x_user = rx;
-                    cdl->AddText(rf, usz,
-                                 ImVec2(x_user, c_org.y + (header_h - rf->CalcTextSizeA(usz, FLT_MAX, 0.0f, uname.c_str()).y) * 0.5f),
-                                 kTextSecondary, uname.c_str());
+                    cdl->AddText(
+                        rf, usz,
+                        ImVec2(x_user,
+                               c_org.y + (header_h - rf->CalcTextSizeA(usz, FLT_MAX, 0.0f, uname.c_str()).y) * 0.5f),
+                        kTextSecondary, uname.c_str());
                     SetCursorScreenPos(ImVec2(x_reset, ib_y));
                     if (blaze_icon_btn("##hdr_settings_reset", ICON_REFRESH, scale, false,
                                        "Reset current section to defaults"))
@@ -7471,8 +7475,8 @@ void module::core::graphics::ui::c_ui::draw()
                         }
                         else
                         {
-                            queue_toast("Settings", std::string("Reset ") + kSettingsTabs[settings_section] +
-                                                        " to defaults");
+                            queue_toast("Settings",
+                                        std::string("Reset ") + kSettingsTabs[settings_section] + " to defaults");
                         }
                     }
                     SetCursorScreenPos(ImVec2(x_folder, ib_y));
@@ -7499,3939 +7503,4039 @@ void module::core::graphics::ui::c_ui::draw()
                     if (active_view != 0)
                         monaco::SetEditorRect(false, 0, 0, 0, 0);
 
-                if (active_view == 0)
-                {
-                    game_console_poll_async();
-                    const float pad_x = 20.0f * scale;
-                    const float pad_top = 8.0f * scale;
-                    const float pad_bottom = 18.0f * scale;
-                    const float gap = 10.0f * scale;
-                    const float tabstrip_h = 40.0f * scale;
-                    const float gc_height = (g_game_console_collapsed ? 35.0f : 152.0f) * scale;
-                    const bool can_run = active_tab >= 0 && active_tab < static_cast<int>(editor_tabs.size());
-                    const float inner_w = main_w - pad_x * 2.0f;
-                    const float tab_y = m_org.y + pad_top;
-                    const float tab_h = 32.0f * scale;
-                    float tx = m_org.x + pad_x;
-                    int tab_to_close = -1;
-
-                    // ── Tab strip ──
-                    for (int i = 0; i < static_cast<int>(editor_tabs.size()); ++i)
+                    if (active_view == 0)
                     {
-                        const std::string& label = editor_tabs[i].name;
-                        if (editor_search[0] && !contains_icase(label, editor_search))
-                            continue;
-                        const bool is_active = (i == active_tab);
-                        const ImVec2 tsz = CalcTextSize(label.c_str());
-                        const float pad = 12.0f * scale;
-                        const float dot = 6.0f * scale;
-                        const float close_w = editor_tabs.size() > 1 ? 8.0f * scale + 14.0f * scale : 0.0f;
-                        const float tab_w = pad + dot + 8.0f * scale + tsz.x + close_w + pad;
-                        SetCursorScreenPos(ImVec2(tx, tab_y));
-                        char tab_id[32];
-                        snprintf(tab_id, sizeof(tab_id), "##etab_%d", i);
-                        if (InvisibleButton(tab_id, ImVec2(tab_w, tab_h)))
-                            active_tab = i;
-                        const bool tab_hov = IsItemHovered();
-                        // The close 'x' button overlaps the tab's right edge;
-                        // without this, ImGui keeps HoveredId on the tab button
-                        // and the close button can never be hovered or clicked.
-                        SetItemAllowOverlap();
-                        const float hov_t = smooth_value(tab_id, (tab_hov && !is_active) ? 1.0f : 0.0f, 20.0f);
-                        const float round = 9.0f * scale;
-                        if (is_active)
-                            mdl->AddRectFilled(ImVec2(tx, tab_y), ImVec2(tx + tab_w, tab_y + tab_h), kBgActive, round);
-                        else if (hov_t > 0.01f)
-                            mdl->AddRectFilled(ImVec2(tx, tab_y), ImVec2(tx + tab_w, tab_y + tab_h),
-                                               with_alpha(kBgHover, hov_t), round);
-                        const float cy = tab_y + tab_h * 0.5f;
-                        const float lua_r = 3.0f * scale;
-                        mdl->AddCircleFilled(ImVec2(tx + pad + lua_r, cy), lua_r,
-                                             is_active ? kAccent : mix_color(kTextDim, kTextMuted, hov_t), 12);
-                        const float text_x = tx + pad + dot + 8.0f * scale;
-                        const ImU32 text_col = is_active ? kTextPrimary : mix_color(kTextMuted, kTextSecondary, hov_t);
-                        mdl->PushClipRect(ImVec2(text_x, tab_y),
-                                          ImVec2(tx + tab_w - close_w - 4.0f * scale, tab_y + tab_h), true);
-                        mdl->AddText(ImVec2(text_x, tab_y + (tab_h - tsz.y) * 0.5f), text_col, label.c_str());
-                        mdl->PopClipRect();
-                        if (editor_tabs.size() > 1)
-                        {
-                            const float cx = tx + tab_w - pad - 14.0f * scale;
-                            const float ch = 20.0f * scale;
-                            SetCursorScreenPos(ImVec2(cx - 3.0f * scale, cy - ch * 0.5f));
-                            char close_id[32];
-                            snprintf(close_id, sizeof(close_id), "##etabx_%d", i);
-                            if (InvisibleButton(close_id, ImVec2(20.0f * scale, ch)))
-                                tab_to_close = i;
-                            const bool x_hov = IsItemHovered();
-                            draw_solar_icon(mdl, ICON_X, ImVec2(cx + 7.0f * scale, cy), 12.0f * scale,
-                                            x_hov ? kBlazeDanger : kTextDim);
-                        }
-                        tx += tab_w + 6.0f * scale;
-                    }
-                    {
-                        const float add_sz = 30.0f * scale;
-                        SetCursorScreenPos(ImVec2(tx, tab_y + (tab_h - add_sz) * 0.5f));
-                        if (blaze_icon_btn("##etab_add", ICON_PLUS, scale, false, "New tab", true))
-                            add_tab();
-                    }
-                    if (tab_to_close != -1)
-                        close_tab(tab_to_close);
-
-                    // ── Editor card ──
-                    const float ed_top = m_org.y + pad_top + tabstrip_h + gap;
-                    const ImVec2 ed_min(m_org.x + pad_x, ed_top);
-                    const ImVec2 ed_max(m_org.x + pad_x + inner_w, m_org.y + body_h - pad_bottom - gc_height - gap);
-                    const float ed_round = 12.0f * scale;
-                    mdl->AddRectFilled(ed_min, ed_max, kGlassEditor, ed_round);
-                    mdl->AddRect(ed_min, ed_max, IM_COL32(255, 255, 255, 15), ed_round, 0, 1.0f);
-
-                    const float ed_pad = 1.0f * scale;
-                    const ImVec2 ed_pos(ed_min.x + ed_pad, ed_min.y + ed_pad);
-                    const ImVec2 ed_size(ed_max.x - ed_min.x - ed_pad * 2.0f, ed_max.y - ed_min.y - ed_pad * 2.0f);
-
-                    monaco::EnsureStarted();
-                    const bool editor_popup_open =
-                        g_blaze_popup_frame == GetFrameCount() ||
-                        ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
-                    if (c_graphics::show_ui && can_run && monaco::Ready() && !editor_popup_open)
-                    {
-                        static int s_last_synced_tab = -1;
-                        static bool s_needs_monaco_push = true;
-                        static uint64_t s_last_synced_tab_count = 0;
-
-                        // Monaco owns the view; the TextEditor keeps the buffer
-                        // so every caller of GetText() keeps working.
-                        std::string incoming;
-                        if (monaco::PollText(incoming))
-                        {
-                            editor_tabs[active_tab].editor.SetText(incoming);
-                            mark_tabs_dirty();
-                            s_last_synced_tab = active_tab;
-                            s_last_synced_tab_count = editor_tabs.size();
-                            s_needs_monaco_push = false;
-                        }
-                        if (s_last_synced_tab != active_tab || s_last_synced_tab_count != editor_tabs.size() ||
-                            s_needs_monaco_push || editor_tabs[active_tab].editor.IsTextChanged())
-                        {
-                            // TextEditor::GetText() returns the lines joined by '\n'
-                            // plus one extra trailing '\n'; strip exactly one so
-                            // Monaco does not gain a blank line every round-trip.
-                            std::string outgoing = editor_tabs[active_tab].editor.GetText();
-                            if (!outgoing.empty() && outgoing.back() == '\n')
-                                outgoing.pop_back();
-                            monaco::PushText(outgoing);
-                            s_last_synced_tab = active_tab;
-                            s_last_synced_tab_count = editor_tabs.size();
-                            s_needs_monaco_push = false;
-                        }
-                        monaco::SetEditorRect(true, static_cast<int>(ed_pos.x), static_cast<int>(ed_pos.y),
-                                              static_cast<int>(ed_size.x), static_cast<int>(ed_size.y));
-                        if (IsMouseHoveringRect(ed_pos, ImVec2(ed_pos.x + ed_size.x, ed_pos.y + ed_size.y)))
-                            SetMouseCursor(ImGuiMouseCursor_TextInput);
-                        maybe_autosave_editor_tabs();
-                    }
-                    else
-                    {
-                        monaco::SetEditorRect(false, 0, 0, 0, 0);
-                        if (c_graphics::show_ui && can_run && !editor_popup_open)
-                        {
-                            ImFont* mf = blaze_mono_font();
-                            const float lsz = 14.0f * scale;
-                            mdl->AddText(mf, lsz, ImVec2(ed_pos.x + 16.0f * scale, ed_pos.y + 14.0f * scale), kTextMuted,
-                                         "Loading editor...");
-                        }
-                    }
-
-                    // ── OUTPUT panel (game console) ──
-                    {
-                        const ImVec2 gc_min(m_org.x + pad_x, m_org.y + body_h - pad_bottom - gc_height);
-                        const ImVec2 gc_max(gc_min.x + inner_w, gc_min.y + gc_height);
-                        const float head_h = 34.0f * scale;
-                        blaze_panel_card(mdl, gc_min, gc_max, scale);
-                        blaze_panel_head(mdl, gc_min, gc_max, "OUTPUT", scale, 34.0f);
-
-                        const float ch_sz = 22.0f * scale;
-                        const float ch_x = gc_max.x - 10.0f * scale - ch_sz;
-                        const ImVec2 ch_pos(ch_x, gc_min.y + (head_h - ch_sz) * 0.5f);
-                        SetCursorScreenPos(ch_pos);
-                        if (InvisibleButton("##gc_toggle", ImVec2(ch_sz, ch_sz)))
-                            g_game_console_collapsed = !g_game_console_collapsed;
-                        const bool ch_hov = IsItemHovered();
-                        if (ch_hov)
-                            mdl->AddRectFilled(ch_pos, ImVec2(ch_pos.x + ch_sz, ch_pos.y + ch_sz),
-                                               IM_COL32(255, 255, 255, 16), 6.0f * scale);
-                        draw_solar_icon(mdl, g_game_console_collapsed ? ICON_CHEV_RIGHT : ICON_CHEV_DOWN,
-                                        ImVec2(ch_pos.x + ch_sz * 0.5f, ch_pos.y + ch_sz * 0.5f), 14.0f * scale,
-                                        ch_hov ? kTextPrimary : kTextMuted);
-
-                        const float clear_h = 24.0f * scale;
-                        const float clear_w = blaze_btn_width("Clear", scale);
-                        SetCursorScreenPos(
-                            ImVec2(ch_x - 6.0f * scale - clear_w, gc_min.y + (head_h - clear_h) * 0.5f));
-                        if (blaze_btn("##gc_clear", "Clear", clear_h, scale, blaze_btn_kind::ghost))
-                            game_console_clear_async();
-
-                        if (!g_game_console_collapsed)
-                        {
-                            std::vector<game_console_entry_t> entries;
-                            {
-                                std::lock_guard<std::mutex> lock(g_game_console_mutex);
-                                entries = g_game_console_entries;
-                            }
-                            SetCursorScreenPos(ImVec2(gc_min.x, gc_min.y + head_h));
-                            PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * scale, 6.0f * scale));
-                            PushStyleVar(ImGuiStyleVar_ScrollbarSize, 6.0f * scale);
-                            PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-                            if (BeginChild("##gc_scroll", ImVec2(gc_max.x - gc_min.x, gc_height - head_h), false,
-                                           ImGuiWindowFlags_AlwaysUseWindowPadding))
-                            {
-                                ImDrawList* gdl = GetWindowDrawList();
-                                const ImVec2 g_org = GetWindowPos();
-                                ImFont* mono = blaze_mono_font();
-                                const float row_sz = 13.5f * scale;
-                                const float line_h = 19.0f * scale;
-                                const float col_time_w = 66.0f * scale;
-                                const float col_tag_w = 54.0f * scale;
-                                const float row_w = GetContentRegionAvail().x;
-                                const float wrap_w = ImMax(80.0f * scale, row_w - col_time_w - col_tag_w);
-                                if (entries.empty())
-                                {
-                                    gdl->AddText(blaze_reg_font(), 13.5f * scale,
-                                                 ImVec2(g_org.x + 12.0f * scale, g_org.y + 6.0f * scale), kTextMuted,
-                                                 "Game prints, warnings and errors appear here.");
-                                }
-                                else
-                                {
-                                    const bool at_bottom = GetScrollY() >= GetScrollMaxY() - 12.0f;
-                                    const float x0 = g_org.x + 12.0f * scale;
-                                    float y = g_org.y + 6.0f * scale - GetScrollY();
-                                    for (const auto& entry : entries)
-                                    {
-                                        const char* tag = "PRINT";
-                                        ImU32 tag_col = kTextSecondary;
-                                        if (entry.kind == "warn")
-                                        {
-                                            tag = "WARN";
-                                            tag_col = kBlazeWarn;
-                                        }
-                                        else if (entry.kind == "error")
-                                        {
-                                            tag = "ERROR";
-                                            tag_col = kBlazeDanger;
-                                        }
-                                        else if (entry.kind == "info")
-                                        {
-                                            tag = "INFO";
-                                            tag_col = kAccentLight;
-                                        }
-                                        else if (entry.kind == "attach")
-                                        {
-                                            tag = "ATTACH";
-                                            tag_col = kAccentLight;
-                                        }
-                                        else if (entry.kind == "exec")
-                                        {
-                                            tag = "EXEC";
-                                            tag_col = kAccentLight;
-                                        }
-                                        else if (entry.kind == "system")
-                                        {
-                                            tag = "ORION";
-                                            tag_col = kTextMuted;
-                                        }
-                                        const ImVec2 msz =
-                                            mono->CalcTextSizeA(row_sz, FLT_MAX, wrap_w, entry.text.c_str());
-                                        const float row_h = ImMax(line_h, msz.y);
-                                        gdl->AddText(mono, row_sz, ImVec2(x0, y), kTextDim, entry.time.c_str());
-                                        gdl->AddText(mono, row_sz, ImVec2(x0 + col_time_w, y), tag_col, tag);
-                                        gdl->AddText(mono, row_sz, ImVec2(x0 + col_time_w + col_tag_w, y), kTextSecondary,
-                                                     entry.text.c_str(), nullptr, wrap_w);
-                                        y += row_h;
-                                    }
-                                    SetCursorScreenPos(ImVec2(x0, y + 4.0f * scale));
-                                    Dummy(ImVec2(1.0f, 1.0f));
-                                    if (at_bottom)
-                                        SetScrollHereY(1.0f);
-                                }
-                            }
-                            EndChild();
-                            PopStyleColor();
-                            PopStyleVar(2);
-                        }
-                    }
-                }
-                else if (active_view == 1)
-                {
-                    // ── Console (module log_mgr only) ──
-                    const auto log_snapshot = log_mgr.snapshot();
-                    const float pad_x = 20.0f * scale;
-                    const float pad_top = 8.0f * scale;
-                    const float pad_bottom = 18.0f * scale;
-                    const ImVec2 card_min(m_org.x + pad_x, m_org.y + pad_top);
-                    const ImVec2 card_max(m_org.x + main_w - pad_x, m_org.y + body_h - pad_bottom);
-                    blaze_panel_card(mdl, card_min, card_max, scale);
-
-                    SetCursorScreenPos(card_min);
-                    PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-                    PushStyleVar(ImGuiStyleVar_ScrollbarSize, 6.0f * scale);
-                    PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-                    if (BeginChild("##log_scroll", ImVec2(card_max.x - card_min.x, card_max.y - card_min.y), false))
-                    {
-                        ImDrawList* ldl = GetWindowDrawList();
-                        const ImVec2 l_org = GetWindowPos();
-                        ImFont* mono = blaze_mono_font();
-                        ImFont* reg = blaze_reg_font();
-                        const float ts_sz = 13.5f * scale;
-                        const float msg_sz = 14.0f * scale;
-                        const float row_pad_l = 12.0f * scale;
-                        const float ts_w = 150.0f * scale;
-                        const float tag_w = 64.0f * scale;
-                        const float src_w = 112.0f * scale;
-                        const float col_gap = 10.0f * scale;
-                        const float tag_h = 20.0f * scale;
-                        const float msg_off = row_pad_l + ts_w + col_gap + tag_w + col_gap + src_w + col_gap;
-                        const float row_w = card_max.x - card_min.x - 8.0f * scale;
-                        const float wrap_w = ImMax(80.0f * scale, row_w - msg_off - 12.0f * scale);
-                        float y = l_org.y + 2.0f * scale - GetScrollY();
-                        int drawn_rows = 0;
-                        for (const auto& l : *log_snapshot)
-                        {
-                            if (!l.visible)
-                                continue;
-                            if (log_filter[0] && !contains_icase(l.content, log_filter))
-                                continue;
-                            if (log_min_level > 0 &&
-                                static_cast<uint8_t>(l.level) <
-                                    static_cast<uint8_t>(kBlazeLogThresholds[log_min_level]))
-                                continue;
-                            ++drawn_rows;
-                            std::string ts;
-                            if (!l.content.empty() && l.content[0] == '[')
-                            {
-                                const size_t close = l.content.find(']');
-                                if (close != std::string::npos && close > 1)
-                                    ts = l.content.substr(1, close - 1);
-                            }
-                            const char* tag = "INFO";
-                            ImU32 tag_fg = kAccentLight;
-                            ImU32 tag_bg = kAccentSoft;
-                            switch (l.level)
-                            {
-                            case LogLevel::Trace:
-                                tag = "TRACE";
-                                tag_fg = kTextMuted;
-                                tag_bg = kInputBg;
-                                break;
-                            case LogLevel::Debug:
-                                tag = "DEBUG";
-                                tag_fg = kTextSecondary;
-                                tag_bg = kInputBg;
-                                break;
-                            case LogLevel::Info:
-                                break;
-                            case LogLevel::Warn:
-                                tag = "WARN";
-                                tag_fg = kBlazeWarn;
-                                tag_bg = kBlazeWarnBg;
-                                break;
-                            case LogLevel::Error:
-                                tag = "ERROR";
-                                tag_fg = kBlazeDanger;
-                                tag_bg = kBlazeErrorBg;
-                                break;
-                            case LogLevel::Fatal:
-                                tag = "FATAL";
-                                tag_fg = kBlazeDanger;
-                                tag_bg = kBlazeErrorBg;
-                                break;
-                            default:
-                                break;
-                            }
-                            std::string text = l.message;
-                            while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
-                                text.pop_back();
-                            const ImVec2 msz = mono->CalcTextSizeA(msg_sz, FLT_MAX, wrap_w, text.c_str());
-                            const float row_h = ImMax(34.0f * scale, msz.y + 14.0f * scale);
-                            const float cy = y + row_h * 0.5f;
-                            if (y + row_h >= l_org.y && y <= l_org.y + (card_max.y - card_min.y))
-                            {
-                                ldl->PushClipRect(ImVec2(l_org.x + row_pad_l, y),
-                                                  ImVec2(l_org.x + row_pad_l + ts_w - 4.0f * scale, y + row_h), true);
-                                ldl->AddText(mono, ts_sz, ImVec2(l_org.x + row_pad_l, cy - ts_sz * 0.75f), kTextDim,
-                                             ts.c_str());
-                                ldl->PopClipRect();
-                                const float tag_x = l_org.x + row_pad_l + ts_w + col_gap;
-                                const ImVec2 tsz = GetFont()->CalcTextSizeA(14.0f * scale, FLT_MAX, 0.0f, tag);
-                                const float tag_box_w = ImMax(tag_w, tsz.x + 14.0f * scale);
-                                ldl->AddRectFilled(ImVec2(tag_x, cy - tag_h * 0.5f),
-                                                   ImVec2(tag_x + tag_box_w, cy + tag_h * 0.5f), tag_bg, 6.0f * scale);
-                                ldl->AddText(GetFont(), 14.0f * scale,
-                                             ImVec2(tag_x + (tag_box_w - tsz.x) * 0.5f, cy - tsz.y * 0.5f), tag_fg,
-                                             tag);
-                                if (!l.source.empty())
-                                {
-                                    const float sx2 = l_org.x + row_pad_l + ts_w + col_gap + tag_w + col_gap;
-                                    ldl->PushClipRect(ImVec2(sx2, y), ImVec2(sx2 + src_w - 4.0f * scale, y + row_h), true);
-                                    ldl->AddText(reg, 14.0f * scale, ImVec2(sx2, cy - 7.0f * scale), kTextSecondary,
-                                                 l.source.c_str());
-                                    ldl->PopClipRect();
-                                }
-                                ldl->AddText(mono, msg_sz, ImVec2(l_org.x + msg_off, cy - msz.y * 0.5f), kTextSecondary,
-                                             text.c_str(), nullptr, wrap_w);
-                            }
-                            ldl->AddLine(ImVec2(l_org.x + 12.0f * scale, y + row_h - 0.5f),
-                                         ImVec2(l_org.x + row_w - 12.0f * scale, y + row_h - 0.5f), kRowLine, 1.0f);
-                            y += row_h;
-                        }
-                        if (drawn_rows == 0)
-                        {
-                            const char* empty_text = log_filter[0] || log_min_level > 0 ? "No log entries match the filter."
-                                                                                       : "No log entries yet.";
-                            ldl->AddText(reg, 13.5f * scale, ImVec2(l_org.x + 16.0f * scale, l_org.y + 14.0f * scale),
-                                         kTextMuted, empty_text);
-                        }
-                        SetCursorScreenPos(ImVec2(l_org.x, y + 6.0f * scale));
-                        Dummy(ImVec2(1.0f, 1.0f));
-                        if (auto_scroll && GetScrollY() >= GetScrollMaxY() - 14.0f)
-                            SetScrollHereY(1.0f);
-                    }
-                    EndChild();
-                    PopStyleColor();
-                    PopStyleVar(2);
-                }
-                else if (active_view == 2)
-                {
-                    // ── Settings ──
-                    static const char* kSettingsSubtitles[] = {
-                        "Overlay, keybind and diagnostic options",
-                        "FPS cap, AFK rendering and server tools",
-                        "Save place defaults, filters and performance",
-                        "Global and per-place auto-exec scripts",
-                        "Runtime library toggles",
-                        "Emulator flags, console and HWID profile",
-                        "Module updates and unloading",
-                        "Choose which APIs and services are blocked for scripts",
-                        "Version, target build and credits",
-                    };
-                    static const int kSettingsIcons[] = {ICON_SETTINGS, ICON_PULSE,   ICON_SAVE, ICON_PLAY, ICON_CODE,
-                                                         ICON_PLUG,     ICON_REFRESH, ICON_STOP, ICON_GLOBE};
-                    const float settings_nav_w = 176.0f * scale;
-                    const float settings_content_w = main_w - settings_nav_w;
-                    constexpr int kSettingsTabCount =
-                        static_cast<int>(sizeof(kSettingsTabs) / sizeof(kSettingsTabs[0]));
-
-                    PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-                    BeginChild("##settings_nav", ImVec2(settings_nav_w, body_h), false,
-                               ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-                    {
-                        ImDrawList* ndl = GetWindowDrawList();
-                        const ImVec2 n_org = GetWindowPos();
-                        ndl->AddRectFilled(n_org, ImVec2(n_org.x + settings_nav_w, n_org.y + body_h), kGlassDrawer);
-                        ndl->AddLine(ImVec2(n_org.x + settings_nav_w - 0.5f, n_org.y),
-                                     ImVec2(n_org.x + settings_nav_w - 0.5f, n_org.y + body_h), kRowLine, 1.0f);
-                        // sd-caption
-                        blaze_text_tracked(ndl, GetFont(), 12.5f * scale,
-                                           ImVec2(n_org.x + 16.0f * scale, n_org.y + 14.0f * scale), kTextDim,
-                                           "SETTINGS", 1.2f * scale);
-                        const float tab_h = 34.0f * scale;
-                        const float tab_gap = 2.0f * scale;
-                        const float item_x = n_org.x + 8.0f * scale;
-                        const float item_w = settings_nav_w - 16.0f * scale;
-                        float ty = n_org.y + 38.0f * scale;
-                        for (int i = 0; i < kSettingsTabCount; ++i)
-                        {
-                            if (settings_search[0] && !contains_icase(kSettingsTabs[i], settings_search))
-                                continue;
-                            const ImVec2 p(item_x, ty);
-                            const ImVec2 e(p.x + item_w, p.y + tab_h);
-                            SetCursorScreenPos(p);
-                            char id[32];
-                            snprintf(id, sizeof(id), "##settings_tab_%d", i);
-                            const bool clicked = InvisibleButton(id, ImVec2(item_w, tab_h));
-                            const bool hovered = IsItemHovered();
-                            const bool active = settings_section == i;
-                            const float ht = smooth_value(id, hovered ? 1.0f : 0.0f, 20.0f);
-                            if (active)
-                            {
-                                ndl->AddRectFilled(p, e, kBgActive, 8.0f * scale);
-                                ndl->AddRectFilled(ImVec2(p.x, p.y + (tab_h - 16.0f * scale) * 0.5f),
-                                                   ImVec2(p.x + 3.0f * scale, p.y + (tab_h + 16.0f * scale) * 0.5f),
-                                                   kAccent, 2.0f * scale);
-                            }
-                            else if (ht > 0.01f)
-                            {
-                                ndl->AddRectFilled(p, e, IM_COL32(255, 255, 255, static_cast<int>(6.0f * ht)),
-                                                   8.0f * scale);
-                            }
-                            ImFont* nf = active ? GetFont() : blaze_reg_font();
-                            const float nsz = 14.5f * scale;
-                            const float nth = nf->CalcTextSizeA(nsz, FLT_MAX, 0.0f, kSettingsTabs[i]).y;
-                            ndl->AddText(nf, nsz, ImVec2(p.x + 11.0f * scale, p.y + (tab_h - nth) * 0.5f),
-                                         active ? kTextPrimary : mix_color(kTextMuted, kTextSecondary, ht),
-                                         kSettingsTabs[i]);
-                            if (clicked && settings_section != i)
-                            {
-                                settings_section = i;
-                                settings_reset_scroll = true;
-                            }
-                            ty += tab_h + tab_gap;
-                        }
-                    }
-                    EndChild();
-                    SameLine(0.0f, 0.0f);
-                    BeginChild("##settings_scroll", ImVec2(settings_content_w, body_h), false);
-                    if (settings_reset_scroll)
-                    {
-                        SetScrollY(0.0f);
-                        settings_reset_scroll = false;
-                    }
-                    {
-                        ImDrawList* sdl = GetWindowDrawList();
-                        const ImVec2 s_org = GetWindowPos();
-                        const float scroll = GetScrollY();
+                        game_console_poll_async();
                         const float pad_x = 20.0f * scale;
-                        const float max_col = 760.0f * scale;
-                        const float w = ImMin(max_col, settings_content_w - pad_x * 2.0f);
-                        const float x = s_org.x + (settings_content_w - w) * 0.5f;
-                        float y = s_org.y + 10.0f * scale - scroll;
+                        const float pad_top = 8.0f * scale;
+                        const float pad_bottom = 18.0f * scale;
+                        const float gap = 10.0f * scale;
+                        const float tabstrip_h = 40.0f * scale;
+                        const float gc_height = (g_game_console_collapsed ? 35.0f : 152.0f) * scale;
+                        const bool can_run = active_tab >= 0 && active_tab < static_cast<int>(editor_tabs.size());
+                        const float inner_w = main_w - pad_x * 2.0f;
+                        const float tab_y = m_org.y + pad_top;
+                        const float tab_h = 32.0f * scale;
+                        float tx = m_org.x + pad_x;
+                        int tab_to_close = -1;
 
-                        ImFont* bold_font = GetIO().Fonts->Fonts.Size > 2 ? GetIO().Fonts->Fonts[2] : GetFont();
-                        const int active_section =
-                            (settings_section >= 0 && settings_section < kSettingsTabCount) ? settings_section : 0;
-                        const char* active_title = kSettingsTabs[active_section];
-                        const char* active_subtitle = kSettingsSubtitles[active_section];
-                        // sec-head: 13px semibold #A8ABB9 title + 11px dim meta
-                        sdl->AddText(GetFont(), 14.5f * scale, ImVec2(x, y + 10.0f * scale), kSecHead, active_title);
+                        // ── Tab strip ──
+                        for (int i = 0; i < static_cast<int>(editor_tabs.size()); ++i)
                         {
-                            ImFont* rf = blaze_reg_font();
-                            const float msz = 14.0f * scale;
-                            const float mw2 = rf->CalcTextSizeA(msz, FLT_MAX, 0.0f, active_subtitle).x;
-                            sdl->AddText(rf, msz, ImVec2(x + w - mw2, y + 11.0f * scale), kTextDim, active_subtitle);
+                            const std::string& label = editor_tabs[i].name;
+                            if (editor_search[0] && !contains_icase(label, editor_search))
+                                continue;
+                            const bool is_active = (i == active_tab);
+                            const ImVec2 tsz = CalcTextSize(label.c_str());
+                            const float pad = 12.0f * scale;
+                            const float dot = 6.0f * scale;
+                            const float close_w = editor_tabs.size() > 1 ? 8.0f * scale + 14.0f * scale : 0.0f;
+                            const float tab_w = pad + dot + 8.0f * scale + tsz.x + close_w + pad;
+                            SetCursorScreenPos(ImVec2(tx, tab_y));
+                            char tab_id[32];
+                            snprintf(tab_id, sizeof(tab_id), "##etab_%d", i);
+                            if (InvisibleButton(tab_id, ImVec2(tab_w, tab_h)))
+                                active_tab = i;
+                            const bool tab_hov = IsItemHovered();
+                            // The close 'x' button overlaps the tab's right edge;
+                            // without this, ImGui keeps HoveredId on the tab button
+                            // and the close button can never be hovered or clicked.
+                            SetItemAllowOverlap();
+                            const float hov_t = smooth_value(tab_id, (tab_hov && !is_active) ? 1.0f : 0.0f, 20.0f);
+                            const float round = 9.0f * scale;
+                            if (is_active)
+                                mdl->AddRectFilled(ImVec2(tx, tab_y), ImVec2(tx + tab_w, tab_y + tab_h), kBgActive,
+                                                   round);
+                            else if (hov_t > 0.01f)
+                                mdl->AddRectFilled(ImVec2(tx, tab_y), ImVec2(tx + tab_w, tab_y + tab_h),
+                                                   with_alpha(kBgHover, hov_t), round);
+                            const float cy = tab_y + tab_h * 0.5f;
+                            const float lua_r = 3.0f * scale;
+                            mdl->AddCircleFilled(ImVec2(tx + pad + lua_r, cy), lua_r,
+                                                 is_active ? kAccent : mix_color(kTextDim, kTextMuted, hov_t), 12);
+                            const float text_x = tx + pad + dot + 8.0f * scale;
+                            const ImU32 text_col =
+                                is_active ? kTextPrimary : mix_color(kTextMuted, kTextSecondary, hov_t);
+                            mdl->PushClipRect(ImVec2(text_x, tab_y),
+                                              ImVec2(tx + tab_w - close_w - 4.0f * scale, tab_y + tab_h), true);
+                            mdl->AddText(ImVec2(text_x, tab_y + (tab_h - tsz.y) * 0.5f), text_col, label.c_str());
+                            mdl->PopClipRect();
+                            if (editor_tabs.size() > 1)
+                            {
+                                const float cx = tx + tab_w - pad - 14.0f * scale;
+                                const float ch = 20.0f * scale;
+                                SetCursorScreenPos(ImVec2(cx - 3.0f * scale, cy - ch * 0.5f));
+                                char close_id[32];
+                                snprintf(close_id, sizeof(close_id), "##etabx_%d", i);
+                                if (InvisibleButton(close_id, ImVec2(20.0f * scale, ch)))
+                                    tab_to_close = i;
+                                const bool x_hov = IsItemHovered();
+                                draw_solar_icon(mdl, ICON_X, ImVec2(cx + 7.0f * scale, cy), 12.0f * scale,
+                                                x_hov ? kBlazeDanger : kTextDim);
+                            }
+                            tx += tab_w + 6.0f * scale;
                         }
-                        y += 36.0f * scale;
-
-                        const float card_pad = 16.0f * scale;
-                        const float row_h = 52.0f * scale;
-                        const float toggle_w = 32.0f * scale;
-                        const float toggle_h = 18.0f * scale;
-                        const float card_radius = 12.0f * scale;
-                        const float chip_h = 28.0f * scale;
-
-                        auto section_label = [&](const char* text)
                         {
-                            y += 14.0f * scale;
-                            sdl->AddText(GetFont(), 14.5f * scale, ImVec2(x, y + 10.0f * scale), kSecHead, text);
-                            y += 34.0f * scale;
-                        };
-                        auto card = [&](float height) { (void)height; };
-                        auto sep = [&](float top)
-                        { sdl->AddLine(ImVec2(x + card_pad, top), ImVec2(x + w - card_pad, top), kRowLine, 1.0f); };
-                        auto row_text = [&](const char* title, const char* desc, float top)
+                            const float add_sz = 30.0f * scale;
+                            SetCursorScreenPos(ImVec2(tx, tab_y + (tab_h - add_sz) * 0.5f));
+                            if (blaze_icon_btn("##etab_add", ICON_PLUS, scale, false, "New tab", true))
+                                add_tab();
+                        }
+                        if (tab_to_close != -1)
+                            close_tab(tab_to_close);
+
+                        // ── Editor card ──
+                        const float ed_top = m_org.y + pad_top + tabstrip_h + gap;
+                        const ImVec2 ed_min(m_org.x + pad_x, ed_top);
+                        const ImVec2 ed_max(m_org.x + pad_x + inner_w, m_org.y + body_h - pad_bottom - gc_height - gap);
+                        const float ed_round = 12.0f * scale;
+                        mdl->AddRectFilled(ed_min, ed_max, kGlassEditor, ed_round);
+                        mdl->AddRect(ed_min, ed_max, IM_COL32(255, 255, 255, 15), ed_round, 0, 1.0f);
+
+                        const float ed_pad = 1.0f * scale;
+                        const ImVec2 ed_pos(ed_min.x + ed_pad, ed_min.y + ed_pad);
+                        const ImVec2 ed_size(ed_max.x - ed_min.x - ed_pad * 2.0f, ed_max.y - ed_min.y - ed_pad * 2.0f);
+
+                        monaco::EnsureStarted();
+                        const bool editor_popup_open =
+                            g_blaze_popup_frame == GetFrameCount() ||
+                            ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+                        if (c_graphics::show_ui && can_run && monaco::Ready() && !editor_popup_open)
                         {
-                            const float clip_w = w - card_pad * 2.0f - toggle_w - 18.0f * scale;
-                            sdl->PushClipRect(ImVec2(x + card_pad, top + 4.0f * scale),
-                                              ImVec2(x + card_pad + clip_w, top + row_h), true);
-                            sdl->AddText(ImVec2(x + card_pad, top + 9.0f * scale), kTextSecondary, title);
-                            if (desc && desc[0])
+                            static int s_last_synced_tab = -1;
+                            static bool s_needs_monaco_push = true;
+                            static uint64_t s_last_synced_tab_count = 0;
+
+                            // Monaco owns the view; the TextEditor keeps the buffer
+                            // so every caller of GetText() keeps working.
+                            std::string incoming;
+                            if (monaco::PollText(incoming))
                             {
-                                ImFont* rf = blaze_reg_font();
-                                sdl->AddText(rf, 13.5f * scale, ImVec2(x + card_pad, top + 28.0f * scale), kTextMuted,
-                                             desc);
+                                editor_tabs[active_tab].editor.SetText(incoming);
+                                mark_tabs_dirty();
+                                s_last_synced_tab = active_tab;
+                                s_last_synced_tab_count = editor_tabs.size();
+                                s_needs_monaco_push = false;
                             }
-                            sdl->PopClipRect();
-                        };
-                        auto toggle_row =
-                            [&](const char* id, const char* title, const char* desc, bool* value, float top, bool last)
-                        {
-                            SetCursorScreenPos(ImVec2(x + w - card_pad - toggle_w, top + (row_h - toggle_h) * 0.5f));
-                            const bool changed = draw_toggle(id, value, scale);
-                            row_text(title, desc, top);
-                            if (!last)
-                                sep(top + row_h);
-                            return changed;
-                        };
-
-                        if (settings_section == 0)
-                        {
-                            // ── Color theme showcase (mockup .theme-showcase / .theme-grid) ──
+                            if (s_last_synced_tab != active_tab || s_last_synced_tab_count != editor_tabs.size() ||
+                                s_needs_monaco_push || editor_tabs[active_tab].editor.IsTextChanged())
                             {
-                                sdl->AddText(GetFont(), 14.5f * scale, ImVec2(x, y + 10.0f * scale), kSecHead,
-                                             "Color theme");
-                                {
-                                    ImFont* rf = blaze_reg_font();
-                                    const float msz = 14.0f * scale;
-                                    const char* curname = blaze::g.name;
-                                    const float mw2 = rf->CalcTextSizeA(msz, FLT_MAX, 0.0f, curname).x;
-                                    sdl->AddText(rf, msz, ImVec2(x + w - mw2, y + 11.0f * scale), kTextDim, curname);
-                                }
-                                y += 36.0f * scale;
-                                const float gap_tc = 10.0f * scale;
-                                const float card_w = (w - gap_tc * 5.0f) / 6.0f;
-                                const float card_h = 50.0f * scale;
-                                for (int ti = 0; ti < blaze::kThemeCount; ++ti)
-                                {
-                                    const int col = ti % 6;
-                                    const int row = ti / 6;
-                                    const ImVec2 p(x + col * (card_w + gap_tc), y + row * (card_h + gap_tc));
-                                    const ImVec2 e(p.x + card_w, p.y + card_h);
-                                    char tid[32];
-                                    snprintf(tid, sizeof(tid), "##theme_card_%d", ti);
-                                    SetCursorScreenPos(p);
-                                    const bool clicked = InvisibleButton(tid, ImVec2(card_w, card_h));
-                                    const bool hov = IsItemHovered();
-                                    const blaze::ThemeBase& th = blaze::kThemes[ti];
-                                    const bool active = blaze::g.theme_index == ti;
-                                    const ImU32 bg = blaze::mix(th.side, IM_COL32_WHITE, hov ? 0.08f : 0.0f);
-                                    sdl->AddRectFilled(p, e, with_alpha(bg, 0.9f), 10.0f * scale);
-                                    sdl->AddRect(p, e, active ? th.accent : IM_COL32(255, 255, 255, 18), 10.0f * scale, 0,
-                                                 active ? 1.5f * scale : 1.0f * scale);
-                                    const float dy = p.y + 12.0f * scale;
-                                    const float dsz = 13.0f * scale;
-                                    const ImU32 dots[3] = {th.accent, th.accent_light,
-                                                           blaze::mix(th.side, th.accent, 0.13f)};
-                                    for (int d = 0; d < 3; ++d)
-                                        sdl->AddCircleFilled(
-                                            ImVec2(p.x + 9.0f * scale + d * (dsz + 5.0f * scale) + dsz * 0.5f, dy),
-                                            dsz * 0.5f, dots[d], 14);
-                                    sdl->AddRectFilled(
-                                        ImVec2(e.x - 9.0f * scale - 26.0f * scale, dy - 2.0f * scale),
-                                        ImVec2(e.x - 9.0f * scale, dy + 2.0f * scale), th.accent, 2.0f * scale);
-                                    sdl->PushClipRect(ImVec2(p.x + 9.0f * scale, p.y + 26.0f * scale),
-                                                      ImVec2(e.x - 6.0f * scale, e.y - 2.0f * scale), true);
-                                    sdl->AddText(GetFont(), 14.0f * scale, ImVec2(p.x + 9.0f * scale, p.y + 29.0f * scale),
-                                                 th.text, th.name);
-                                    sdl->PopClipRect();
-                                    if (clicked && blaze::g.theme_index != ti)
-                                    {
-                                        blaze::set_theme(ti);
-                                        apply_blaze_style();
-                                        queue_toast("Theme", std::string("Theme set to ") + th.name);
-                                    }
-                                }
-                                y += card_h * 2.0f + gap_tc + 12.0f * scale;
+                                // TextEditor::GetText() returns the lines joined by '\n'
+                                // plus one extra trailing '\n'; strip exactly one so
+                                // Monaco does not gain a blank line every round-trip.
+                                std::string outgoing = editor_tabs[active_tab].editor.GetText();
+                                if (!outgoing.empty() && outgoing.back() == '\n')
+                                    outgoing.pop_back();
+                                monaco::PushText(outgoing);
+                                s_last_synced_tab = active_tab;
+                                s_last_synced_tab_count = editor_tabs.size();
+                                s_needs_monaco_push = false;
                             }
-
-                            // ── Appearance: live glass sliders ──
-                            section_label("APPEARANCE");
+                            monaco::SetEditorRect(true, static_cast<int>(ed_pos.x), static_cast<int>(ed_pos.y),
+                                                  static_cast<int>(ed_size.x), static_cast<int>(ed_size.y));
+                            if (IsMouseHoveringRect(ed_pos, ImVec2(ed_pos.x + ed_size.x, ed_pos.y + ed_size.y)))
+                                SetMouseCursor(ImGuiMouseCursor_TextInput);
+                            maybe_autosave_editor_tabs();
+                        }
+                        else
+                        {
+                            monaco::SetEditorRect(false, 0, 0, 0, 0);
+                            if (c_graphics::show_ui && can_run && !editor_popup_open)
                             {
-                                const float top = y;
-                                float ry = top + 4.0f * scale;
-                                row_text("Background blur radius", "Blur strength of the frosted glass backdrop", ry);
-                                {
-                                    float blur_v = blaze::g.blur_radius;
-                                    SetCursorScreenPos(ImVec2(x + w - card_pad - 150.0f * scale,
-                                                              ry + (row_h - 16.0f * scale) * 0.5f));
-                                    if (blaze_slider("##set_blur", &blur_v, 10.0f, 50.0f, scale, "px", 0, 1.0f))
-                                        blaze::set_blur(blur_v);
-                                }
-                                sep(ry + row_h);
-                                ry += row_h;
-                                row_text("Panel tint opacity", "Opacity of the frosted content panel", ry);
-                                {
-                                    float alpha_v = static_cast<float>(blaze::g.panel_alpha_pct);
-                                    SetCursorScreenPos(ImVec2(x + w - card_pad - 150.0f * scale,
-                                                              ry + (row_h - 16.0f * scale) * 0.5f));
-                                    if (blaze_slider("##set_alpha", &alpha_v, 40.0f, 100.0f, scale, "%", 0, 1.0f))
-                                    {
-                                        blaze::set_panel_alpha(static_cast<int>(alpha_v + 0.5f));
-                                        apply_theme_palette();
-                                    }
-                                }
-                                y = top + row_h * 2.0f + 8.0f * scale;
-                            }
-
-                            // INTERFACE
-                            section_label("INTERFACE");
-                            {
-                                const int rows = 7;
-                                const float top = y;
-                                card(rows * row_h + 8.0f * scale);
-                                float ry = top + 4.0f * scale;
-
-                                bool afk = antiafk::enabled.load();
-                                if (toggle_row("##set_antiafk", "Anti-AFK", "Prevent idle disconnect while in game",
-                                               &afk, ry, false))
-                                    antiafk::set_enabled(afk);
-                                ry += row_h;
-
-                                bool autoexec = FeatureGates::AutoExecEnabled();
-                                if (toggle_row("##set_autoexec", "Auto-exec scripts",
-                                               "Run global & per-game autoexec scripts when joining", &autoexec, ry,
-                                               false))
-                                    FeatureGates::SetAutoExecEnabled(autoexec);
-                                ry += row_h;
-
-                                bool fps_overlay = FeatureGates::FpsOverlayEnabled();
-                                if (toggle_row("##set_fps_overlay", "FPS counter",
-                                               "Show a small FPS readout in the top-right corner", &fps_overlay, ry,
-                                               false))
-                                    FeatureGates::SetFpsOverlayEnabled(fps_overlay);
-                                ry += row_h;
-
-                                // Custom Toggle Keybind row
-                                {
-                                    const bool listening =
-                                        c_graphics::capturing_toggle_key.load(std::memory_order_acquire);
-                                    row_text("Toggle keybind",
-                                             listening ? "Press any key to bind (Esc to cancel)"
-                                                       : "Primary key to show/hide Orion overlay",
-                                             ry);
-                                    const std::string toggle_key_name =
-                                        c_graphics::get_toggle_key_name(c_graphics::get_toggle_key());
-                                    const std::string btn_label = listening ? "Press key..." : toggle_key_name;
-                                    const float kb_w = 96.0f * scale;
-                                    const float kb_h = 26.0f * scale;
-                                    SetCursorScreenPos(ImVec2(x + w - card_pad - kb_w, ry + (row_h - kb_h) * 0.5f));
-                                    if (browser_button("##set_toggle_key", btn_label.c_str(), kb_w, kb_h, listening))
-                                        c_graphics::capturing_toggle_key.store(!listening, std::memory_order_release);
-                                    sep(ry + row_h);
-                                }
-                                ry += row_h;
-
-                                bool mcp_enabled = FeatureGates::McpEnabled();
-                                const bool mcp_up = Mcp::IsRunning();
-                                const std::string mcp_desc = mcp_up
-                                                                 ? "Listening on " + Mcp::Url()
-                                                                 : "Local MCP endpoint so AI tools can use this client";
-                                if (toggle_row("##set_mcp", "MCP server", mcp_desc.c_str(), &mcp_enabled, ry, false))
-                                    FeatureGates::SetMcpEnabled(mcp_enabled);
-                                ry += row_h;
-
-                                {
-                                    row_text("MCP connection",
-                                             mcp_up ? "Copy the 'claude mcp add' command (contains your access token)"
-                                                    : "Turn on the MCP server first",
-                                             ry);
-                                    const float mb_w = 120.0f * scale;
-                                    const float mb_h = 26.0f * scale;
-                                    SetCursorScreenPos(ImVec2(x + w - card_pad - mb_w, ry + (row_h - mb_h) * 0.5f));
-                                    if (browser_button("##set_mcp_copy", "Copy command", mb_w, mb_h, false, mcp_up))
-                                    {
-                                        const std::string command = Mcp::ClientCommand();
-                                        if (!command.empty())
-                                        {
-                                            SetClipboardText(command.c_str());
-                                            queue_toast("MCP", "Copied the MCP setup command to the clipboard");
-                                        }
-                                    }
-                                    sep(ry + row_h);
-                                }
-                                ry += row_h;
-
-                                bool logs_enabled = FeatureGates::Logs();
-                                if (toggle_row("##set_logs", "Diagnostic logs", "Write diagnostic logs to disk",
-                                               &logs_enabled, ry, true))
-                                    FeatureGates::SetLogsEnabled(logs_enabled);
-
-                                y = top + rows * row_h + 8.0f * scale;
+                                ImFont* mf = blaze_mono_font();
+                                const float lsz = 14.0f * scale;
+                                mdl->AddText(mf, lsz, ImVec2(ed_pos.x + 16.0f * scale, ed_pos.y + 14.0f * scale),
+                                             kTextMuted, "Loading editor...");
                             }
                         }
 
-                        if (settings_section == 1)
+                        // ── OUTPUT panel (game console) ──
                         {
-                            // PERFORMANCE & SERVER TOOLS
-                            section_label("PERFORMANCE & SERVER TOOLS");
+                            const ImVec2 gc_min(m_org.x + pad_x, m_org.y + body_h - pad_bottom - gc_height);
+                            const ImVec2 gc_max(gc_min.x + inner_w, gc_min.y + gc_height);
+                            const float head_h = 34.0f * scale;
+                            blaze_panel_card(mdl, gc_min, gc_max, scale);
+                            blaze_panel_head(mdl, gc_min, gc_max, "OUTPUT", scale, 34.0f);
+
+                            const float ch_sz = 22.0f * scale;
+                            const float ch_x = gc_max.x - 10.0f * scale - ch_sz;
+                            const ImVec2 ch_pos(ch_x, gc_min.y + (head_h - ch_sz) * 0.5f);
+                            SetCursorScreenPos(ch_pos);
+                            if (InvisibleButton("##gc_toggle", ImVec2(ch_sz, ch_sz)))
+                                g_game_console_collapsed = !g_game_console_collapsed;
+                            const bool ch_hov = IsItemHovered();
+                            if (ch_hov)
+                                mdl->AddRectFilled(ch_pos, ImVec2(ch_pos.x + ch_sz, ch_pos.y + ch_sz),
+                                                   IM_COL32(255, 255, 255, 16), 6.0f * scale);
+                            draw_solar_icon(mdl, g_game_console_collapsed ? ICON_CHEV_RIGHT : ICON_CHEV_DOWN,
+                                            ImVec2(ch_pos.x + ch_sz * 0.5f, ch_pos.y + ch_sz * 0.5f), 14.0f * scale,
+                                            ch_hov ? kTextPrimary : kTextMuted);
+
+                            const float clear_h = 24.0f * scale;
+                            const float clear_w = blaze_btn_width("Clear", scale);
+                            SetCursorScreenPos(
+                                ImVec2(ch_x - 6.0f * scale - clear_w, gc_min.y + (head_h - clear_h) * 0.5f));
+                            if (blaze_btn("##gc_clear", "Clear", clear_h, scale, blaze_btn_kind::ghost))
+                                game_console_clear_async();
+
+                            if (!g_game_console_collapsed)
                             {
-                                static bool disable_3d_render = false;
-                                static int fps_cap_val = 0; // 0 = uncapped
-                                static char fps_custom_buf[16] = {};
-                                const int rows = 4;
-                                const float top = y;
-                                card(rows * row_h + 8.0f * scale);
-                                float ry = top + 4.0f * scale;
-
-                                if (toggle_row("##set_3d_render", "Disable 3D rendering (AFK mode)",
-                                               "Drops GPU/CPU usage when farming or running multi-instance",
-                                               &disable_3d_render, ry, false))
+                                std::vector<game_console_entry_t> entries;
                                 {
-                                    const std::string lua =
-                                        disable_3d_render
-                                            ? "pcall(function() "
-                                              "game:GetService('RunService'):Set3dRenderingEnabled(false) "
-                                              "end)"
-                                            : "pcall(function() "
-                                              "game:GetService('RunService'):Set3dRenderingEnabled(true) "
-                                              "end)";
-                                    execute_script(lua);
+                                    std::lock_guard<std::mutex> lock(g_game_console_mutex);
+                                    entries = g_game_console_entries;
                                 }
-                                ry += row_h;
-
-                                // FPS Cap row
+                                SetCursorScreenPos(ImVec2(gc_min.x, gc_min.y + head_h));
+                                PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * scale, 6.0f * scale));
+                                PushStyleVar(ImGuiStyleVar_ScrollbarSize, 6.0f * scale);
+                                PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                                if (BeginChild("##gc_scroll", ImVec2(gc_max.x - gc_min.x, gc_height - head_h), false,
+                                               ImGuiWindowFlags_AlwaysUseWindowPadding))
                                 {
-                                    char fps_desc[64];
-                                    if (fps_cap_val == 0)
-                                        snprintf(fps_desc, sizeof(fps_desc), "Current target: Uncapped");
+                                    ImDrawList* gdl = GetWindowDrawList();
+                                    const ImVec2 g_org = GetWindowPos();
+                                    ImFont* mono = blaze_mono_font();
+                                    const float row_sz = 13.5f * scale;
+                                    const float line_h = 19.0f * scale;
+                                    const float col_time_w = 66.0f * scale;
+                                    const float col_tag_w = 54.0f * scale;
+                                    const float row_w = GetContentRegionAvail().x;
+                                    const float wrap_w = ImMax(80.0f * scale, row_w - col_time_w - col_tag_w);
+                                    if (entries.empty())
+                                    {
+                                        gdl->AddText(blaze_reg_font(), 13.5f * scale,
+                                                     ImVec2(g_org.x + 12.0f * scale, g_org.y + 6.0f * scale),
+                                                     kTextMuted, "Game prints, warnings and errors appear here.");
+                                    }
                                     else
-                                        snprintf(fps_desc, sizeof(fps_desc), "Current target: %d FPS", fps_cap_val);
-                                    sdl->AddText(ImVec2(x + card_pad, ry + 13.0f * scale), kTextPrimary, "FPS cap");
-                                    sdl->AddText(ImVec2(x + card_pad, ry + 33.0f * scale), kTextSecondary, fps_desc);
-
-                                    static const int presets[] = {0, 30, 60, 120, 240};
-                                    static const char* preset_labels[] = {"Max", "30", "60", "120", "240"};
-                                    const float pb_w = 42.0f * scale;
-                                    const float pb_h = 24.0f * scale;
-                                    const float pb_gap = 4.0f * scale;
-                                    float px = x + w - card_pad - (pb_w * 5.0f + pb_gap * 4.0f);
-                                    for (int pi = 0; pi < 5; ++pi)
                                     {
-                                        char pid[32];
-                                        snprintf(pid, sizeof(pid), "##fps_preset_%d", presets[pi]);
-                                        SetCursorScreenPos(ImVec2(px, ry + (row_h - pb_h) * 0.5f));
-                                        if (browser_button(pid, preset_labels[pi], pb_w, pb_h,
-                                                           fps_cap_val == presets[pi]))
+                                        const bool at_bottom = GetScrollY() >= GetScrollMaxY() - 12.0f;
+                                        const float x0 = g_org.x + 12.0f * scale;
+                                        float y = g_org.y + 6.0f * scale - GetScrollY();
+                                        for (const auto& entry : entries)
                                         {
-                                            fps_cap_val = presets[pi];
-                                            execute_script("if setfpscap then setfpscap(" +
-                                                           std::to_string(fps_cap_val) + ") end");
-                                        }
-                                        px += pb_w + pb_gap;
-                                    }
-                                    sep(ry + row_h);
-                                }
-                                ry += row_h;
-
-                                // Custom FPS cap row
-                                {
-                                    sdl->AddText(ImVec2(x + card_pad, ry + 13.0f * scale), kTextPrimary,
-                                                 "Custom FPS cap");
-                                    sdl->AddText(ImVec2(x + card_pad, ry + 33.0f * scale), kTextSecondary,
-                                                 "Enter a target from 0 to 9999 FPS");
-                                    const float apply_w = chip_btn_width("Apply", scale);
-                                    const float field_w = 96.0f * scale;
-                                    const float field_h = chip_h;
-                                    const float field_x = x + w - card_pad - apply_w - 8.0f * scale - field_w;
-                                    SetCursorScreenPos(ImVec2(field_x, ry + (row_h - field_h) * 0.5f));
-                                    PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * scale);
-                                    PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * scale, 5.0f * scale));
-                                    PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.039f, 0.039f, 0.039f, 1.0f));
-                                    PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.102f, 0.102f, 0.102f, 1.0f));
-                                    PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.141f, 0.141f, 0.141f, 1.0f));
-                                    SetNextItemWidth(field_w);
-                                    InputTextWithHint("##fps_custom", "Custom", fps_custom_buf, sizeof(fps_custom_buf),
-                                                      ImGuiInputTextFlags_CharsDecimal);
-                                    PopStyleColor(3);
-                                    PopStyleVar(2);
-                                    SetCursorScreenPos(
-                                        ImVec2(field_x + field_w + 8.0f * scale, ry + (row_h - chip_h) * 0.5f));
-                                    if (chip_btn("##fps_apply", "Apply", scale, true) && fps_custom_buf[0] != '\0')
-                                    {
-                                        char* end = nullptr;
-                                        const long value = std::strtol(fps_custom_buf, &end, 10);
-                                        if (end != fps_custom_buf)
-                                        {
-                                            fps_cap_val = static_cast<int>(std::clamp(value, 0L, 9999L));
-                                            std::snprintf(fps_custom_buf, sizeof(fps_custom_buf), "%d", fps_cap_val);
-                                            execute_script("if setfpscap then setfpscap(" +
-                                                           std::to_string(fps_cap_val) + ") end");
-                                        }
-                                    }
-                                    sep(ry + row_h);
-                                }
-                                ry += row_h;
-
-                                // Quick Server Tools row
-                                {
-                                    const auto self_info = Instances::GetSelf();
-                                    sdl->AddText(ImVec2(x + card_pad, ry + 13.0f * scale), kTextPrimary,
-                                                 "Server tools");
-                                    char srv_desc[96];
-                                    if (self_info.placeId != 0 && !self_info.jobId.empty())
-                                        snprintf(srv_desc, sizeof(srv_desc), "Place %llu  \xC2\xB7  Job %.12s...",
-                                                 static_cast<unsigned long long>(self_info.placeId),
-                                                 self_info.jobId.c_str());
-                                    else
-                                        snprintf(srv_desc, sizeof(srv_desc),
-                                                 "Rejoin, hop to another server, or copy JobId");
-                                    sdl->AddText(ImVec2(x + card_pad, ry + 33.0f * scale), kTextSecondary, srv_desc);
-
-                                    const float sb_h = 26.0f * scale;
-                                    const float sb_y = ry + (row_h - sb_h) * 0.5f;
-                                    const float copy_w = 80.0f * scale;
-                                    const float hop_w = 84.0f * scale;
-                                    const float rej_w = 64.0f * scale;
-                                    float sx = x + w - card_pad;
-
-                                    sx -= copy_w;
-                                    SetCursorScreenPos(ImVec2(sx, sb_y));
-                                    if (browser_button("##srv_copy_job", "Copy JobId", copy_w, sb_h, false,
-                                                       !self_info.jobId.empty()))
-                                    {
-                                        SetClipboardText(self_info.jobId.c_str());
-                                        queue_toast("Server", "Copied JobId to clipboard");
-                                    }
-                                    sx -= 5.0f * scale + hop_w;
-                                    SetCursorScreenPos(ImVec2(sx, sb_y));
-                                    if (browser_button("##srv_hop", "Server Hop", hop_w, sb_h, false))
-                                    {
-                                        static const char* kServerHopLua =
-                                            "task.spawn(function() "
-                                            "local HS=game:GetService('HttpService') local "
-                                            "TS=game:GetService('TeleportService') "
-                                            "local ok,body=pcall(function() return "
-                                            "game:HttpGet('https://games.roblox.com/v1/games/'..game.PlaceId..'/"
-                                            "servers/"
-                                            "Public?sortOrder=Asc&limit=100') end) "
-                                            "if not ok or not body then return end "
-                                            "local data=HS:JSONDecode(body) "
-                                            "if data and data.data then for _,s in ipairs(data.data) do "
-                                            "if s.id~=game.JobId and s.playing<s.maxPlayers then "
-                                            "TS:TeleportToPlaceInstance(game.PlaceId,s.id) return end "
-                                            "end end end)";
-                                        Instances::DispatchScript(kServerHopLua, Instances::DispatchMode::Current);
-                                        queue_toast("Server", "Searching for another server...");
-                                    }
-                                    sx -= 5.0f * scale + rej_w;
-                                    SetCursorScreenPos(ImVec2(sx, sb_y));
-                                    if (browser_button("##srv_rejoin", "Rejoin", rej_w, sb_h, true))
-                                    {
-                                        Instances::DispatchScript(
-                                            "game:GetService('TeleportService'):TeleportToPlaceInstance("
-                                            "game.PlaceId, game.JobId)",
-                                            Instances::DispatchMode::Current);
-                                        queue_toast("Server", "Rejoining current server...");
-                                    }
-                                }
-
-                                y = top + rows * row_h + 8.0f * scale;
-                            }
-                        }
-
-                        if (settings_section == 2)
-                        {
-                            // SAVEINSTANCE
-                            section_label("SAVEINSTANCE");
-                            {
-                                static bool si_init = false;
-                                static SaveInstanceSettings::Config si_cfg;
-                                static char si_custom_name[128] = {};
-                                static char si_subfolder[128] = {};
-                                static char si_ignore_names[1024] = {};
-                                static char si_ignore_classes[1024] = {};
-                                static char si_skip_props[1024] = {};
-                                static char si_decompiler_flags[256] = {};
-                                static bool si_dirty = false;
-                                static std::chrono::steady_clock::time_point si_dirty_since{};
-
-                                auto si_copy_buf = [](char* dst, size_t cap, const std::string& src)
-                                { snprintf(dst, cap, "%s", src.c_str()); };
-                                auto si_sync_buffers = [&]()
-                                {
-                                    si_copy_buf(si_custom_name, sizeof(si_custom_name), si_cfg.customFileName);
-                                    si_copy_buf(si_subfolder, sizeof(si_subfolder), si_cfg.outputSubfolder);
-                                    si_copy_buf(si_ignore_names, sizeof(si_ignore_names), si_cfg.ignoreNames);
-                                    si_copy_buf(si_ignore_classes, sizeof(si_ignore_classes), si_cfg.ignoreClasses);
-                                    si_copy_buf(si_skip_props, sizeof(si_skip_props), si_cfg.skipProperties);
-                                    si_copy_buf(si_decompiler_flags, sizeof(si_decompiler_flags),
-                                                si_cfg.decompilerFlags);
-                                };
-                                auto si_mark_dirty = [&]()
-                                {
-                                    si_dirty = true;
-                                    si_dirty_since = std::chrono::steady_clock::now();
-                                };
-                                auto si_flush_save = [&]()
-                                {
-                                    si_cfg.customFileName = si_custom_name;
-                                    si_cfg.outputSubfolder = si_subfolder;
-                                    si_cfg.ignoreNames = si_ignore_names;
-                                    si_cfg.ignoreClasses = si_ignore_classes;
-                                    si_cfg.skipProperties = si_skip_props;
-                                    si_cfg.decompilerFlags = si_decompiler_flags;
-                                    SaveInstanceSettings::Store(si_cfg);
-                                    si_cfg = SaveInstanceSettings::Get();
-                                    si_sync_buffers();
-                                    si_dirty = false;
-                                };
-
-                                if (!si_init)
-                                {
-                                    si_cfg = SaveInstanceSettings::Get();
-                                    si_sync_buffers();
-                                    si_init = true;
-                                }
-
-                                auto si_apply_input_style = [&]()
-                                {
-                                    PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * scale);
-                                    PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * scale, 6.0f * scale));
-                                    PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.039f, 0.039f, 0.039f, 1.0f));
-                                    PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.102f, 0.102f, 0.102f, 1.0f));
-                                    PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.141f, 0.141f, 0.141f, 1.0f));
-                                    PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
-                                    PushStyleColor(ImGuiCol_TextDisabled, ImVec4(0.42f, 0.42f, 0.42f, 1.0f));
-                                };
-                                auto si_pop_input_style = [&]()
-                                {
-                                    PopStyleColor(5);
-                                    PopStyleVar(2);
-                                };
-
-                                auto si_input_row = [&](const char* id, const char* title, const char* desc,
-                                                        const char* hint, char* buf, size_t buf_sz, std::string& target,
-                                                        float top, bool last) -> bool
-                                {
-                                    const float input_w = ImMin(220.0f * scale, (w - card_pad * 2.0f) * 0.48f);
-                                    const float input_h = 30.0f * scale;
-                                    const float clip_w = w - card_pad * 2.0f - input_w - 12.0f * scale;
-                                    sdl->PushClipRect(
-                                        ImVec2(x + card_pad, top + 6.0f * scale),
-                                        ImVec2(x + card_pad + (clip_w > 80.0f * scale ? clip_w : 80.0f * scale),
-                                               top + row_h),
-                                        true);
-                                    sdl->AddText(ImVec2(x + card_pad, top + 13.0f * scale), kTextPrimary, title);
-                                    sdl->AddText(ImVec2(x + card_pad, top + 33.0f * scale), kTextSecondary, desc);
-                                    sdl->PopClipRect();
-
-                                    SetCursorScreenPos(
-                                        ImVec2(x + w - card_pad - input_w, top + (row_h - input_h) * 0.5f));
-                                    si_apply_input_style();
-                                    SetNextItemWidth(input_w);
-                                    const bool changed = InputTextWithHint(id, hint, buf, buf_sz);
-                                    const bool committed = IsItemDeactivatedAfterEdit();
-                                    si_pop_input_style();
-                                    if (changed)
-                                    {
-                                        target = buf;
-                                        si_mark_dirty();
-                                    }
-                                    if (committed)
-                                        si_flush_save();
-                                    if (!last)
-                                        sep(top + row_h);
-                                    return changed;
-                                };
-
-                                auto si_multiline_row = [&](const char* id, const char* title, const char* desc,
-                                                            char* buf, size_t buf_sz, std::string& target, float top,
-                                                            bool last) -> bool
-                                {
-                                    const float ml_row_h = 92.0f * scale;
-                                    const float box_w = w - card_pad * 2.0f;
-                                    const float box_h = 38.0f * scale;
-                                    sdl->AddText(ImVec2(x + card_pad, top + 10.0f * scale), kTextPrimary, title);
-                                    sdl->AddText(ImVec2(x + card_pad, top + 27.0f * scale), kTextSecondary, desc);
-                                    SetCursorScreenPos(ImVec2(x + card_pad, top + 46.0f * scale));
-                                    si_apply_input_style();
-                                    const bool changed = InputTextMultiline(id, buf, buf_sz, ImVec2(box_w, box_h));
-                                    const bool committed = IsItemDeactivatedAfterEdit();
-                                    si_pop_input_style();
-                                    if (changed)
-                                    {
-                                        target = buf;
-                                        si_mark_dirty();
-                                    }
-                                    if (committed)
-                                        si_flush_save();
-                                    if (!last)
-                                        sep(top + ml_row_h);
-                                    return changed;
-                                };
-
-                                auto si_slider_row = [&](const char* id, const char* title, const char* desc,
-                                                         int* value, int vmin, int vmax, const char* fmt, float top,
-                                                         bool last) -> bool
-                                {
-                                    const float slider_w = ImMin(190.0f * scale, (w - card_pad * 2.0f) * 0.42f);
-                                    const float clip_w = w - card_pad * 2.0f - slider_w - 12.0f * scale;
-                                    sdl->PushClipRect(
-                                        ImVec2(x + card_pad, top + 6.0f * scale),
-                                        ImVec2(x + card_pad + (clip_w > 80.0f * scale ? clip_w : 80.0f * scale),
-                                               top + row_h),
-                                        true);
-                                    sdl->AddText(ImVec2(x + card_pad, top + 13.0f * scale), kTextPrimary, title);
-                                    sdl->AddText(ImVec2(x + card_pad, top + 33.0f * scale), kTextSecondary, desc);
-                                    sdl->PopClipRect();
-
-                                    const float slider_h = 28.0f * scale;
-                                    SetCursorScreenPos(
-                                        ImVec2(x + w - card_pad - slider_w, top + (row_h - slider_h) * 0.5f));
-                                    PushStyleVar(ImGuiStyleVar_FrameRounding, 7.0f * scale);
-                                    PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f * scale, 4.0f * scale));
-                                    PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.039f, 0.039f, 0.039f, 1.0f));
-                                    PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.102f, 0.102f, 0.102f, 1.0f));
-                                    PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.141f, 0.141f, 0.141f, 1.0f));
-                                    PushStyleColor(ImGuiCol_SliderGrab, ImVec4(0.92f, 0.92f, 0.92f, 1.0f));
-                                    PushStyleColor(ImGuiCol_SliderGrabActive, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
-                                    SetNextItemWidth(slider_w);
-                                    const bool changed = SliderInt(id, value, vmin, vmax, fmt);
-                                    const bool committed = IsItemDeactivatedAfterEdit();
-                                    PopStyleColor(5);
-                                    PopStyleVar(2);
-                                    if (changed)
-                                    {
-                                        SaveInstanceSettings::Normalize(si_cfg);
-                                        si_mark_dirty();
-                                    }
-                                    if (committed)
-                                        si_flush_save();
-                                    if (!last)
-                                        sep(top + row_h);
-                                    return changed;
-                                };
-
-                                // Quick performance profiles + reset.
-                                {
-                                    static const struct
-                                    {
-                                        const char* label;
-                                        int start;
-                                        int step;
-                                        int max;
-                                    } kPresets[] = {
-                                        {"Balanced", 5, 1, 22},
-                                        {"Fast", 10, 2, 56},
-                                        {"Turbo", 16, 4, 96},
-                                        {"Max", 24, 6, 160},
-                                    };
-                                    const float top = y;
-                                    const char* prof_desc =
-                                        "Frame-budget presets; changes apply on the next saveinstance() call.";
-                                    const float desc_w = w - card_pad * 2.0f;
-                                    const ImVec2 prof_ts =
-                                        GetFont()->CalcTextSizeA(GetFontSize(), FLT_MAX, desc_w, prof_desc);
-                                    const float preset_h = 26.0f * scale;
-                                    const float reset_w = 112.0f * scale;
-                                    // Shrink the preset chips so Reset keeps its gap on
-                                    // narrow panels; stack Reset below only as a last resort.
-                                    float preset_w =
-                                        ImMin(68.0f * scale, (desc_w - reset_w - 12.0f * scale - 15.0f * scale) / 4.0f);
-                                    bool reset_below = false;
-                                    if (preset_w < 54.0f * scale)
-                                    {
-                                        preset_w = 54.0f * scale;
-                                        reset_below = true;
-                                    }
-                                    const float chip_y = top + 33.0f * scale + prof_ts.y + 10.0f * scale;
-                                    const float card_h = (chip_y - top) + preset_h +
-                                                         (reset_below ? preset_h + 8.0f * scale : 0.0f) + 14.0f * scale;
-                                    card(card_h);
-                                    sdl->AddText(ImVec2(x + card_pad, top + 13.0f * scale), kTextPrimary,
-                                                 "Quick profiles");
-                                    sdl->AddText(GetFont(), GetFontSize(), ImVec2(x + card_pad, top + 33.0f * scale),
-                                                 kTextSecondary, prof_desc, nullptr, desc_w);
-                                    float cx = x + card_pad;
-                                    for (int pi = 0; pi < 4; ++pi)
-                                    {
-                                        char pid[32];
-                                        snprintf(pid, sizeof(pid), "##si_preset_%d", pi);
-                                        const bool active = si_cfg.chunkStartMs == kPresets[pi].start &&
-                                                            si_cfg.chunkStepMs == kPresets[pi].step &&
-                                                            si_cfg.chunkMaxMs == kPresets[pi].max;
-                                        SetCursorScreenPos(ImVec2(cx, chip_y));
-                                        if (browser_button(pid, kPresets[pi].label, preset_w, preset_h, active))
-                                        {
-                                            si_cfg.chunkStartMs = kPresets[pi].start;
-                                            si_cfg.chunkStepMs = kPresets[pi].step;
-                                            si_cfg.chunkMaxMs = kPresets[pi].max;
-                                            si_flush_save();
-                                        }
-                                        cx += preset_w + 5.0f * scale;
-                                    }
-                                    SetCursorScreenPos(ImVec2(x + w - card_pad - reset_w,
-                                                              reset_below ? chip_y + preset_h + 8.0f * scale : chip_y));
-                                    if (browser_button("##si_reset", "Reset defaults", reset_w, preset_h, false))
-                                    {
-                                        si_cfg = SaveInstanceSettings::Defaults();
-                                        si_sync_buffers();
-                                        si_flush_save();
-                                        queue_toast("SaveInstance", "Settings reset to defaults");
-                                    }
-                                    y = top + card_h + 8.0f * scale;
-                                }
-
-                                // Output & naming
-                                {
-                                    const float top = y;
-                                    const float card_h = 9.0f * row_h + 8.0f * scale;
-                                    card(card_h);
-                                    float ry = top + 4.0f * scale;
-                                    if (toggle_row("##si_use_game_name", "Use game name",
-                                                   "Resolve experience name from Roblox APIs for default file names",
-                                                   &si_cfg.useGameName, ry, false))
-                                        si_flush_save();
-                                    ry += row_h;
-                                    if (toggle_row("##si_add_timestamp", "Add timestamp",
-                                                   "Append _YYYY-MM-DD_HH-MM-SS to generated file names",
-                                                   &si_cfg.addTimestamp, ry, false))
-                                        si_flush_save();
-                                    ry += row_h;
-                                    if (toggle_row("##si_unique_names", "Unique file names",
-                                                   "Append _2, _3 instead of overwriting existing saves",
-                                                   &si_cfg.uniqueFileNames, ry, false))
-                                        si_flush_save();
-                                    ry += row_h;
-                                    if (toggle_row("##si_clipboard", "Copy to clipboard",
-                                                   "Copy serialized place XML to clipboard instead of writing a file",
-                                                   &si_cfg.copyToClipboard, ry, false))
-                                        si_flush_save();
-                                    ry += row_h;
-                                    if (toggle_row("##si_open_folder", "Open folder after save",
-                                                   "Open the output folder in Explorer when saving finishes",
-                                                   &si_cfg.openFolderAfterSave, ry, false))
-                                        si_flush_save();
-                                    ry += row_h;
-                                    {
-                                        bool modelFormat = si_cfg.outputFormat == "rbxmx";
-                                        if (toggle_row("##si_output_format", "Model format (.rbxmx)",
-                                                       "Off: place (.rbxl). On: model (.rbxmx). Output extension "
-                                                       "follows this.",
-                                                       &modelFormat, ry, false))
-                                        {
-                                            si_cfg.outputFormat = modelFormat ? "rbxmx" : "rbxl";
-                                            si_flush_save();
-                                        }
-                                        ry += row_h;
-                                    }
-                                    if (toggle_row(
-                                            "##si_resume", "Resume checkpoint",
-                                            "Persist progress next to the target and resume after cancel or crash",
-                                            &si_cfg.resume, ry, false))
-                                        si_flush_save();
-                                    ry += row_h;
-                                    si_input_row("##si_custom_name", "Custom file name",
-                                                 "Optional name override (without .rbxl/.rbxmx)", "game name",
-                                                 si_custom_name, sizeof(si_custom_name), si_cfg.customFileName, ry,
-                                                 false);
-                                    ry += row_h;
-                                    si_input_row("##si_subfolder", "Output subfolder",
-                                                 "Relative folder inside workspace (empty = workspace root)",
-                                                 "workspace root", si_subfolder, sizeof(si_subfolder),
-                                                 si_cfg.outputSubfolder, ry, true);
-                                    y = top + card_h + 8.0f * scale;
-                                }
-
-                                // What to save
-                                {
-                                    const float top = y;
-                                    const float card_h = 9.0f * row_h + 8.0f * scale;
-                                    card(card_h);
-                                    float ry = top + 4.0f * scale;
-                                    if (toggle_row(
-                                            "##si_skip_save", "Skip save (fake file)",
-                                            "Don't serialize the game; only write a tiny placeholder file (for tests)",
-                                            &si_cfg.skipSaveInstance, ry, false))
-                                        si_flush_save();
-                                    ry += row_h;
-                                    if (toggle_row("##si_decompile", "Decompile scripts",
-                                                   "Decompile script bytecode during save (slower)",
-                                                   &si_cfg.decompileScripts, ry, false))
-                                        si_flush_save();
-                                    ry += row_h;
-                                    si_slider_row("##si_decompile_limit", "Decompile limit",
-                                                  "Maximum scripts decompiled per save", &si_cfg.decompileLimit, 0, 256,
-                                                  "%d scripts", ry, false);
-                                    ry += row_h;
-                                    si_input_row("##si_decompiler_flags", "Decompiler flags",
-                                                 "Optional Tovek flag list used when decompiling", "optional flags",
-                                                 si_decompiler_flags, sizeof(si_decompiler_flags),
-                                                 si_cfg.decompilerFlags, ry, false);
-                                    ry += row_h;
-                                    if (toggle_row("##si_save_players", "Save Players service",
-                                                   "Include the Players service and its children", &si_cfg.savePlayers,
-                                                   ry, false))
-                                        si_flush_save();
-                                    ry += row_h;
-                                    if (toggle_row("##si_save_characters", "Save player characters",
-                                                   "Include character models currently parented to Workspace",
-                                                   &si_cfg.savePlayerCharacters, ry, false))
-                                        si_flush_save();
-                                    ry += row_h;
-                                    if (toggle_row("##si_save_nil", "Save nil instances",
-                                                   "Include instances from getnilinstances()", &si_cfg.saveNilInstances,
-                                                   ry, false))
-                                        si_flush_save();
-                                    ry += row_h;
-                                    if (toggle_row("##si_ignore_archivable", "Skip non-Archivable",
-                                                   "Omit instances with Archivable = false", &si_cfg.ignoreArchivable,
-                                                   ry, false))
-                                        si_flush_save();
-                                    ry += row_h;
-                                    if (toggle_row("##si_noscripts", "Omit scripts",
-                                                   "Skip all script instances entirely", &si_cfg.noscripts, ry, true))
-                                        si_flush_save();
-                                    y = top + card_h + 8.0f * scale;
-                                }
-
-                                // Filters
-                                {
-                                    const float ml_row_h = 92.0f * scale;
-                                    const float top = y;
-                                    const float card_h = 5.0f * row_h + 3.0f * ml_row_h + 8.0f * scale;
-                                    card(card_h);
-                                    float ry = top + 4.0f * scale;
-                                    if (toggle_row("##si_skip_derived", "Skip derived & internal",
-                                                   "Absolute*, __* and _xml* computed property descriptors",
-                                                   &si_cfg.skipDerivedProps, ry, false))
-                                        si_flush_save();
-                                    ry += row_h;
-                                    if (toggle_row(
-                                            "##si_skip_part", "Skip part noise",
-                                            "Mass/inertia, friction, surface inputs and duplicate BasePart fields",
-                                            &si_cfg.skipPartNoise, ry, false))
-                                        si_flush_save();
-                                    ry += row_h;
-                                    if (toggle_row("##si_skip_legacy", "Skip legacy surface & joint",
-                                                   "Legacy surfaces, joints, collision-group and old flags",
-                                                   &si_cfg.skipLegacyNoise, ry, false))
-                                        si_flush_save();
-                                    ry += row_h;
-                                    if (toggle_row("##si_skip_ui", "Skip UI state noise",
-                                                   "Derived layout/text state Studio recomputes", &si_cfg.skipUiNoise,
-                                                   ry, false))
-                                        si_flush_save();
-                                    ry += row_h;
-                                    if (toggle_row("##si_skip_visual", "Skip cosmetic extras",
-                                                   "Transparency, ZIndex, LayoutOrder, border size and similar",
-                                                   &si_cfg.skipVisualExtras, ry, false))
-                                        si_flush_save();
-                                    ry += row_h;
-                                    si_multiline_row("##si_ignore_names", "Ignore instance names",
-                                                     "Exact instance.Name matches, comma or newline separated",
-                                                     si_ignore_names, sizeof(si_ignore_names), si_cfg.ignoreNames, ry,
-                                                     false);
-                                    ry += ml_row_h;
-                                    si_multiline_row("##si_ignore_classes", "Ignore classes",
-                                                     "Exact ClassName matches (whole subtrees skipped)",
-                                                     si_ignore_classes, sizeof(si_ignore_classes), si_cfg.ignoreClasses,
-                                                     ry, false);
-                                    ry += ml_row_h;
-                                    si_multiline_row("##si_skip_props", "Extra skipped properties",
-                                                     "Exact property names to omit, comma or newline separated",
-                                                     si_skip_props, sizeof(si_skip_props), si_cfg.skipProperties, ry,
-                                                     true);
-                                    y = top + card_h + 8.0f * scale;
-                                }
-
-                                // Performance & progress
-                                {
-                                    const float top = y;
-                                    const float card_h = 5.0f * row_h + 8.0f * scale;
-                                    card(card_h);
-                                    float ry = top + 4.0f * scale;
-                                    si_slider_row("##si_chunk_max", "Frame budget max",
-                                                  "Maximum Lua time per frame while saving (ms)", &si_cfg.chunkMaxMs, 8,
-                                                  200, "%d ms", ry, false);
-                                    ry += row_h;
-                                    si_slider_row("##si_chunk_step", "Budget ramp",
-                                                  "Milliseconds added each chunk until the cap", &si_cfg.chunkStepMs, 0,
-                                                  20, "%d ms", ry, false);
-                                    ry += row_h;
-                                    si_slider_row("##si_chunk_start", "Initial budget", "First chunk time budget (ms)",
-                                                  &si_cfg.chunkStartMs, 4, 80, "%d ms", ry, false);
-                                    ry += row_h;
-                                    si_slider_row("##si_timeout", "Slow-instance timeout",
-                                                  "Skip an instance taking longer than this (ms)",
-                                                  &si_cfg.instanceTimeoutMs, 100, 10000, "%d ms", ry, false);
-                                    ry += row_h;
-                                    if (toggle_row("##si_progress_window", "Progress window",
-                                                   "Show the floating ORION SAVE INSTANCE window with cancel button",
-                                                   &si_cfg.showProgressWindow, ry, true))
-                                        si_flush_save();
-                                    y = top + card_h + 8.0f * scale;
-                                }
-
-                                y += 10.0f * scale;
-                                sdl->AddText(ImVec2(x + 2.0f * scale, y), kTextSecondary,
-                                             "Settings persist in saveinstance.json next to tabs.json and apply to the "
-                                             "next save.");
-                                y += GetFontSize() + 6.0f * scale;
-
-                                if (si_dirty &&
-                                    std::chrono::steady_clock::now() - si_dirty_since >= std::chrono::milliseconds(400))
-                                    si_flush_save();
-                            }
-                        }
-
-                        if (settings_section == 3)
-                        {
-                            // AUTO-EXEC MANAGER
-                            section_label("AUTO-EXEC MANAGER");
-                            {
-                                const auto self_info = Instances::GetSelf();
-                                const auto ae_scripts = AutoExec::ListScripts(self_info.placeId);
-                                const float ae_row_h = 34.0f * scale;
-                                const float hdr_h = 40.0f * scale;
-                                const int item_count = static_cast<int>(ae_scripts.size());
-                                const float total_h =
-                                    hdr_h + (item_count > 0 ? item_count * ae_row_h : ae_row_h) + 8.0f * scale;
-                                const float top = y;
-                                card(total_h);
-
-                                float ry = top + 4.0f * scale;
-                                const float ab_h = 24.0f * scale;
-                                const float ab_y = ry + (hdr_h - ab_h) * 0.5f;
-                                sdl->AddText(ImVec2(x + card_pad, ry + (hdr_h - GetFontSize()) * 0.5f), kTextSecondary,
-                                             "Global & per-PlaceId scripts");
-
-                                const bool has_tab =
-                                    active_tab >= 0 && active_tab < static_cast<int>(editor_tabs.size());
-                                const float save_game_w = 128.0f * scale;
-                                const float save_glob_w = 114.0f * scale;
-                                float ax = x + w - card_pad;
-                                ax -= save_game_w;
-                                SetCursorScreenPos(ImVec2(ax, ab_y));
-                                if (browser_button("##ae_save_game", "+ Save (This Game)", save_game_w, ab_h, false,
-                                                   has_tab && self_info.placeId != 0))
-                                {
-                                    if (AutoExec::SaveScript(editor_tabs[active_tab].name,
-                                                             editor_tabs[active_tab].editor.GetText(),
-                                                             self_info.placeId))
-                                        queue_toast("AutoExec",
-                                                    "Saved to autoexec/" + std::to_string(self_info.placeId));
-                                }
-                                ax -= 5.0f * scale + save_glob_w;
-                                SetCursorScreenPos(ImVec2(ax, ab_y));
-                                if (browser_button("##ae_save_global", "+ Save (Global)", save_glob_w, ab_h, true,
-                                                   has_tab))
-                                {
-                                    if (AutoExec::SaveScript(editor_tabs[active_tab].name,
-                                                             editor_tabs[active_tab].editor.GetText(), 0))
-                                        queue_toast("AutoExec", "Saved to global autoexec");
-                                }
-                                sep(ry + hdr_h);
-                                ry += hdr_h;
-
-                                if (ae_scripts.empty())
-                                {
-                                    sdl->AddText(ImVec2(x + card_pad, ry + (ae_row_h - GetFontSize()) * 0.5f),
-                                                 kTextSecondary, "No scripts in autoexec folder yet.");
-                                }
-                                else
-                                {
-                                    for (int i = 0; i < item_count; ++i)
-                                    {
-                                        const auto& sc = ae_scripts[i];
-                                        char tag[32];
-                                        if (sc.placeId == 0)
-                                            snprintf(tag, sizeof(tag), "GLOBAL");
-                                        else
-                                            snprintf(tag, sizeof(tag), "%llu",
-                                                     static_cast<unsigned long long>(sc.placeId));
-
-                                        const ImVec2 tag_sz = CalcTextSize(tag);
-                                        const float tag_w = tag_sz.x + 10.0f * scale;
-                                        const float tag_h = 16.0f * scale;
-                                        const ImVec2 tp(x + card_pad, ry + (ae_row_h - tag_h) * 0.5f);
-                                        sdl->AddRectFilled(tp, ImVec2(tp.x + tag_w, tp.y + tag_h),
-                                                           sc.placeId == 0 ? kRaisedBg : kAccentSubtle, 3.0f * scale);
-                                        sdl->AddRect(tp, ImVec2(tp.x + tag_w, tp.y + tag_h),
-                                                     sc.placeId == 0 ? kBorder : kAccentBorder, 3.0f * scale);
-                                        sdl->AddText(ImVec2(tp.x + 5.0f * scale, tp.y + (tag_h - tag_sz.y) * 0.5f),
-                                                     sc.placeId == 0 ? kTextSecondary : kTextPrimary, tag);
-
-                                        sdl->AddText(
-                                            ImVec2(tp.x + tag_w + 8.0f * scale, ry + (ae_row_h - GetFontSize()) * 0.5f),
-                                            sc.enabled ? kTextPrimary : kTextSecondary, sc.name.c_str());
-
-                                        const float eb_h = 22.0f * scale;
-                                        const float eb_y = ry + (ae_row_h - eb_h) * 0.5f;
-                                        const float tog_w = 62.0f * scale;
-                                        const float open_w = 48.0f * scale;
-                                        float ex = x + w - card_pad - tog_w;
-
-                                        char tog_id[48];
-                                        char open_id[48];
-                                        snprintf(tog_id, sizeof(tog_id), "##ae_tog_%d", i);
-                                        snprintf(open_id, sizeof(open_id), "##ae_open_%d", i);
-
-                                        SetCursorScreenPos(ImVec2(ex, eb_y));
-                                        if (browser_button(tog_id, sc.enabled ? "Enabled" : "Off", tog_w, eb_h,
-                                                           sc.enabled))
-                                            AutoExec::SetScriptEnabled(sc.fullPath, !sc.enabled);
-
-                                        ex -= 5.0f * scale + open_w;
-                                        SetCursorScreenPos(ImVec2(ex, eb_y));
-                                        if (browser_button(open_id, "Open", open_w, eb_h, false))
-                                        {
-                                            std::string src;
-                                            if (AutoExec::ReadScript(sc.fullPath, src))
+                                            const char* tag = "PRINT";
+                                            ImU32 tag_col = kTextSecondary;
+                                            if (entry.kind == "warn")
                                             {
-                                                add_tab(sc.name, src);
-                                                active_view = 0;
+                                                tag = "WARN";
+                                                tag_col = kBlazeWarn;
                                             }
+                                            else if (entry.kind == "error")
+                                            {
+                                                tag = "ERROR";
+                                                tag_col = kBlazeDanger;
+                                            }
+                                            else if (entry.kind == "info")
+                                            {
+                                                tag = "INFO";
+                                                tag_col = kAccentLight;
+                                            }
+                                            else if (entry.kind == "attach")
+                                            {
+                                                tag = "ATTACH";
+                                                tag_col = kAccentLight;
+                                            }
+                                            else if (entry.kind == "exec")
+                                            {
+                                                tag = "EXEC";
+                                                tag_col = kAccentLight;
+                                            }
+                                            else if (entry.kind == "system")
+                                            {
+                                                tag = "ORION";
+                                                tag_col = kTextMuted;
+                                            }
+                                            const ImVec2 msz =
+                                                mono->CalcTextSizeA(row_sz, FLT_MAX, wrap_w, entry.text.c_str());
+                                            const float row_h = ImMax(line_h, msz.y);
+                                            gdl->AddText(mono, row_sz, ImVec2(x0, y), kTextDim, entry.time.c_str());
+                                            gdl->AddText(mono, row_sz, ImVec2(x0 + col_time_w, y), tag_col, tag);
+                                            gdl->AddText(mono, row_sz, ImVec2(x0 + col_time_w + col_tag_w, y),
+                                                         kTextSecondary, entry.text.c_str(), nullptr, wrap_w);
+                                            y += row_h;
                                         }
-
-                                        if (i + 1 < item_count)
-                                            sep(ry + ae_row_h);
-                                        ry += ae_row_h;
+                                        SetCursorScreenPos(ImVec2(x0, y + 4.0f * scale));
+                                        Dummy(ImVec2(1.0f, 1.0f));
+                                        if (at_bottom)
+                                            SetScrollHereY(1.0f);
                                     }
                                 }
-
-                                y = top + total_h;
-                            }
-                        }
-
-                        if (settings_section == 4)
-                        {
-                            // LIBRARIES
-                            section_label("LIBRARIES");
-                            {
-                                const int rows = 3;
-                                const float top = y;
-                                card(rows * row_h + 8.0f * scale);
-                                float ry = top + 4.0f * scale;
-
-                                bool oth = FeatureGates::OthEnabled();
-                                if (toggle_row("##set_oth", "OTH library",
-                                               "Applies next inject / teleport; hookfunction stays enabled", &oth, ry,
-                                               false))
-                                    FeatureGates::SetOthEnabled(oth);
-                                ry += row_h;
-
-                                bool raknet = FeatureGates::RaknetEnabled();
-                                if (toggle_row("##set_raknet", "RakNet library",
-                                               "Applies next inject / teleport; packet hooks stay off when disabled",
-                                               &raknet, ry, false))
-                                    FeatureGates::SetRaknetEnabled(raknet);
-                                ry += row_h;
-
-                                bool net = FeatureGates::NetEnabled();
-                                if (toggle_row("##set_net", "Net library",
-                                               "Volt-style packet API; applies next inject / teleport; off by default",
-                                               &net, ry, true))
-                                    FeatureGates::SetNetEnabled(net);
-
-                                y = top + rows * row_h + 8.0f * scale;
-                            }
-                        }
-
-                        if (settings_section == 5)
-                        {
-                            // EMULATOR
-                            section_label("EMULATOR");
-                            const orion::emu_api::Api* emu_api = EmuBridge::Api();
-                            if (emu_api)
-                            {
-                                static char emu_status[4096] = {};
-                                const int emu_status_len =
-                                    emu_api->status ? emu_api->status(emu_status, sizeof(emu_status)) : 0;
-                                emu_status[sizeof(emu_status) - 1] = '\0';
-
-                                int flag_count = 0;
-                                for (uint32_t i = 0; i < emu_api->flag_count; ++i)
-                                    if (emu_api->flags[i].name)
-                                        ++flag_count;
-
-                                const float header_h = 64.0f * scale;
-                                const float flag_h = 48.0f * scale;
-                                const float control_row_h = 52.0f * scale;
-                                const float wrap_w = w - card_pad * 2.0f;
-                                const ImVec2 status_sz = emu_status_len > 0
-                                                             ? CalcTextSize(emu_status, nullptr, false, wrap_w)
-                                                             : ImVec2(0.0f, 0.0f);
-                                const float status_block = emu_status_len > 0 ? status_sz.y + 14.0f * scale : 0.0f;
-                                const float card_h =
-                                    header_h + flag_count * flag_h + control_row_h * 2.0f + status_block + 8.0f * scale;
-
-                                const float top = y;
-                                card(card_h);
-                                float ry = top + 4.0f * scale;
-
-                                sdl->AddText(ImVec2(x + card_pad, ry + 12.0f * scale), kTextPrimary, "Emulator");
-                                sdl->AddText(ImVec2(x + card_pad, ry + 33.0f * scale), kTextSecondary,
-                                             emu_api->build ? emu_api->build : "attached");
-                                {
-                                    const char* badge = "Attached";
-                                    const ImVec2 bs = CalcTextSize(badge);
-                                    const float bw = bs.x + 32.0f * scale;
-                                    const float bh = 24.0f * scale;
-                                    const float bx = x + w - card_pad - bw;
-                                    const float by = ry + (header_h - bh) * 0.5f;
-                                    sdl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh),
-                                                       IM_COL32(26, 44, 34, 255), bh * 0.5f);
-                                    sdl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), IM_COL32(58, 108, 74, 255),
-                                                 bh * 0.5f);
-                                    sdl->AddCircleFilled(ImVec2(bx + 13.0f * scale, by + bh * 0.5f), 3.0f * scale,
-                                                         kGreen);
-                                    sdl->AddText(ImVec2(bx + 22.0f * scale, by + (bh - bs.y) * 0.5f),
-                                                 IM_COL32(150, 222, 174, 255), badge);
-                                }
-                                ry += header_h;
-                                sep(ry);
-
-                                for (uint32_t i = 0; i < emu_api->flag_count; ++i)
-                                {
-                                    const orion::emu_api::FlagInfo& flag = emu_api->flags[i];
-                                    if (!flag.name)
-                                        continue;
-                                    PushID(flag.name);
-                                    bool on = emu_api->flag_get(flag.name) > 0;
-                                    SetCursorScreenPos(
-                                        ImVec2(x + w - card_pad - toggle_w, ry + (flag_h - toggle_h) * 0.5f));
-                                    const bool changed = draw_toggle("##emu_flag", &on, scale);
-                                    const bool hovered = IsItemHovered();
-                                    PopID();
-                                    if (changed)
-                                        emu_api->flag_set(flag.name, on ? 1 : 0);
-
-                                    const float ty = ry + (flag_h - GetFontSize()) * 0.5f;
-                                    sdl->AddText(ImVec2(x + card_pad, ty), kTextPrimary, flag.name);
-                                    if (flag.effect == orion::emu_api::Effect::NextAttach)
-                                    {
-                                        const float name_w = CalcTextSize(flag.name).x;
-                                        sdl->AddText(ImVec2(x + card_pad + name_w + 8.0f * scale, ty + 2.0f * scale),
-                                                     kTextSecondary, "next launch");
-                                    }
-                                    if (hovered && flag.note && flag.note[0])
-                                        SetTooltip("%s", flag.note);
-                                    ry += flag_h;
-                                    sep(ry);
-                                }
-
-                                // Console controls
-                                {
-                                    const char* close_label = "Close console";
-                                    const char* open_label = "Open console";
-                                    const float close_w = chip_btn_width(close_label, scale);
-                                    const float open_w = chip_btn_width(open_label, scale);
-                                    const float by = ry + (control_row_h - chip_h) * 0.5f;
-                                    SetCursorScreenPos(ImVec2(x + w - card_pad - close_w, by));
-                                    if (chip_btn("##emu_console_close", close_label, scale))
-                                        emu_api->console(0);
-                                    SetCursorScreenPos(ImVec2(x + w - card_pad - close_w - 8.0f * scale - open_w, by));
-                                    if (chip_btn("##emu_console_open", open_label, scale))
-                                        emu_api->console(1);
-                                    sdl->AddText(ImVec2(x + card_pad, ry + (control_row_h - GetFontSize()) * 0.5f),
-                                                 kTextSecondary, "Console");
-                                    ry += control_row_h;
-                                    sep(ry);
-                                }
-
-                                // HWID profile
-                                {
-                                    static char hwid_profile[256] = {};
-                                    const float apply_w = chip_btn_width("Apply", scale);
-                                    const float field_x = x + card_pad;
-                                    const float field_w = w - card_pad * 2.0f - apply_w - 10.0f * scale;
-                                    const float field_y = ry + (control_row_h - chip_h) * 0.5f;
-                                    SetCursorScreenPos(ImVec2(field_x, field_y));
-                                    PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * scale);
-                                    PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * scale, 6.0f * scale));
-                                    PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.039f, 0.039f, 0.039f, 1.0f));
-                                    PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.102f, 0.102f, 0.102f, 1.0f));
-                                    PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.141f, 0.141f, 0.141f, 1.0f));
-                                    SetNextItemWidth(field_w);
-                                    InputTextWithHint("##hwid_profile", "HWID profile", hwid_profile,
-                                                      sizeof(hwid_profile));
-                                    PopStyleColor(3);
-                                    PopStyleVar(2);
-                                    SetCursorScreenPos(ImVec2(field_x + field_w + 10.0f * scale, field_y));
-                                    if (chip_btn("##emu_apply", "Apply", scale, true) && hwid_profile[0])
-                                        emu_api->seed_set(hwid_profile);
-                                    ry += control_row_h;
-                                }
-
-                                if (emu_status_len > 0)
-                                {
-                                    sep(ry);
-                                    sdl->AddText(GetFont(), GetFontSize(), ImVec2(x + card_pad, ry + 12.0f * scale),
-                                                 kTextSecondary, emu_status, nullptr, wrap_w);
-                                    ry += status_block;
-                                }
-
-                                y = top + card_h + 8.0f * scale;
-                            }
-                            else
-                            {
-                                const float top = y;
-                                card(66.0f * scale);
-                                sdl->AddText(ImVec2(x + card_pad, top + 19.0f * scale), kTextPrimary, "Emulator");
-                                sdl->AddText(ImVec2(x + card_pad, top + 40.0f * scale), kTextSecondary,
-                                             "Emulator not attached");
-                                y = top + 66.0f * scale;
-                            }
-                        }
-
-                        if (settings_section == 6)
-                        {
-                            // UPDATES
-                            section_label("UPDATES");
-                            {
-                                const int rows = 3;
-                                const float top = y;
-                                card(rows * row_h + 8.0f * scale);
-                                float ry = top + 4.0f * scale;
-
-                                bool auto_update = FeatureGates::AutoUpdateEnabled();
-                                if (toggle_row("##set_autoupdate", "Auto-update",
-                                               "Automatically download new builds on startup", &auto_update, ry, false))
-                                {
-                                    FeatureGates::SetAutoUpdateEnabled(auto_update);
-                                    if (auto_update && Updater::IsUpdateAvailable() && !Updater::IsUpdating())
-                                        Updater::TriggerUpdate();
-                                }
-                                ry += row_h;
-
-                                const bool update_avail = Updater::IsUpdateAvailable();
-                                const bool updating = Updater::IsUpdating();
-                                const std::string upd_msg = Updater::GetStatusMessage();
-                                const char* action = updating ? "Updating..." : (update_avail ? "Update" : "Check");
-                                const float action_w = chip_btn_width(action, scale);
-                                SetCursorScreenPos(ImVec2(x + w - card_pad - action_w, ry + (row_h - chip_h) * 0.5f));
-                                if (chip_btn("##set_update", action, scale, update_avail, false, !updating))
-                                {
-                                    if (update_avail)
-                                        Updater::TriggerUpdate();
-                                    else
-                                        Updater::TriggerUpdate(false);
-                                }
-                                row_text("Module update", upd_msg.empty() ? "Up to date" : upd_msg.c_str(), ry);
-                                sep(ry + row_h);
-                                ry += row_h;
-
-                                const float unload_w = chip_btn_width("Unload", scale);
-                                SetCursorScreenPos(ImVec2(x + w - card_pad - unload_w, ry + (row_h - chip_h) * 0.5f));
-                                if (chip_btn("##set_unload", "Unload", scale, false, true))
-                                    exit(0);
-                                row_text("Unload module", "Detach and exit process", ry);
-
-                                y = top + rows * row_h + 8.0f * scale;
-                            }
-                        }
-
-                        if (settings_section == 7)
-                        {
-                            // BLOCKLIST
-                            section_label("BLOCKLIST");
-                            {
-                                static char blocklist_filter[128] = {};
-
-                                const char* info_desc =
-                                    "Toggle what executor scripts are blocked from using. Changes apply "
-                                    "immediately and persist in blocklist.json.";
-                                const float info_w = w - card_pad * 2.0f;
-                                const ImVec2 info_ts =
-                                    GetFont()->CalcTextSizeA(GetFontSize(), FLT_MAX, info_w, info_desc);
-                                const float info_h = 35.0f * scale + info_ts.y + 12.0f * scale;
-                                const float top = y;
-                                card(info_h);
-                                sdl->AddText(ImVec2(x + card_pad, top + 14.0f * scale), kTextPrimary, "API blocklist");
-                                sdl->AddText(GetFont(), GetFontSize(), ImVec2(x + card_pad, top + 35.0f * scale),
-                                             kTextSecondary, info_desc, nullptr, info_w);
-                                y = top + info_h + 8.0f * scale;
-
-                                {
-                                    const BlockList::Status bl_status = BlockList::GetStatus();
-                                    const bool notice = bl_status.migrated || bl_status.hadInvalid ||
-                                                        bl_status.incompatible || !bl_status.unknownFunctions.empty() ||
-                                                        !bl_status.unknownServices.empty();
-                                    if (!bl_status.note.empty())
-                                    {
-                                        const float status_w = w - card_pad * 2.0f;
-                                        const ImVec2 status_ts = GetFont()->CalcTextSizeA(
-                                            GetFontSize(), FLT_MAX, status_w, bl_status.note.c_str());
-                                        const float status_h = 35.0f * scale + status_ts.y + 12.0f * scale;
-                                        const float status_top = y;
-                                        card(status_h);
-                                        sdl->AddText(ImVec2(x + card_pad, status_top + 14.0f * scale), kTextPrimary,
-                                                     "Blocklist config");
-                                        sdl->AddText(GetFont(), GetFontSize(),
-                                                     ImVec2(x + card_pad, status_top + 35.0f * scale),
-                                                     notice ? IM_COL32(255, 200, 80, 255) : kTextSecondary,
-                                                     bl_status.note.c_str(), nullptr, status_w);
-                                        y = status_top + status_h + 8.0f * scale;
-                                    }
-                                }
-
-                                {
-                                    const float search_h = 38.0f * scale;
-                                    SetCursorScreenPos(ImVec2(x, y));
-                                    PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * scale);
-                                    PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f * scale, 8.0f * scale));
-                                    PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.039f, 0.039f, 0.039f, 1.0f));
-                                    PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.102f, 0.102f, 0.102f, 1.0f));
-                                    PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.141f, 0.141f, 0.141f, 1.0f));
-                                    PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
-                                    PushStyleColor(ImGuiCol_TextDisabled, ImVec4(0.42f, 0.42f, 0.42f, 1.0f));
-                                    SetNextItemWidth(w);
-                                    InputTextWithHint("##blocklist_search", "Search functions and services...",
-                                                      blocklist_filter, sizeof(blocklist_filter));
-                                    PopStyleColor(5);
-                                    PopStyleVar(2);
-                                    y += search_h + 8.0f * scale;
-                                }
-
-                                const auto draw_group =
-                                    [&](const char* title, const std::vector<const char*>& names, bool services)
-                                {
-                                    if (names.empty())
-                                        return;
-                                    const float compact_row_h = 32.0f * scale;
-                                    const float group_head_h = 42.0f * scale;
-
-                                    std::vector<std::pair<size_t, const char*>> shown;
-                                    for (size_t i = 0; i < names.size(); ++i)
-                                        if (contains_icase(std::string(names[i]), blocklist_filter))
-                                            shown.push_back({i, names[i]});
-
-                                    const float group_top = y;
-                                    if (shown.empty())
-                                    {
-                                        const float empty_h = group_head_h + 34.0f * scale;
-                                        card(empty_h);
-                                        char heading[96];
-                                        snprintf(heading, sizeof(heading), "%s  (0 matches)", title);
-                                        sdl->AddText(ImVec2(x + card_pad, group_top + 13.0f * scale), kTextPrimary,
-                                                     heading);
-                                        sdl->AddText(ImVec2(x + card_pad, group_top + group_head_h + 4.0f * scale),
-                                                     kTextSecondary, "No matches");
-                                        y = group_top + empty_h + 8.0f * scale;
-                                        return;
-                                    }
-
-                                    int active = 0;
-                                    for (const auto& entry : shown)
-                                    {
-                                        const bool blocked = services ? BlockList::IsServiceBlocked(entry.second)
-                                                                      : BlockList::IsFunctionBlocked(entry.second);
-                                        if (blocked)
-                                            ++active;
-                                    }
-
-                                    char heading[160];
-                                    if (blocklist_filter[0])
-                                        snprintf(heading, sizeof(heading), "%s  (%d/%zu blocked, %zu shown)", title,
-                                                 active, shown.size(), names.size());
-                                    else
-                                        snprintf(heading, sizeof(heading), "%s  (%d/%zu blocked)", title, active,
-                                                 names.size());
-                                    const float group_h = group_head_h + shown.size() * compact_row_h + 6.0f * scale;
-                                    card(group_h);
-                                    sdl->AddText(ImVec2(x + card_pad, group_top + 13.0f * scale), kTextPrimary,
-                                                 heading);
-
-                                    float gy = group_top + group_head_h;
-                                    for (size_t row = 0; row < shown.size(); ++row)
-                                    {
-                                        const size_t original_index = shown[row].first;
-                                        const char* name = shown[row].second;
-                                        bool blocked = services ? BlockList::IsServiceBlocked(name)
-                                                                : BlockList::IsFunctionBlocked(name);
-                                        char id[64];
-                                        snprintf(id, sizeof(id), "##blk_%s_%zu", services ? "svc" : "fn",
-                                                 original_index);
-                                        SetCursorScreenPos(ImVec2(x + w - card_pad - toggle_w,
-                                                                  gy + (compact_row_h - toggle_h) * 0.5f));
-                                        if (draw_toggle(id, &blocked, scale))
-                                        {
-                                            if (services)
-                                                BlockList::SetServiceBlocked(name, blocked);
-                                            else
-                                                BlockList::SetFunctionBlocked(name, blocked);
-                                        }
-                                        sdl->AddText(ImVec2(x + card_pad, gy + (compact_row_h - GetFontSize()) * 0.5f),
-                                                     blocked ? kTextPrimary : kTextSecondary, name);
-                                        if (row + 1 < shown.size())
-                                            sep(gy + compact_row_h);
-                                        gy += compact_row_h;
-                                    }
-                                    y = group_top + group_h + 8.0f * scale;
-                                };
-
-                                draw_group("SERVICES", BlockList::Services(), true);
-                                draw_group("FUNCTIONS", BlockList::Functions(), false);
-                            }
-                        }
-
-                        if (settings_section == 8)
-                        {
-                            // ABOUT
-                            section_label("ABOUT");
-                            const float top = y;
-                            const float card_h = 232.0f * scale;
-                            card(card_h);
-                            const ImVec2 logo_c(x + 40.0f * scale, top + 42.0f * scale);
-                            if (c_ui::orion_mark_atlas)
-                            {
-                                const float mw = 40.0f * scale;
-                                const float mh =
-                                    mw * static_cast<float>(orion_mark_height) / static_cast<float>(orion_mark_width);
-                                sdl->AddImage(reinterpret_cast<ImTextureID>(c_ui::orion_mark_atlas),
-                                              ImVec2(logo_c.x - mw * 0.5f, logo_c.y - mh * 0.5f),
-                                              ImVec2(logo_c.x + mw * 0.5f, logo_c.y + mh * 0.5f));
-                            }
-                            else
-                            {
-                                draw_solar_icon(sdl, ICON_ORION_MARK, logo_c, 38.0f * scale, kTextPrimary);
-                            }
-                            sdl->AddText(ImVec2(x + 64.0f * scale, top + 22.0f * scale), kTextPrimary,
-                                         ModuleInfo::ExecutorName);
-                            sdl->AddText(ImVec2(x + 64.0f * scale, top + 44.0f * scale), kTextSecondary,
-                                         ModuleInfo::VersionLabel);
-
-                            const char* rows[][2] = {
-                                {"Version", ModuleInfo::VersionLabel},
-                                {"Target Roblox build", ClientBuild::Version},
-                                {"Editor", "Monaco (local bundle)"},
-                                {"Icon set", "Solar bold-duotone"},
-                            };
-                            float ry = top + 84.0f * scale;
-                            for (const auto& row : rows)
-                            {
-                                sdl->AddText(ImVec2(x + card_pad, ry), kTextSecondary, row[0]);
-                                const ImVec2 val_sz = CalcTextSize(row[1]);
-                                sdl->AddText(ImVec2(x + w - card_pad - val_sz.x, ry), kTextSecondary, row[1]);
-                                sep(ry + 20.0f * scale);
-                                ry += 32.0f * scale;
-                            }
-                            sdl->AddText(ImVec2(x + card_pad, top + card_h - 30.0f * scale), kTextSecondary,
-                                         "Built for the Roblox client by the Orion project.");
-                            y = top + card_h + 8.0f * scale;
-                        }
-
-                        y += 24.0f * scale;
-                        SetCursorScreenPos(ImVec2(s_org.x, y));
-                        Dummy(ImVec2(1.0f, 1.0f));
-                    }
-                    EndChild();
-                    PopStyleVar();
-                }
-                else if (active_view == 6)
-                {
-                    const double now_sec = ImGui::GetTime();
-                    if (now_sec - spy_last_snapshot >= 0.2)
-                    {
-                        spy_last_snapshot = now_sec;
-                        RemoteSpy::Snapshot(spy_remotes, spy_calls);
-                    }
-                    const auto contains = [](const std::string& value, const std::string& needle) -> bool
-                    {
-                        if (needle.empty())
-                            return true;
-                        std::string a = value, b = needle;
-                        for (auto& c : a)
-                            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                        for (auto& c : b)
-                            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                        return a.find(b) != std::string::npos;
-                    };
-                    const float pad_x = 20.0f * scale;
-                    const float pad_top = 10.0f * scale;
-                    const float pad_bottom = 18.0f * scale;
-                    const float split_gap = 14.0f * scale;
-                    const float area_y = m_org.y + pad_top;
-                    const float area_h = body_h - pad_top - pad_bottom;
-                    const float left_w = 270.0f * scale;
-                    const ImVec2 left_min(m_org.x + pad_x, area_y);
-                    const ImVec2 left_max(left_min.x + left_w, area_y + area_h);
-                    const ImVec2 right_min(left_max.x + split_gap, area_y);
-                    const ImVec2 right_max(m_org.x + main_w - pad_x, area_y + area_h);
-                    const float head_h = 34.0f * scale;
-
-                    bool has_selected = false;
-                    RemoteSpy::RemoteInfo selected;
-                    for (const auto& r : spy_remotes)
-                        if (static_cast<int>(r.id) == spy_selected_remote)
-                        {
-                            selected = r;
-                            has_selected = true;
-                            break;
-                        }
-
-                    // ── Left: REMOTES ──
-                    blaze_panel_card(mdl, left_min, left_max, scale);
-                    blaze_panel_head(mdl, left_min, left_max, "REMOTES", scale, 34.0f);
-                    {
-                        char cb[24];
-                        snprintf(cb, sizeof(cb), "%d", static_cast<int>(spy_remotes.size()));
-                        const float csz = 14.0f * scale;
-                        const ImVec2 cts = GetFont()->CalcTextSizeA(csz, FLT_MAX, 0.0f, cb);
-                        const float cw = cts.x + 14.0f * scale;
-                        const float chh = 20.0f * scale;
-                        const ImVec2 cp(left_max.x - 10.0f * scale - cw, left_min.y + (head_h - chh) * 0.5f);
-                        mdl->AddRectFilled(cp, ImVec2(cp.x + cw, cp.y + chh), kAccentSoft, 6.0f * scale);
-                        mdl->AddText(GetFont(), csz, ImVec2(cp.x + 7.0f * scale, cp.y + (chh - cts.y) * 0.5f),
-                                     kAccentLight, cb);
-                    }
-                    SetCursorScreenPos(ImVec2(left_min.x, left_min.y + head_h));
-                    PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-                    PushStyleVar(ImGuiStyleVar_ScrollbarSize, 6.0f * scale);
-                    PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-                    if (BeginChild("##rspy_left", ImVec2(left_w, area_h - head_h), false))
-                    {
-                        ImDrawList* ldl = GetWindowDrawList();
-                        const ImVec2 l_org = GetWindowPos();
-                        ImFont* rf = blaze_reg_font();
-                        const float item_h = 50.0f * scale;
-                        const float item_w = left_w - 14.0f * scale;
-                        float y = l_org.y + 4.0f * scale - GetScrollY();
-                        // "All remotes" entry
-                        {
-                            const ImVec2 imin(l_org.x + 7.0f * scale, y + 3.0f * scale);
-                            const ImVec2 imax(imin.x + item_w, imin.y + item_h);
-                            SetCursorScreenPos(imin);
-                            const bool clicked = InvisibleButton("##rspy_remote_all", ImVec2(item_w, item_h));
-                            const bool hov = IsItemHovered();
-                            const bool sel = spy_selected_remote == 0;
-                            if (sel)
-                            {
-                                ldl->AddRectFilled(imin, imax, kBgActive, 9.0f * scale);
-                                ldl->AddRectFilled(ImVec2(l_org.x + 0.0f, imin.y + 10.0f * scale),
-                                                   ImVec2(l_org.x + 3.0f * scale, imax.y - 10.0f * scale), kAccent,
-                                                   2.0f * scale);
-                            }
-                            else if (hov)
-                                ldl->AddRectFilled(imin, imax, kBgHover, 9.0f * scale);
-                            const float tx = imin.x + 11.0f * scale;
-                            ldl->AddText(ImVec2(tx, imin.y + 8.0f * scale), kTextPrimary, "All remotes");
-                            ldl->AddText(rf, 14.0f * scale, ImVec2(tx, imin.y + 28.0f * scale), kTextMuted,
-                                         "Every captured remote call");
-                            if (clicked)
-                                spy_selected_remote = 0;
-                            y += item_h + 6.0f * scale;
-                        }
-                        for (const auto& r : spy_remotes)
-                        {
-                            if (spy_filter[0] && !contains(r.name, spy_filter) && !contains(r.class_name, spy_filter))
-                                continue;
-                            const ImVec2 imin(l_org.x + 7.0f * scale, y + 3.0f * scale);
-                            const ImVec2 imax(imin.x + item_w, imin.y + item_h);
-                            char rid[48];
-                            snprintf(rid, sizeof(rid), "##rspy_remote_%llu", static_cast<unsigned long long>(r.id));
-                            SetCursorScreenPos(imin);
-                            const bool clicked = InvisibleButton(rid, ImVec2(item_w, item_h));
-                            const bool hov = IsItemHovered();
-                            const bool sel = spy_selected_remote == static_cast<int>(r.id);
-                            if (sel)
-                            {
-                                ldl->AddRectFilled(imin, imax, kBgActive, 9.0f * scale);
-                                ldl->AddRectFilled(ImVec2(l_org.x + 0.0f, imin.y + 10.0f * scale),
-                                                   ImVec2(l_org.x + 3.0f * scale, imax.y - 10.0f * scale), kAccent,
-                                                   2.0f * scale);
-                            }
-                            else if (hov)
-                                ldl->AddRectFilled(imin, imax, kBgHover, 9.0f * scale);
-                            const float tx = imin.x + 11.0f * scale;
-                            const float tw = item_w - 22.0f * scale;
-                            ldl->PushClipRect(ImVec2(tx, imin.y + 4.0f * scale),
-                                              ImVec2(tx + tw, imin.y + 26.0f * scale), true);
-                            ldl->AddText(ImVec2(tx, imin.y + 8.0f * scale), kTextPrimary,
-                                         r.name.empty() ? "(unnamed)" : r.name.c_str());
-                            ldl->PopClipRect();
-                            char sub[192];
-                            snprintf(sub, sizeof(sub), "%s · %llu calls", r.class_name.c_str(),
-                                     static_cast<unsigned long long>(r.calls));
-                            ldl->PushClipRect(ImVec2(tx, imin.y + 26.0f * scale),
-                                              ImVec2(tx + tw, imin.y + 44.0f * scale), true);
-                            ldl->AddText(rf, 14.0f * scale, ImVec2(tx, imin.y + 28.0f * scale), kTextMuted, sub);
-                            ldl->PopClipRect();
-                            if (clicked)
-                                spy_selected_remote = static_cast<int>(r.id);
-                            if (hov)
-                                SetTooltip("%s [%s]\naddress=%p", r.name.c_str(), r.class_name.c_str(),
-                                           reinterpret_cast<void*>(r.address));
-                            y += item_h + 6.0f * scale;
-                        }
-                        if (spy_remotes.empty())
-                        {
-                            const float hint_y = l_org.y + 4.0f * scale + item_h + 6.0f * scale + 14.0f * scale;
-                            ldl->AddText(rf, 13.5f * scale, ImVec2(l_org.x + 14.0f * scale, hint_y), kTextMuted,
-                                         RemoteSpy::IsEnabled() ? "No remotes captured yet."
-                                                               : "Remote Spy is off. Click 'Enable spy' above.");
-                        }
-                        SetCursorScreenPos(ImVec2(l_org.x, y + 4.0f * scale));
-                        Dummy(ImVec2(1.0f, 1.0f));
-                    }
-                    EndChild();
-                    PopStyleColor();
-                    PopStyleVar(2);
-
-                    // ── Right: selected remote, table, fixed detail bar ──
-                    blaze_panel_card(mdl, right_min, right_max, scale);
-                    const float rhead_h = 40.0f * scale;
-                    const float rw = right_max.x - right_min.x;
-                    mdl->AddRectFilled(right_min, ImVec2(right_max.x, right_min.y + rhead_h), kPanelHeadBg,
-                                       12.0f * scale, ImDrawFlags_RoundCornersTop);
-                    mdl->AddLine(ImVec2(right_min.x + 1.0f * scale, right_min.y + rhead_h - 0.5f),
-                                 ImVec2(right_max.x - 1.0f * scale, right_min.y + rhead_h - 0.5f), kRowLine, 1.0f);
-                    {
-                        const char* nm = has_selected ? (selected.name.empty() ? "(unnamed)" : selected.name.c_str())
-                                                      : "Select a remote";
-                        const float nm_sz = 14.0f * scale;
-                        const float nth = GetFont()->CalcTextSizeA(nm_sz, FLT_MAX, 0.0f, nm).y;
-                        mdl->AddText(GetFont(), nm_sz,
-                                     ImVec2(right_min.x + 12.0f * scale, right_min.y + (rhead_h - nth) * 0.5f),
-                                     kTextPrimary, nm);
-                        const float nm_w = GetFont()->CalcTextSizeA(nm_sz, FLT_MAX, 0.0f, nm).x;
-                        const char* cls = has_selected ? selected.class_name.c_str() : "RemoteEvent";
-                        blaze_badge(mdl,
-                                    ImVec2(right_min.x + 12.0f * scale + nm_w + 8.0f * scale,
-                                           right_min.y + (rhead_h - 17.0f * scale) * 0.5f),
-                                    cls, kTextMuted, IM_COL32(0x28, 0x2A, 0x34, 255), scale);
-                        const char* bl = !has_selected ? "Block" : (selected.blocked ? "Unblock" : "Block");
-                        const char* ig = !has_selected ? "Ignore" : (selected.ignored ? "Unignore" : "Ignore");
-                        const float ig_w = blaze_pill_width(ig, scale);
-                        const float bl_w = blaze_pill_width(bl, scale);
-                        const float ig_x = right_max.x - 12.0f * scale - ig_w;
-                        const float bl_x = ig_x - 6.0f * scale - bl_w;
-                        const float py = right_min.y + (rhead_h - 26.0f * scale) * 0.5f;
-                        SetCursorScreenPos(ImVec2(bl_x, py));
-                        if (blaze_dd_pill("##rspy_block", bl, scale, has_selected && selected.blocked, 26.0f,
-                                          has_selected))
-                            RemoteSpy::SetRemoteBlocked(selected.id, !selected.blocked);
-                        SetCursorScreenPos(ImVec2(ig_x, py));
-                        if (blaze_dd_pill("##rspy_ignore", ig, scale, has_selected && selected.ignored, 26.0f,
-                                          has_selected))
-                            RemoteSpy::SetRemoteIgnored(selected.id, !selected.ignored);
-                    }
-
-                    const float thead_h = 32.0f * scale;
-                    const float detail_h = 56.0f * scale;
-                    const float table_top = right_min.y + rhead_h;
-                    const ImVec2 th_min(right_min.x + 1.0f * scale, table_top);
-                    const ImVec2 th_max(right_max.x - 1.0f * scale, table_top + thead_h);
-                    mdl->AddRectFilled(th_min, th_max, IM_COL32(32, 33, 41, 204));
-                    mdl->AddLine(ImVec2(th_min.x, th_max.y - 0.5f), ImVec2(th_max.x, th_max.y - 0.5f), kBorder, 1.0f);
-                    const float cell_pad = 12.0f * scale;
-                    const float col_gap = 8.0f * scale;
-                    const float col_time = 64.0f * scale;
-                    const float col_dir = 38.0f * scale;
-                    const float col_method = 90.0f * scale;
-                    const float col_origin = 68.0f * scale;
-                    const float inner_rw = rw - 2.0f * scale;
-                    const float col_args =
-                        ImMax(40.0f * scale,
-                              inner_rw - cell_pad * 2.0f - col_time - col_dir - col_method - col_origin -
-                                  col_gap * 4.0f);
-                    float col_x[5];
-                    col_x[0] = th_min.x + cell_pad;
-                    col_x[1] = col_x[0] + col_time + col_gap;
-                    col_x[2] = col_x[1] + col_dir + col_gap;
-                    col_x[3] = col_x[2] + col_method + col_gap;
-                    col_x[4] = col_x[3] + col_args + col_gap;
-                    const float col_w[5] = {col_time, col_dir, col_method, col_args, col_origin};
-                    static const char* const kSpyCols[5] = {"Time", "Dir", "Method", "Arguments", "Origin"};
-                    for (int ci = 0; ci < 5; ++ci)
-                    {
-                        const float hsz = 13.5f * scale;
-                        const float hth = GetFont()->CalcTextSizeA(hsz, FLT_MAX, 0.0f, kSpyCols[ci]).y;
-                        mdl->PushClipRect(ImVec2(col_x[ci], th_min.y),
-                                          ImVec2(col_x[ci] + col_w[ci], th_max.y), true);
-                        mdl->AddText(GetFont(), hsz,
-                                     ImVec2(col_x[ci], th_min.y + (thead_h - hth) * 0.5f), kTextMuted, kSpyCols[ci]);
-                        mdl->PopClipRect();
-                    }
-
-                    const float body_top = table_top + thead_h;
-                    const float body_bottom = right_max.y - detail_h;
-                    SetCursorScreenPos(ImVec2(th_min.x, body_top));
-                    PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-                    PushStyleVar(ImGuiStyleVar_ScrollbarSize, 6.0f * scale);
-                    PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-                    if (BeginChild("##rspy_table_body", ImVec2(inner_rw, ImMax(20.0f * scale, body_bottom - body_top)),
-                                   false))
-                    {
-                        ImDrawList* tdl = GetWindowDrawList();
-                        const ImVec2 t_org = GetWindowPos();
-                        ImFont* mono = blaze_mono_font();
-                        const float row_sz = 13.5f * scale;
-                        const float row_h = 31.0f * scale;
-                        const float cell_sz = 14.0f * scale;
-                        float y = t_org.y + 1.0f * scale - GetScrollY();
-                        int row_count = 0;
-                        for (const auto& c : spy_calls)
-                        {
-                            if (has_selected && c.remote_id != selected.id)
-                                continue;
-                            if (spy_direction == 1 && !c.outgoing)
-                                continue;
-                            if (spy_direction == 2 && c.outgoing)
-                                continue;
-                            if (spy_filter[0] && !contains(c.args, spy_filter) && !contains(c.method, spy_filter) &&
-                                !contains(c.remote_name, spy_filter))
-                                continue;
-                            ++row_count;
-                            const ImVec2 rmin(t_org.x, y);
-                            const ImVec2 rmax(t_org.x + inner_rw, y + row_h);
-                            char rid[48];
-                            snprintf(rid, sizeof(rid), "##rspy_call_%llu", static_cast<unsigned long long>(c.id));
-                            SetCursorScreenPos(rmin);
-                            const bool clicked = InvisibleButton(rid, ImVec2(inner_rw, row_h));
-                            const bool hov = IsItemHovered();
-                            const bool sel = spy_selected_call == c.id;
-                            if (sel)
-                                tdl->AddRectFilled(rmin, rmax, kBgActive);
-                            else if (hov)
-                                tdl->AddRectFilled(rmin, rmax, kBgHover);
-                            char time_buf[32];
-                            snprintf(time_buf, sizeof(time_buf), "%llums",
-                                     static_cast<unsigned long long>(c.tick % 1000000));
-                            auto cell = [&](int idx, const char* text, ImU32 col)
-                            {
-                                tdl->PushClipRect(ImVec2(col_x[idx], y),
-                                                  ImVec2(col_x[idx] + col_w[idx] - 4.0f * scale, y + row_h), true);
-                                tdl->AddText(mono, cell_sz,
-                                             ImVec2(col_x[idx], y + (row_h - cell_sz * 1.35f) * 0.5f), col, text);
-                                tdl->PopClipRect();
-                            };
-                            cell(0, time_buf, kTextDim);
-                            if (c.blocked)
-                                cell(1, "BLOCK", kBlazeDanger);
-                            else if (c.outgoing)
-                                cell(1, "OUT", kAccentLight);
-                            else
-                                cell(1, "IN", kBlazeTeal);
-                            cell(2, c.method.c_str(), kTextPrimary);
-                            cell(3, c.args.c_str(), kTextSecondary);
-                            cell(4, c.origin.c_str(), kTextMuted);
-                            tdl->AddLine(ImVec2(rmin.x, rmax.y - 0.5f), ImVec2(rmax.x, rmax.y - 0.5f), kRowLine, 1.0f);
-                            if (clicked)
-                                spy_selected_call = c.id;
-                            y += row_h;
-                        }
-                        if (row_count == 0)
-                        {
-                            ImFont* rf = blaze_reg_font();
-                            tdl->AddText(rf, 13.5f * scale,
-                                         ImVec2(t_org.x + 14.0f * scale, t_org.y + 14.0f * scale), kTextMuted,
-                                         !RemoteSpy::IsEnabled()
-                                             ? "Remote Spy is disabled. Click 'Enable spy' in the header to enable it."
-                                             : (spy_calls.empty() ? "Waiting for remote calls..."
-                                                                  : "No calls match the current filter."));
-                        }
-                        SetCursorScreenPos(ImVec2(t_org.x, y + 4.0f * scale));
-                        Dummy(ImVec2(1.0f, 1.0f));
-                    }
-                    EndChild();
-                    PopStyleColor();
-                    PopStyleVar(2);
-
-                    // Fixed detail bar (56h) under the table.
-                    const RemoteSpy::CallInfo* sel_call = nullptr;
-                    for (const auto& c : spy_calls)
-                        if (c.id == spy_selected_call)
-                        {
-                            sel_call = &c;
-                            break;
-                        }
-                    const ImVec2 db_min(th_min.x, body_bottom);
-                    const ImVec2 db_max(th_max.x, right_max.y - 1.0f * scale);
-                    mdl->AddRectFilled(db_min, db_max, with_alpha(kInputBg, 0.9f), 12.0f * scale,
-                                       ImDrawFlags_RoundCornersBottom);
-                    mdl->AddLine(ImVec2(db_min.x, db_min.y + 0.5f), ImVec2(db_max.x, db_min.y + 0.5f), kBorder, 1.0f);
-                    {
-                        std::string generated;
-                        if (sel_call)
-                            generated = RemoteSpy::GenerateCode(*sel_call);
-                        std::string detail = sel_call ? generated : std::string("Select a call to inspect and copy");
-                        for (char& ch : detail)
-                            if (ch == '\n' || ch == '\r')
-                                ch = ' ';
-                        const float btn_h = 30.0f * scale;
-                        const float btn_y = db_min.y + (detail_h - btn_h) * 0.5f;
-                        const float exec_w = blaze_btn_width("Execute", scale, ICON_PLAY);
-                        const float copy_code_w = blaze_btn_width("Copy code", scale, ICON_COPY);
-                        const float copy_call_w = blaze_btn_width("Copy call", scale, ICON_COPY);
-                        float bx = db_max.x - 12.0f * scale;
-                        bx -= copy_call_w;
-                        const float x_copy_call = bx;
-                        bx -= 8.0f * scale + copy_code_w;
-                        const float x_copy_code = bx;
-                        bx -= 8.0f * scale + exec_w;
-                        const float x_exec = bx;
-                        SetCursorScreenPos(ImVec2(x_exec, btn_y));
-                        if (blaze_btn("##rspy_exec", "Execute", btn_h, scale, blaze_btn_kind::normal, ICON_PLAY,
-                                      sel_call != nullptr) &&
-                            sel_call)
-                            RemoteSpy::RequestExecute(generated);
-                        SetCursorScreenPos(ImVec2(x_copy_code, btn_y));
-                        if (blaze_btn("##rspy_copy_code", "Copy code", btn_h, scale, blaze_btn_kind::normal, ICON_COPY,
-                                      sel_call != nullptr) &&
-                            sel_call)
-                            SetClipboardText(generated.c_str());
-                        SetCursorScreenPos(ImVec2(x_copy_call, btn_y));
-                        if (blaze_btn("##rspy_copy_call", "Copy call", btn_h, scale, blaze_btn_kind::normal, ICON_COPY,
-                                      sel_call != nullptr) &&
-                            sel_call)
-                            SetClipboardText(RemoteSpy::FormatCallForCopy(*sel_call).c_str());
-                        ImFont* mono = blaze_mono_font();
-                        const float dsz = 13.5f * scale;
-                        const float dth = mono->CalcTextSizeA(dsz, FLT_MAX, 0.0f, detail.c_str()).y;
-                        mdl->PushClipRect(ImVec2(db_min.x + 12.0f * scale, db_min.y),
-                                          ImVec2(x_exec - 10.0f * scale, db_max.y), true);
-                        mdl->AddText(mono, dsz,
-                                     ImVec2(db_min.x + 12.0f * scale, db_min.y + (detail_h - dth) * 0.5f),
-                                     sel_call ? kTextSecondary : kTextMuted, detail.c_str());
-                        mdl->PopClipRect();
-                    }
-                }
-                else if (active_view == 5)
-                {
-                    static std::string selected_path = "game";
-                    static std::unordered_set<std::string> expanded_paths = {"game"};
-                    static std::string last_click_path;
-                    static double last_click_time = -1000.0;
-                    static std::string last_tool_sync_path;
-                    static uint64_t last_tool_pick_seen = 0;
-                    static bool scroll_to_selected_pending = false;
-                    // Visible-row cache: rebuilding rows and scanning every node
-                    // for the selection on every frame made snapshot refresh hitch.
-                    static std::vector<int> cached_rows;
-                    static uint64_t cached_rows_gen = ~0ULL;
-                    static uint64_t cached_expanded_version = 0;
-                    static uint64_t expanded_version = 0;
-                    static std::string cached_filter;
-                    static uint64_t selected_check_gen = 0;
-                    // Docked properties pane, opened by double-clicking a row.
-                    static bool props_open = true;
-                    static std::string props_path;
-                    static int props_node = -1;
-                    static uint64_t props_gen_seen = 0;
-                    static char props_filter[64] = {};
-                    static std::unordered_map<std::string, std::string> props_buffers;
-                    static std::unordered_map<std::string, bool> props_bool_overrides;
-                    static std::string props_active_key;
-                    static std::string props_focus_key;
-                    // ImGui color picker popup for Color3 values.
-                    static bool props_color_request = false;
-                    static std::string props_color_name;
-                    static std::string props_color_path;
-                    static uint64_t props_color_gen = 0;
-                    static int props_color_node = -1;
-                    static float props_color_value[3] = {1.0f, 1.0f, 1.0f};
-                    static uint64_t props_bool_tick = 0;
-                    static uint64_t props_seen_serial = 0;
-                    static uint64_t props_force_seen = 0;
-                    static std::unordered_set<std::string> props_collapsed;
-
-                    ImDrawList* xdl = mdl;
-                    const ImVec2 x_org = m_org;
-                    const float pad = 16.0f * scale;
-                    const float bar_h = 58.0f * scale;
-                    auto snapshot = tree_get_snapshot();
-                    const uint64_t now_tick = GetTickCount64();
-
-                    if (snapshot && snapshot->valid && !selected_path.empty() &&
-                        snapshot->generation != selected_check_gen)
-                    {
-                        selected_check_gen = snapshot->generation;
-                        bool selected_exists = false;
-                        for (const auto& node : snapshot->nodes)
-                            if (node.path == selected_path)
-                            {
-                                selected_exists = true;
-                                break;
-                            }
-                        if (!selected_exists)
-                            selected_path = snapshot->nodes.empty() ? "" : snapshot->nodes[0].path;
-                    }
-
-                    if (snapshot && snapshot->valid)
-                    {
-                        std::string picked_full;
-                        uint64_t picked_id = 0;
-                        uint64_t pick_serial = 0;
-                        {
-                            std::lock_guard<std::mutex> lock(g_tool_pick_mutex);
-                            pick_serial = g_tool_pick_serial;
-                            if (pick_serial != last_tool_pick_seen)
-                            {
-                                picked_full = g_tool_pick_full_name;
-                                picked_id = g_tool_pick_instance_id;
-                            }
-                        }
-                        if (pick_serial != last_tool_pick_seen)
-                        {
-                            last_tool_pick_seen = pick_serial;
-                            if (picked_id != 0 || !picked_full.empty())
-                            {
-                                const int found_idx = picked_id != 0 ? tree_find_by_instance_id(*snapshot, picked_id)
-                                                                     : tree_find_by_full_name(*snapshot, picked_full);
-                                if (found_idx >= 0)
-                                {
-                                    selected_path = snapshot->nodes[found_idx].path;
-                                    int cur = snapshot->nodes[found_idx].parent;
-                                    while (cur > 0 && cur < static_cast<int>(snapshot->nodes.size()))
-                                    {
-                                        expanded_paths.insert(snapshot->nodes[cur].path);
-                                        cur = snapshot->nodes[cur].parent;
-                                    }
-                                    expanded_paths.insert("game");
-                                    expanded_version++;
-                                    last_tool_sync_path = selected_path;
-                                    explorer_filter[0] = '\0';
-                                    scroll_to_selected_pending = true;
-                                }
-                            }
-                        }
-                        if (!selected_path.empty() && !g_tool_select_pending.load(std::memory_order_acquire) &&
-                            (last_tool_sync_path != selected_path || g_tool_select_failed.exchange(false)))
-                        {
-                            int sel_idx = -1;
-                            for (int i = 0; i < static_cast<int>(snapshot->nodes.size()); ++i)
-                                if (snapshot->nodes[i].path == selected_path)
-                                {
-                                    sel_idx = i;
-                                    break;
-                                }
-                            if (sel_idx >= 0)
-                            {
-                                last_tool_sync_path = selected_path;
-                                {
-                                    std::lock_guard<std::mutex> lock(g_tool_state_mutex);
-                                    g_tool_state.has_target = false;
-                                }
-                                tool_queue_select_tree(snapshot->generation, sel_idx);
-                            }
-                        }
-                    }
-
-                    // BlazeUI split layout: DATAMODEL card + Properties card (actions live in the header).
-                    const float pad_x = 20.0f * scale;
-                    const float pad_top = 10.0f * scale;
-                    const float pad_bottom = 18.0f * scale;
-                    const float split_gap = 14.0f * scale;
-                    const float area_y = x_org.y + pad_top;
-                    const float area_h = body_h - pad_top - pad_bottom;
-                    const float props_w = props_open ? 320.0f * scale : 0.0f;
-                    const float tree_w = main_w - pad_x * 2.0f - (props_open ? props_w + split_gap : 0.0f);
-                    const float tree_x = x_org.x + pad_x;
-                    const float props_x = tree_x + tree_w + split_gap;
-                    const float xhead_h = 34.0f * scale;
-                    const float xtree_body_h = area_h - xhead_h;
-                    if (snapshot && snapshot->valid && !snapshot->nodes.empty() &&
-                        (cached_rows_gen != snapshot->generation || cached_expanded_version != expanded_version ||
-                         cached_filter != explorer_filter))
-                    {
-                        cached_rows.clear();
-                        std::vector<int>& rows = cached_rows;
-                        const int total = static_cast<int>(snapshot->nodes.size());
-                        if (explorer_filter[0])
-                        {
-                            std::vector<char> visible(total, 0);
-                            for (int i = 0; i < total; ++i)
-                            {
-                                if (!tree_matches_filter(snapshot->nodes[i], explorer_filter))
-                                    continue;
-                                int cur = i;
-                                while (cur >= 0)
-                                {
-                                    visible[cur] = 1;
-                                    cur = snapshot->nodes[cur].parent;
-                                }
-                            }
-                            std::function<void(int)> collect = [&](int idx)
-                            {
-                                if (!visible[idx])
-                                    return;
-                                rows.push_back(idx);
-                                for (int child : snapshot->nodes[idx].children)
-                                    collect(child);
-                            };
-                            collect(0);
-                        }
-                        else
-                        {
-                            std::function<void(int)> collect = [&](int idx)
-                            {
-                                rows.push_back(idx);
-                                if (expanded_paths.find(snapshot->nodes[idx].path) == expanded_paths.end())
-                                    return;
-                                for (int child : snapshot->nodes[idx].children)
-                                    collect(child);
-                            };
-                            collect(0);
-                        }
-                        cached_rows_gen = snapshot->generation;
-                        cached_expanded_version = expanded_version;
-                        cached_filter = explorer_filter;
-                    }
-                    const std::vector<int>& rows = cached_rows;
-
-                    // Tree pane card: DATAMODEL panel head + live node count chip.
-                    blaze_panel_card(xdl, ImVec2(tree_x, area_y), ImVec2(tree_x + tree_w, area_y + area_h), scale);
-                    blaze_panel_head(xdl, ImVec2(tree_x, area_y), ImVec2(tree_x + tree_w, area_y + area_h), "DATAMODEL",
-                                     scale, 34.0f);
-                    if (snapshot && snapshot->valid)
-                    {
-                        const std::string cnt = tree_format_count(snapshot->nodes.size());
-                        const float csz = 14.0f * scale;
-                        const ImVec2 cts = GetFont()->CalcTextSizeA(csz, FLT_MAX, 0.0f, cnt.c_str());
-                        const float cw = cts.x + 14.0f * scale;
-                        const float chh = 20.0f * scale;
-                        const ImVec2 cp(tree_x + tree_w - 10.0f * scale - cw, area_y + (xhead_h - chh) * 0.5f);
-                        xdl->AddRectFilled(cp, ImVec2(cp.x + cw, cp.y + chh), kAccentSoft, 6.0f * scale);
-                        xdl->AddText(GetFont(), csz, ImVec2(cp.x + 7.0f * scale, cp.y + (chh - cts.y) * 0.5f),
-                                     kAccentLight, cnt.c_str());
-                    }
-                    SetCursorScreenPos(ImVec2(tree_x, area_y + xhead_h));
-                    PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-                    PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-                    PushStyleVar(ImGuiStyleVar_ScrollbarSize, 6.0f * scale);
-                    PushFont(explorer_body_font());
-                    if (BeginChild("##explorer_tree", ImVec2(tree_w, xtree_body_h), false))
-                    {
-                        ImDrawList* tdl = GetWindowDrawList();
-                        const ImVec2 t_org = GetWindowPos();
-                        if (!snapshot)
-                        {
-                            const char* msg = "Loading DataModel...";
-                            const ImVec2 msz = CalcTextSize(msg);
-                            tdl->AddText(ImVec2(t_org.x + (tree_w - msz.x) * 0.5f, t_org.y + (xtree_body_h - msz.y) * 0.5f),
-                                         kTextSecondary, msg);
-                        }
-                        else if (!snapshot->valid)
-                        {
-                            const std::string msg =
-                                snapshot->error.empty() ? "Explorer snapshot failed" : snapshot->error;
-                            tdl->AddText(ImVec2(t_org.x + 16.0f * scale, t_org.y + 20.0f * scale), kTextSecondary,
-                                         msg.c_str());
-                        }
-                        else if (rows.empty())
-                        {
-                            const char* msg = explorer_filter[0] ? "No matching instances" : "No instances found";
-                            const ImVec2 msz = CalcTextSize(msg);
-                            tdl->AddText(ImVec2(t_org.x + (tree_w - msz.x) * 0.5f, t_org.y + (xtree_body_h - msz.y) * 0.5f),
-                                         kTextSecondary, msg);
-                        }
-                        else
-                        {
-                            // Flat Studio-style rows flush to the pane edges; pane
-                            // background stays the panel's own (transparent child).
-                            const float row_h = 29.0f * scale;
-                            if (scroll_to_selected_pending)
-                            {
-                                int target_row = -1;
-                                for (size_t ri = 0; ri < rows.size(); ++ri)
-                                    if (snapshot->nodes[rows[ri]].path == selected_path)
-                                    {
-                                        target_row = static_cast<int>(ri);
-                                        break;
-                                    }
-                                if (target_row >= 0)
-                                {
-                                    const float target_y = 6.0f * scale + target_row * row_h;
-                                    const float desired = ImMax(0.0f, target_y - (xtree_body_h - row_h) * 0.5f);
-                                    SetScrollY(desired);
-                                }
-                                scroll_to_selected_pending = false;
-                            }
-                            const float scroll_y = GetScrollY();
-                            float y = t_org.y + 6.0f * scale - scroll_y;
-                            const float row_x = tree_x + 6.0f * scale;
-                            const float row_w = tree_w - 12.0f * scale;
-                            for (int idx : rows)
-                            {
-                                const tree_node_t& node = snapshot->nodes[idx];
-                                const bool has_children = !node.children.empty() || node.truncated;
-                                const bool selected = selected_path == node.path;
-                                const ImVec2 rmin(row_x, y);
-                                const ImVec2 rmax(row_x + row_w, y + row_h);
-                                const float row_cy = y + row_h * 0.5f;
-                                const float indent = ImMin(node.depth, 10) * 15.0f * scale;
-                                const float arrow_cx = rmin.x + 18.0f * scale + indent;
-                                const ImVec2 arrow_btn_pos(arrow_cx - 14.0f * scale, row_cy - 14.0f * scale);
-
-                                PushID(idx);
-                                bool arrow_clicked = false;
-                                bool arrow_hovered = false;
-                                if (has_children)
-                                {
-                                    SetCursorScreenPos(arrow_btn_pos);
-                                    PushID("##expander");
-                                    arrow_clicked =
-                                        InvisibleButton("##expander_btn", ImVec2(28.0f * scale, 28.0f * scale));
-                                    arrow_hovered = IsItemHovered();
-                                    PopID();
-                                    if (arrow_clicked)
-                                    {
-                                        if (expanded_paths.find(node.path) == expanded_paths.end())
-                                            expanded_paths.insert(node.path);
-                                        else
-                                            expanded_paths.erase(node.path);
-                                        expanded_version++;
-                                    }
-                                }
-                                const bool expanded =
-                                    explorer_filter[0] || expanded_paths.find(node.path) != expanded_paths.end();
-
-                                SetCursorScreenPos(ImVec2(row_x, y));
-                                const bool clicked = InvisibleButton("##explorer_row", ImVec2(row_w, row_h));
-                                const bool hovered = IsItemHovered() || arrow_hovered;
-                                if (IsItemClicked(ImGuiMouseButton_Right))
-                                    selected_path = node.path;
-                                explorer_context_menu(node, scale, selected_path, snapshot->generation, idx);
-
-                                if (selected)
-                                {
-                                    tdl->AddRectFilled(rmin, rmax, kBgActive, 7.0f * scale);
-                                    tdl->AddRectFilled(ImVec2(rmin.x, rmin.y + 7.0f * scale),
-                                                       ImVec2(rmin.x + 3.0f * scale, rmax.y - 7.0f * scale), kAccent,
-                                                       2.0f * scale);
-                                }
-                                else if (hovered)
-                                    tdl->AddRectFilled(rmin, rmax, kBgHover, 7.0f * scale);
-
-                                if (has_children)
-                                {
-                                    if (arrow_hovered)
-                                        tdl->AddRectFilled(ImVec2(arrow_cx - 13.0f * scale, row_cy - 13.0f * scale),
-                                                           ImVec2(arrow_cx + 13.0f * scale, row_cy + 13.0f * scale),
-                                                           IM_COL32(255, 255, 255, 16), 6.0f * scale);
-                                    const ImU32 arrow_col = (selected || arrow_hovered) ? kTextPrimary : kTextSecondary;
-                                    const float as = 5.5f * scale;
-                                    const float stroke = 2.0f * scale;
-                                    if (expanded)
-                                    {
-                                        tdl->AddLine(ImVec2(arrow_cx - as, row_cy - as * 0.50f),
-                                                     ImVec2(arrow_cx, row_cy + as * 0.55f), arrow_col, stroke);
-                                        tdl->AddLine(ImVec2(arrow_cx, row_cy + as * 0.55f),
-                                                     ImVec2(arrow_cx + as, row_cy - as * 0.50f), arrow_col, stroke);
-                                    }
-                                    else
-                                    {
-                                        tdl->AddLine(ImVec2(arrow_cx - as * 0.55f, row_cy - as),
-                                                     ImVec2(arrow_cx + as * 0.50f, row_cy), arrow_col, stroke);
-                                        tdl->AddLine(ImVec2(arrow_cx + as * 0.50f, row_cy),
-                                                     ImVec2(arrow_cx - as * 0.55f, row_cy + as), arrow_col, stroke);
-                                    }
-                                }
-                                const float icon_cx = arrow_cx + 17.0f * scale;
-                                draw_tree_icon(tdl, ImVec2(icon_cx, row_cy), 20.0f * scale, node.class_name, scale);
-                                const float name_x = icon_cx + 15.0f * scale;
-                                tdl->PushClipRect(ImVec2(name_x, rmin.y), ImVec2(rmax.x - 10.0f * scale, rmax.y), true);
-                                tdl->AddText(ImVec2(name_x, y + (row_h - GetFontSize()) * 0.5f),
-                                             selected ? kTextPrimary : kTextSecondary, node.name.c_str());
-                                tdl->PopClipRect();
-
-                                if (clicked)
-                                {
-                                    const double now_click = GetTime();
-                                    const bool is_double_click =
-                                        last_click_path == node.path && (now_click - last_click_time) < 0.35;
-                                    if (is_double_click)
-                                    {
-                                        last_click_path.clear();
-                                        last_click_time = -1000.0;
-                                    }
-                                    else
-                                    {
-                                        last_click_path = node.path;
-                                        last_click_time = now_click;
-                                    }
-                                    selected_path = node.path;
-                                    if (is_double_click)
-                                    {
-                                        if (props_path != node.path)
-                                        {
-                                            props_buffers.clear();
-                                            props_bool_overrides.clear();
-                                            props_collapsed.clear();
-                                            props_active_key.clear();
-                                            props_focus_key.clear();
-                                            props_seen_serial = 0;
-                                            props_force_seen = 0;
-                                            props_filter[0] = '\0';
-                                        }
-                                        props_open = true;
-                                        props_path = node.path;
-                                        props_node = idx;
-                                        props_gen_seen = snapshot->generation;
-                                    }
-                                    const bool is_script_dbl = is_double_click && snapshot->valid &&
-                                                               (explorer_is_script_class(node.class_name) ||
-                                                                explorer_is_script_container(node.class_name));
-                                    if (is_script_dbl && explorer_is_script_container(node.class_name))
-                                    {
-                                        expanded_paths.insert(node.path);
-                                        expanded_version++;
-                                    }
-                                    if (is_script_dbl && g_explorer_decompiling.insert(node.path).second)
-                                    {
-                                        const std::string tab_name =
-                                            (node.name.empty() ? node.class_name : node.name) + ".lua";
-                                        explorer_request_decompile(snapshot->generation, idx, node.class_name, tab_name,
-                                                                   node.path, node.lua_path);
-                                    }
-                                }
-                                PopID();
-                                y += row_h;
-                            }
-                            SetCursorScreenPos(ImVec2(tree_x + 10.0f * scale, y + 8.0f * scale));
-                            Dummy(ImVec2(1.0f, 1.0f));
-                        }
-                    }
-                    EndChild();
-                    PopFont();
-                    PopStyleVar(2);
-                    PopStyleColor();
-
-                    if (props_open)
-                    {
-                        // The pane follows the tree selection (Studio-style), so it
-                        // is simply always showing the selected instance.
-                        if (!selected_path.empty() && props_path != selected_path)
-                        {
-                            props_path = selected_path;
-                            props_node = -1;
-                            props_gen_seen = 0;
-                            props_buffers.clear();
-                            props_bool_overrides.clear();
-                            props_collapsed.clear();
-                            props_active_key.clear();
-                            props_focus_key.clear();
-                            props_seen_serial = 0;
-                            props_force_seen = 0;
-                        }
-                        if (snapshot && snapshot->valid && snapshot->generation != props_gen_seen)
-                        {
-                            props_gen_seen = snapshot->generation;
-                            props_node = -1;
-                            for (int i = 0; i < static_cast<int>(snapshot->nodes.size()); ++i)
-                                if (snapshot->nodes[i].path == props_path)
-                                {
-                                    props_node = i;
-                                    break;
-                                }
-                            if (props_node < 0)
-                                props_open = false;
-                        }
-                        const tree_node_t* pnode = (props_open && snapshot && snapshot->valid && props_node >= 0 &&
-                                                    props_node < static_cast<int>(snapshot->nodes.size()))
-                                                       ? &snapshot->nodes[props_node]
-                                                       : nullptr;
-                        if (props_open && !pnode)
-                            props_open = false;
-                        if (props_open && pnode)
-                        {
-                            auto pcached = props_get_snapshot(props_path);
-                            const bool phave_current = pcached && pcached->valid && snapshot->valid &&
-                                                       pcached->generation == snapshot->generation &&
-                                                       pcached->node_id == props_node;
-                            const uint64_t pforce = g_props_force_epoch.load(std::memory_order_relaxed);
-                            if ((!phave_current || props_force_seen != pforce) &&
-                                !g_props_request_pending.load(std::memory_order_acquire))
-                            {
-                                props_force_seen = pforce;
-                                props_request_refresh(snapshot->generation, props_node, props_path);
-                            }
-
-                            const float pane_x = props_x;
-                            const float phead_h = 40.0f * scale;
-                            blaze_panel_card(xdl, ImVec2(pane_x, area_y), ImVec2(pane_x + props_w, area_y + area_h),
-                                             scale);
-                            xdl->AddRectFilled(ImVec2(pane_x, area_y),
-                                               ImVec2(pane_x + props_w, area_y + phead_h), kPanelHeadBg,
-                                               12.0f * scale, ImDrawFlags_RoundCornersTop);
-                            xdl->AddLine(ImVec2(pane_x + 1.0f * scale, area_y + phead_h - 0.5f),
-                                         ImVec2(pane_x + props_w - 1.0f * scale, area_y + phead_h - 0.5f), kRowLine,
-                                         1.0f);
-                            {
-                                const float nsz = 14.0f * scale;
-                                const float nth = GetFont()->CalcTextSizeA(nsz, FLT_MAX, 0.0f, pnode->name.c_str()).y;
-                                const float name_w = props_w - 24.0f * scale - 40.0f * scale;
-                                xdl->PushClipRect(ImVec2(pane_x + 12.0f * scale, area_y),
-                                                  ImVec2(pane_x + 12.0f * scale + name_w, area_y + phead_h), true);
-                                xdl->AddText(GetFont(), nsz,
-                                             ImVec2(pane_x + 12.0f * scale, area_y + (phead_h - nth) * 0.5f),
-                                             kTextPrimary, pnode->name.c_str());
-                                xdl->PopClipRect();
-                                const float nm_w = ImMin(name_w, GetFont()->CalcTextSizeA(nsz, FLT_MAX, 0.0f, pnode->name.c_str()).x);
-                                ImFont* rf = blaze_reg_font();
-                                const float csz = 14.0f * scale;
-                                const std::string cls_txt = "[" + pnode->class_name + "]";
-                                const float cth = rf->CalcTextSizeA(csz, FLT_MAX, 0.0f, cls_txt.c_str()).y;
-                                xdl->AddText(rf, csz,
-                                             ImVec2(pane_x + 12.0f * scale + nm_w + 8.0f * scale,
-                                                    area_y + (phead_h - cth) * 0.5f),
-                                             kTextMuted, cls_txt.c_str());
-                                draw_solar_icon(xdl, ICON_PIN,
-                                                ImVec2(pane_x + props_w - 20.0f * scale,
-                                                       area_y + phead_h * 0.5f),
-                                                14.0f * scale, kTextMuted);
-                            }
-                            SetCursorScreenPos(ImVec2(pane_x, area_y + phead_h));
-                            PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-                            PushFont(explorer_body_font());
-                            if (BeginChild("##explorer_props_pane", ImVec2(props_w, area_h - phead_h), false))
-                            {
-                                ImDrawList* pdl = GetWindowDrawList();
-                                const ImVec2 porg = GetWindowPos();
-                                const ImVec2 psz = GetWindowSize();
-                                const float ppad = 12.0f * scale;
-                                ImFont* pbold = GetIO().Fonts->Fonts.Size > 2 ? GetIO().Fonts->Fonts[2] : GetFont();
-                                (void)pdl;
-                                (void)pbold;
-
-                                // Filter field inside the card.
-                                SetCursorScreenPos(ImVec2(porg.x + ppad, porg.y + 8.0f * scale));
-                                PushStyleVar(ImGuiStyleVar_FrameRounding, 7.0f * scale);
-                                PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f * scale, 5.0f * scale));
-                                PushStyleColor(ImGuiCol_FrameBg, ColorConvertU32ToFloat4(kInputBg));
-                                SetNextItemWidth(psz.x - ppad * 2.0f);
-                                InputTextWithHint("##props_pane_filter", "Filter Properties", props_filter,
-                                                  sizeof(props_filter));
+                                EndChild();
                                 PopStyleColor();
                                 PopStyleVar(2);
+                            }
+                        }
+                    }
+                    else if (active_view == 1)
+                    {
+                        // ── Console (module log_mgr only) ──
+                        const auto log_snapshot = log_mgr.snapshot();
+                        const float pad_x = 20.0f * scale;
+                        const float pad_top = 8.0f * scale;
+                        const float pad_bottom = 18.0f * scale;
+                        const ImVec2 card_min(m_org.x + pad_x, m_org.y + pad_top);
+                        const ImVec2 card_max(m_org.x + main_w - pad_x, m_org.y + body_h - pad_bottom);
+                        blaze_panel_card(mdl, card_min, card_max, scale);
 
-                                const float body_top = porg.y + 48.0f * scale;
-                                SetCursorScreenPos(ImVec2(porg.x, body_top));
-                                PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-                                if (BeginChild("##explorer_props_scroll", ImVec2(psz.x, psz.y - 48.0f * scale), false))
+                        SetCursorScreenPos(card_min);
+                        PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+                        PushStyleVar(ImGuiStyleVar_ScrollbarSize, 6.0f * scale);
+                        PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                        if (BeginChild("##log_scroll", ImVec2(card_max.x - card_min.x, card_max.y - card_min.y), false))
+                        {
+                            ImDrawList* ldl = GetWindowDrawList();
+                            const ImVec2 l_org = GetWindowPos();
+                            ImFont* mono = blaze_mono_font();
+                            ImFont* reg = blaze_reg_font();
+                            const float ts_sz = 13.5f * scale;
+                            const float msg_sz = 14.0f * scale;
+                            const float row_pad_l = 12.0f * scale;
+                            const float ts_w = 150.0f * scale;
+                            const float tag_w = 64.0f * scale;
+                            const float src_w = 112.0f * scale;
+                            const float col_gap = 10.0f * scale;
+                            const float tag_h = 20.0f * scale;
+                            const float msg_off = row_pad_l + ts_w + col_gap + tag_w + col_gap + src_w + col_gap;
+                            const float row_w = card_max.x - card_min.x - 8.0f * scale;
+                            const float wrap_w = ImMax(80.0f * scale, row_w - msg_off - 12.0f * scale);
+                            float y = l_org.y + 2.0f * scale - GetScrollY();
+                            int drawn_rows = 0;
+                            for (const auto& l : *log_snapshot)
+                            {
+                                if (!l.visible)
+                                    continue;
+                                if (log_filter[0] && !contains_icase(l.content, log_filter))
+                                    continue;
+                                if (log_min_level > 0 && static_cast<uint8_t>(l.level) <
+                                                             static_cast<uint8_t>(kBlazeLogThresholds[log_min_level]))
+                                    continue;
+                                ++drawn_rows;
+                                std::string ts;
+                                if (!l.content.empty() && l.content[0] == '[')
                                 {
-                                    ImDrawList* sdl2 = GetWindowDrawList();
-                                    const ImVec2 sorg = GetWindowPos();
-                                    const float sscroll = GetScrollY();
-                                    const float spw = psz.x - ppad * 2.0f;
-                                    float sy = sorg.y + 4.0f * scale - sscroll;
-
-                                    auto props = props_get_snapshot(props_path);
-                                    const bool props_current = props && props->valid && snapshot &&
-                                                               props->generation == snapshot->generation &&
-                                                               props->node_id == props_node &&
-                                                               props->path == props_path;
-                                    const bool props_display = props && props->valid && props->path == props_path;
-                                    if (props_current && props->serial != props_seen_serial)
+                                    const size_t close = l.content.find(']');
+                                    if (close != std::string::npos && close > 1)
+                                        ts = l.content.substr(1, close - 1);
+                                }
+                                const char* tag = "INFO";
+                                ImU32 tag_fg = kAccentLight;
+                                ImU32 tag_bg = kAccentSoft;
+                                switch (l.level)
+                                {
+                                case LogLevel::Trace:
+                                    tag = "TRACE";
+                                    tag_fg = kTextMuted;
+                                    tag_bg = kInputBg;
+                                    break;
+                                case LogLevel::Debug:
+                                    tag = "DEBUG";
+                                    tag_fg = kTextSecondary;
+                                    tag_bg = kInputBg;
+                                    break;
+                                case LogLevel::Info:
+                                    break;
+                                case LogLevel::Warn:
+                                    tag = "WARN";
+                                    tag_fg = kBlazeWarn;
+                                    tag_bg = kBlazeWarnBg;
+                                    break;
+                                case LogLevel::Error:
+                                    tag = "ERROR";
+                                    tag_fg = kBlazeDanger;
+                                    tag_bg = kBlazeErrorBg;
+                                    break;
+                                case LogLevel::Fatal:
+                                    tag = "FATAL";
+                                    tag_fg = kBlazeDanger;
+                                    tag_bg = kBlazeErrorBg;
+                                    break;
+                                default:
+                                    break;
+                                }
+                                std::string text = l.message;
+                                while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+                                    text.pop_back();
+                                const ImVec2 msz = mono->CalcTextSizeA(msg_sz, FLT_MAX, wrap_w, text.c_str());
+                                const float row_h = ImMax(34.0f * scale, msz.y + 14.0f * scale);
+                                const float cy = y + row_h * 0.5f;
+                                if (y + row_h >= l_org.y && y <= l_org.y + (card_max.y - card_min.y))
+                                {
+                                    ldl->PushClipRect(ImVec2(l_org.x + row_pad_l, y),
+                                                      ImVec2(l_org.x + row_pad_l + ts_w - 4.0f * scale, y + row_h),
+                                                      true);
+                                    ldl->AddText(mono, ts_sz, ImVec2(l_org.x + row_pad_l, cy - ts_sz * 0.75f), kTextDim,
+                                                 ts.c_str());
+                                    ldl->PopClipRect();
+                                    const float tag_x = l_org.x + row_pad_l + ts_w + col_gap;
+                                    const ImVec2 tsz = GetFont()->CalcTextSizeA(14.0f * scale, FLT_MAX, 0.0f, tag);
+                                    const float tag_box_w = ImMax(tag_w, tsz.x + 14.0f * scale);
+                                    ldl->AddRectFilled(ImVec2(tag_x, cy - tag_h * 0.5f),
+                                                       ImVec2(tag_x + tag_box_w, cy + tag_h * 0.5f), tag_bg,
+                                                       6.0f * scale);
+                                    ldl->AddText(GetFont(), 14.0f * scale,
+                                                 ImVec2(tag_x + (tag_box_w - tsz.x) * 0.5f, cy - tsz.y * 0.5f), tag_fg,
+                                                 tag);
+                                    if (!l.source.empty())
                                     {
-                                        props_seen_serial = props->serial;
-                                        for (const auto& entry : props->props)
+                                        const float sx2 = l_org.x + row_pad_l + ts_w + col_gap + tag_w + col_gap;
+                                        ldl->PushClipRect(ImVec2(sx2, y), ImVec2(sx2 + src_w - 4.0f * scale, y + row_h),
+                                                          true);
+                                        ldl->AddText(reg, 14.0f * scale, ImVec2(sx2, cy - 7.0f * scale), kTextSecondary,
+                                                     l.source.c_str());
+                                        ldl->PopClipRect();
+                                    }
+                                    ldl->AddText(mono, msg_sz, ImVec2(l_org.x + msg_off, cy - msz.y * 0.5f),
+                                                 kTextSecondary, text.c_str(), nullptr, wrap_w);
+                                }
+                                ldl->AddLine(ImVec2(l_org.x + 12.0f * scale, y + row_h - 0.5f),
+                                             ImVec2(l_org.x + row_w - 12.0f * scale, y + row_h - 0.5f), kRowLine, 1.0f);
+                                y += row_h;
+                            }
+                            if (drawn_rows == 0)
+                            {
+                                const char* empty_text = log_filter[0] || log_min_level > 0
+                                                             ? "No log entries match the filter."
+                                                             : "No log entries yet.";
+                                ldl->AddText(reg, 13.5f * scale,
+                                             ImVec2(l_org.x + 16.0f * scale, l_org.y + 14.0f * scale), kTextMuted,
+                                             empty_text);
+                            }
+                            SetCursorScreenPos(ImVec2(l_org.x, y + 6.0f * scale));
+                            Dummy(ImVec2(1.0f, 1.0f));
+                            if (auto_scroll && GetScrollY() >= GetScrollMaxY() - 14.0f)
+                                SetScrollHereY(1.0f);
+                        }
+                        EndChild();
+                        PopStyleColor();
+                        PopStyleVar(2);
+                    }
+                    else if (active_view == 2)
+                    {
+                        // ── Settings ──
+                        static const char* kSettingsSubtitles[] = {
+                            "Overlay, keybind and diagnostic options",
+                            "FPS cap, AFK rendering and server tools",
+                            "Save place defaults, filters and performance",
+                            "Global and per-place auto-exec scripts",
+                            "Runtime library toggles",
+                            "Emulator flags, console and HWID profile",
+                            "Module updates and unloading",
+                            "Choose which APIs and services are blocked for scripts",
+                            "Version, target build and credits",
+                        };
+                        static const int kSettingsIcons[] = {ICON_SETTINGS, ICON_PULSE, ICON_SAVE,
+                                                             ICON_PLAY,     ICON_CODE,  ICON_PLUG,
+                                                             ICON_REFRESH,  ICON_STOP,  ICON_GLOBE};
+                        const float settings_nav_w = 176.0f * scale;
+                        const float settings_content_w = main_w - settings_nav_w;
+                        constexpr int kSettingsTabCount =
+                            static_cast<int>(sizeof(kSettingsTabs) / sizeof(kSettingsTabs[0]));
+
+                        PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+                        BeginChild("##settings_nav", ImVec2(settings_nav_w, body_h), false,
+                                   ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                        {
+                            ImDrawList* ndl = GetWindowDrawList();
+                            const ImVec2 n_org = GetWindowPos();
+                            ndl->AddRectFilled(n_org, ImVec2(n_org.x + settings_nav_w, n_org.y + body_h), kGlassDrawer);
+                            ndl->AddLine(ImVec2(n_org.x + settings_nav_w - 0.5f, n_org.y),
+                                         ImVec2(n_org.x + settings_nav_w - 0.5f, n_org.y + body_h), kRowLine, 1.0f);
+                            // sd-caption
+                            blaze_text_tracked(ndl, GetFont(), 12.5f * scale,
+                                               ImVec2(n_org.x + 16.0f * scale, n_org.y + 14.0f * scale), kTextDim,
+                                               "SETTINGS", 1.2f * scale);
+                            const float tab_h = 34.0f * scale;
+                            const float tab_gap = 2.0f * scale;
+                            const float item_x = n_org.x + 8.0f * scale;
+                            const float item_w = settings_nav_w - 16.0f * scale;
+                            float ty = n_org.y + 38.0f * scale;
+                            for (int i = 0; i < kSettingsTabCount; ++i)
+                            {
+                                if (settings_search[0] && !contains_icase(kSettingsTabs[i], settings_search))
+                                    continue;
+                                const ImVec2 p(item_x, ty);
+                                const ImVec2 e(p.x + item_w, p.y + tab_h);
+                                SetCursorScreenPos(p);
+                                char id[32];
+                                snprintf(id, sizeof(id), "##settings_tab_%d", i);
+                                const bool clicked = InvisibleButton(id, ImVec2(item_w, tab_h));
+                                const bool hovered = IsItemHovered();
+                                const bool active = settings_section == i;
+                                const float ht = smooth_value(id, hovered ? 1.0f : 0.0f, 20.0f);
+                                if (active)
+                                {
+                                    ndl->AddRectFilled(p, e, kBgActive, 8.0f * scale);
+                                    ndl->AddRectFilled(ImVec2(p.x, p.y + (tab_h - 16.0f * scale) * 0.5f),
+                                                       ImVec2(p.x + 3.0f * scale, p.y + (tab_h + 16.0f * scale) * 0.5f),
+                                                       kAccent, 2.0f * scale);
+                                }
+                                else if (ht > 0.01f)
+                                {
+                                    ndl->AddRectFilled(p, e, IM_COL32(255, 255, 255, static_cast<int>(6.0f * ht)),
+                                                       8.0f * scale);
+                                }
+                                ImFont* nf = active ? GetFont() : blaze_reg_font();
+                                const float nsz = 14.5f * scale;
+                                const float nth = nf->CalcTextSizeA(nsz, FLT_MAX, 0.0f, kSettingsTabs[i]).y;
+                                ndl->AddText(nf, nsz, ImVec2(p.x + 11.0f * scale, p.y + (tab_h - nth) * 0.5f),
+                                             active ? kTextPrimary : mix_color(kTextMuted, kTextSecondary, ht),
+                                             kSettingsTabs[i]);
+                                if (clicked && settings_section != i)
+                                {
+                                    settings_section = i;
+                                    settings_reset_scroll = true;
+                                }
+                                ty += tab_h + tab_gap;
+                            }
+                        }
+                        EndChild();
+                        SameLine(0.0f, 0.0f);
+                        BeginChild("##settings_scroll", ImVec2(settings_content_w, body_h), false);
+                        if (settings_reset_scroll)
+                        {
+                            SetScrollY(0.0f);
+                            settings_reset_scroll = false;
+                        }
+                        {
+                            ImDrawList* sdl = GetWindowDrawList();
+                            const ImVec2 s_org = GetWindowPos();
+                            const float scroll = GetScrollY();
+                            const float pad_x = 20.0f * scale;
+                            const float max_col = 760.0f * scale;
+                            const float w = ImMin(max_col, settings_content_w - pad_x * 2.0f);
+                            const float x = s_org.x + (settings_content_w - w) * 0.5f;
+                            float y = s_org.y + 10.0f * scale - scroll;
+
+                            ImFont* bold_font = GetIO().Fonts->Fonts.Size > 2 ? GetIO().Fonts->Fonts[2] : GetFont();
+                            const int active_section =
+                                (settings_section >= 0 && settings_section < kSettingsTabCount) ? settings_section : 0;
+                            const char* active_title = kSettingsTabs[active_section];
+                            const char* active_subtitle = kSettingsSubtitles[active_section];
+                            // sec-head: 13px semibold #A8ABB9 title + 11px dim meta
+                            sdl->AddText(GetFont(), 14.5f * scale, ImVec2(x, y + 10.0f * scale), kSecHead,
+                                         active_title);
+                            {
+                                ImFont* rf = blaze_reg_font();
+                                const float msz = 14.0f * scale;
+                                const float mw2 = rf->CalcTextSizeA(msz, FLT_MAX, 0.0f, active_subtitle).x;
+                                sdl->AddText(rf, msz, ImVec2(x + w - mw2, y + 11.0f * scale), kTextDim,
+                                             active_subtitle);
+                            }
+                            y += 36.0f * scale;
+
+                            const float card_pad = 16.0f * scale;
+                            const float row_h = 52.0f * scale;
+                            const float toggle_w = 32.0f * scale;
+                            const float toggle_h = 18.0f * scale;
+                            const float card_radius = 12.0f * scale;
+                            const float chip_h = 28.0f * scale;
+
+                            auto section_label = [&](const char* text)
+                            {
+                                y += 14.0f * scale;
+                                sdl->AddText(GetFont(), 14.5f * scale, ImVec2(x, y + 10.0f * scale), kSecHead, text);
+                                y += 34.0f * scale;
+                            };
+                            auto card = [&](float height) { (void)height; };
+                            auto sep = [&](float top)
+                            { sdl->AddLine(ImVec2(x + card_pad, top), ImVec2(x + w - card_pad, top), kRowLine, 1.0f); };
+                            auto row_text = [&](const char* title, const char* desc, float top)
+                            {
+                                const float clip_w = w - card_pad * 2.0f - toggle_w - 18.0f * scale;
+                                sdl->PushClipRect(ImVec2(x + card_pad, top + 4.0f * scale),
+                                                  ImVec2(x + card_pad + clip_w, top + row_h), true);
+                                sdl->AddText(ImVec2(x + card_pad, top + 9.0f * scale), kTextSecondary, title);
+                                if (desc && desc[0])
+                                {
+                                    ImFont* rf = blaze_reg_font();
+                                    sdl->AddText(rf, 13.5f * scale, ImVec2(x + card_pad, top + 28.0f * scale),
+                                                 kTextMuted, desc);
+                                }
+                                sdl->PopClipRect();
+                            };
+                            auto toggle_row = [&](const char* id, const char* title, const char* desc, bool* value,
+                                                  float top, bool last)
+                            {
+                                SetCursorScreenPos(
+                                    ImVec2(x + w - card_pad - toggle_w, top + (row_h - toggle_h) * 0.5f));
+                                const bool changed = draw_toggle(id, value, scale);
+                                row_text(title, desc, top);
+                                if (!last)
+                                    sep(top + row_h);
+                                return changed;
+                            };
+
+                            if (settings_section == 0)
+                            {
+                                // ── Color theme showcase (mockup .theme-showcase / .theme-grid) ──
+                                {
+                                    sdl->AddText(GetFont(), 14.5f * scale, ImVec2(x, y + 10.0f * scale), kSecHead,
+                                                 "Color theme");
+                                    {
+                                        ImFont* rf = blaze_reg_font();
+                                        const float msz = 14.0f * scale;
+                                        const char* curname = blaze::g.name;
+                                        const float mw2 = rf->CalcTextSizeA(msz, FLT_MAX, 0.0f, curname).x;
+                                        sdl->AddText(rf, msz, ImVec2(x + w - mw2, y + 11.0f * scale), kTextDim,
+                                                     curname);
+                                    }
+                                    y += 36.0f * scale;
+                                    const float gap_tc = 10.0f * scale;
+                                    const float card_w = (w - gap_tc * 5.0f) / 6.0f;
+                                    const float card_h = 50.0f * scale;
+                                    for (int ti = 0; ti < blaze::kThemeCount; ++ti)
+                                    {
+                                        const int col = ti % 6;
+                                        const int row = ti / 6;
+                                        const ImVec2 p(x + col * (card_w + gap_tc), y + row * (card_h + gap_tc));
+                                        const ImVec2 e(p.x + card_w, p.y + card_h);
+                                        char tid[32];
+                                        snprintf(tid, sizeof(tid), "##theme_card_%d", ti);
+                                        SetCursorScreenPos(p);
+                                        const bool clicked = InvisibleButton(tid, ImVec2(card_w, card_h));
+                                        const bool hov = IsItemHovered();
+                                        const blaze::ThemeBase& th = blaze::kThemes[ti];
+                                        const bool active = blaze::g.theme_index == ti;
+                                        const ImU32 bg = blaze::mix(th.side, IM_COL32_WHITE, hov ? 0.08f : 0.0f);
+                                        sdl->AddRectFilled(p, e, with_alpha(bg, 0.9f), 10.0f * scale);
+                                        sdl->AddRect(p, e, active ? th.accent : IM_COL32(255, 255, 255, 18),
+                                                     10.0f * scale, 0, active ? 1.5f * scale : 1.0f * scale);
+                                        const float dy = p.y + 12.0f * scale;
+                                        const float dsz = 13.0f * scale;
+                                        const ImU32 dots[3] = {th.accent, th.accent_light,
+                                                               blaze::mix(th.side, th.accent, 0.13f)};
+                                        for (int d = 0; d < 3; ++d)
+                                            sdl->AddCircleFilled(
+                                                ImVec2(p.x + 9.0f * scale + d * (dsz + 5.0f * scale) + dsz * 0.5f, dy),
+                                                dsz * 0.5f, dots[d], 14);
+                                        sdl->AddRectFilled(
+                                            ImVec2(e.x - 9.0f * scale - 26.0f * scale, dy - 2.0f * scale),
+                                            ImVec2(e.x - 9.0f * scale, dy + 2.0f * scale), th.accent, 2.0f * scale);
+                                        sdl->PushClipRect(ImVec2(p.x + 9.0f * scale, p.y + 26.0f * scale),
+                                                          ImVec2(e.x - 6.0f * scale, e.y - 2.0f * scale), true);
+                                        sdl->AddText(GetFont(), 14.0f * scale,
+                                                     ImVec2(p.x + 9.0f * scale, p.y + 29.0f * scale), th.text, th.name);
+                                        sdl->PopClipRect();
+                                        if (clicked && blaze::g.theme_index != ti)
                                         {
-                                            const std::string key = props_path + "|" + entry.name;
-                                            if (key == props_active_key)
-                                                continue;
-                                            props_buffers[entry.name] = entry.text;
+                                            blaze::set_theme(ti);
+                                            apply_blaze_style();
+                                            queue_toast("Theme", std::string("Theme set to ") + th.name);
                                         }
-                                        if (props->fetched_tick >= props_bool_tick)
-                                            props_bool_overrides.clear();
+                                    }
+                                    y += card_h * 2.0f + gap_tc + 12.0f * scale;
+                                }
+
+                                // ── Appearance: live glass sliders ──
+                                section_label("APPEARANCE");
+                                {
+                                    const float top = y;
+                                    float ry = top + 4.0f * scale;
+                                    row_text("Background blur radius", "Blur strength of the frosted glass backdrop",
+                                             ry);
+                                    {
+                                        float blur_v = blaze::g.blur_radius;
+                                        SetCursorScreenPos(ImVec2(x + w - card_pad - 150.0f * scale,
+                                                                  ry + (row_h - 16.0f * scale) * 0.5f));
+                                        if (blaze_slider("##set_blur", &blur_v, 10.0f, 50.0f, scale, "px", 0, 1.0f))
+                                            blaze::set_blur(blur_v);
+                                    }
+                                    sep(ry + row_h);
+                                    ry += row_h;
+                                    row_text("Panel tint opacity", "Opacity of the frosted content panel", ry);
+                                    {
+                                        float alpha_v = static_cast<float>(blaze::g.panel_alpha_pct);
+                                        SetCursorScreenPos(ImVec2(x + w - card_pad - 150.0f * scale,
+                                                                  ry + (row_h - 16.0f * scale) * 0.5f));
+                                        if (blaze_slider("##set_alpha", &alpha_v, 40.0f, 100.0f, scale, "%", 0, 1.0f))
+                                        {
+                                            blaze::set_panel_alpha(static_cast<int>(alpha_v + 0.5f));
+                                            apply_theme_palette();
+                                        }
+                                    }
+                                    y = top + row_h * 2.0f + 8.0f * scale;
+                                }
+
+                                // INTERFACE
+                                section_label("INTERFACE");
+                                {
+                                    const int rows = 7;
+                                    const float top = y;
+                                    card(rows * row_h + 8.0f * scale);
+                                    float ry = top + 4.0f * scale;
+
+                                    bool afk = antiafk::enabled.load();
+                                    if (toggle_row("##set_antiafk", "Anti-AFK", "Prevent idle disconnect while in game",
+                                                   &afk, ry, false))
+                                        antiafk::set_enabled(afk);
+                                    ry += row_h;
+
+                                    bool autoexec = FeatureGates::AutoExecEnabled();
+                                    if (toggle_row("##set_autoexec", "Auto-exec scripts",
+                                                   "Run global & per-game autoexec scripts when joining", &autoexec, ry,
+                                                   false))
+                                        FeatureGates::SetAutoExecEnabled(autoexec);
+                                    ry += row_h;
+
+                                    bool fps_overlay = FeatureGates::FpsOverlayEnabled();
+                                    if (toggle_row("##set_fps_overlay", "FPS counter",
+                                                   "Show a small FPS readout in the top-right corner", &fps_overlay, ry,
+                                                   false))
+                                        FeatureGates::SetFpsOverlayEnabled(fps_overlay);
+                                    ry += row_h;
+
+                                    // Custom Toggle Keybind row
+                                    {
+                                        const bool listening =
+                                            c_graphics::capturing_toggle_key.load(std::memory_order_acquire);
+                                        row_text("Toggle keybind",
+                                                 listening ? "Press any key to bind (Esc to cancel)"
+                                                           : "Primary key to show/hide Orion overlay",
+                                                 ry);
+                                        const std::string toggle_key_name =
+                                            c_graphics::get_toggle_key_name(c_graphics::get_toggle_key());
+                                        const std::string btn_label = listening ? "Press key..." : toggle_key_name;
+                                        const float kb_w = 96.0f * scale;
+                                        const float kb_h = 26.0f * scale;
+                                        SetCursorScreenPos(ImVec2(x + w - card_pad - kb_w, ry + (row_h - kb_h) * 0.5f));
+                                        if (browser_button("##set_toggle_key", btn_label.c_str(), kb_w, kb_h,
+                                                           listening))
+                                            c_graphics::capturing_toggle_key.store(!listening,
+                                                                                   std::memory_order_release);
+                                        sep(ry + row_h);
+                                    }
+                                    ry += row_h;
+
+                                    bool mcp_enabled = FeatureGates::McpEnabled();
+                                    const bool mcp_up = Mcp::IsRunning();
+                                    const std::string mcp_desc =
+                                        mcp_up ? "Listening on " + Mcp::Url()
+                                               : "Local MCP endpoint so AI tools can use this client";
+                                    if (toggle_row("##set_mcp", "MCP server", mcp_desc.c_str(), &mcp_enabled, ry,
+                                                   false))
+                                        FeatureGates::SetMcpEnabled(mcp_enabled);
+                                    ry += row_h;
+
+                                    {
+                                        row_text("MCP connection",
+                                                 mcp_up
+                                                     ? "Copy the 'claude mcp add' command (contains your access token)"
+                                                     : "Turn on the MCP server first",
+                                                 ry);
+                                        const float mb_w = 120.0f * scale;
+                                        const float mb_h = 26.0f * scale;
+                                        SetCursorScreenPos(ImVec2(x + w - card_pad - mb_w, ry + (row_h - mb_h) * 0.5f));
+                                        if (browser_button("##set_mcp_copy", "Copy command", mb_w, mb_h, false, mcp_up))
+                                        {
+                                            const std::string command = Mcp::ClientCommand();
+                                            if (!command.empty())
+                                            {
+                                                SetClipboardText(command.c_str());
+                                                queue_toast("MCP", "Copied the MCP setup command to the clipboard");
+                                            }
+                                        }
+                                        sep(ry + row_h);
+                                    }
+                                    ry += row_h;
+
+                                    bool logs_enabled = FeatureGates::Logs();
+                                    if (toggle_row("##set_logs", "Diagnostic logs", "Write diagnostic logs to disk",
+                                                   &logs_enabled, ry, true))
+                                        FeatureGates::SetLogsEnabled(logs_enabled);
+
+                                    y = top + rows * row_h + 8.0f * scale;
+                                }
+                            }
+
+                            if (settings_section == 1)
+                            {
+                                // PERFORMANCE & SERVER TOOLS
+                                section_label("PERFORMANCE & SERVER TOOLS");
+                                {
+                                    static bool disable_3d_render = false;
+                                    static int fps_cap_val = 0; // 0 = uncapped
+                                    static char fps_custom_buf[16] = {};
+                                    const int rows = 4;
+                                    const float top = y;
+                                    card(rows * row_h + 8.0f * scale);
+                                    float ry = top + 4.0f * scale;
+
+                                    if (toggle_row("##set_3d_render", "Disable 3D rendering (AFK mode)",
+                                                   "Drops GPU/CPU usage when farming or running multi-instance",
+                                                   &disable_3d_render, ry, false))
+                                    {
+                                        const std::string lua =
+                                            disable_3d_render
+                                                ? "pcall(function() "
+                                                  "game:GetService('RunService'):Set3dRenderingEnabled(false) "
+                                                  "end)"
+                                                : "pcall(function() "
+                                                  "game:GetService('RunService'):Set3dRenderingEnabled(true) "
+                                                  "end)";
+                                        execute_script(lua);
+                                    }
+                                    ry += row_h;
+
+                                    // FPS Cap row
+                                    {
+                                        char fps_desc[64];
+                                        if (fps_cap_val == 0)
+                                            snprintf(fps_desc, sizeof(fps_desc), "Current target: Uncapped");
+                                        else
+                                            snprintf(fps_desc, sizeof(fps_desc), "Current target: %d FPS", fps_cap_val);
+                                        sdl->AddText(ImVec2(x + card_pad, ry + 13.0f * scale), kTextPrimary, "FPS cap");
+                                        sdl->AddText(ImVec2(x + card_pad, ry + 33.0f * scale), kTextSecondary,
+                                                     fps_desc);
+
+                                        static const int presets[] = {0, 30, 60, 120, 240};
+                                        static const char* preset_labels[] = {"Max", "30", "60", "120", "240"};
+                                        const float pb_w = 42.0f * scale;
+                                        const float pb_h = 24.0f * scale;
+                                        const float pb_gap = 4.0f * scale;
+                                        float px = x + w - card_pad - (pb_w * 5.0f + pb_gap * 4.0f);
+                                        for (int pi = 0; pi < 5; ++pi)
+                                        {
+                                            char pid[32];
+                                            snprintf(pid, sizeof(pid), "##fps_preset_%d", presets[pi]);
+                                            SetCursorScreenPos(ImVec2(px, ry + (row_h - pb_h) * 0.5f));
+                                            if (browser_button(pid, preset_labels[pi], pb_w, pb_h,
+                                                               fps_cap_val == presets[pi]))
+                                            {
+                                                fps_cap_val = presets[pi];
+                                                execute_script("if setfpscap then setfpscap(" +
+                                                               std::to_string(fps_cap_val) + ") end");
+                                            }
+                                            px += pb_w + pb_gap;
+                                        }
+                                        sep(ry + row_h);
+                                    }
+                                    ry += row_h;
+
+                                    // Custom FPS cap row
+                                    {
+                                        sdl->AddText(ImVec2(x + card_pad, ry + 13.0f * scale), kTextPrimary,
+                                                     "Custom FPS cap");
+                                        sdl->AddText(ImVec2(x + card_pad, ry + 33.0f * scale), kTextSecondary,
+                                                     "Enter a target from 0 to 9999 FPS");
+                                        const float apply_w = chip_btn_width("Apply", scale);
+                                        const float field_w = 96.0f * scale;
+                                        const float field_h = chip_h;
+                                        const float field_x = x + w - card_pad - apply_w - 8.0f * scale - field_w;
+                                        SetCursorScreenPos(ImVec2(field_x, ry + (row_h - field_h) * 0.5f));
+                                        PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * scale);
+                                        PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * scale, 5.0f * scale));
+                                        PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.039f, 0.039f, 0.039f, 1.0f));
+                                        PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.102f, 0.102f, 0.102f, 1.0f));
+                                        PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.141f, 0.141f, 0.141f, 1.0f));
+                                        SetNextItemWidth(field_w);
+                                        InputTextWithHint("##fps_custom", "Custom", fps_custom_buf,
+                                                          sizeof(fps_custom_buf), ImGuiInputTextFlags_CharsDecimal);
+                                        PopStyleColor(3);
+                                        PopStyleVar(2);
+                                        SetCursorScreenPos(
+                                            ImVec2(field_x + field_w + 8.0f * scale, ry + (row_h - chip_h) * 0.5f));
+                                        if (chip_btn("##fps_apply", "Apply", scale, true) && fps_custom_buf[0] != '\0')
+                                        {
+                                            char* end = nullptr;
+                                            const long value = std::strtol(fps_custom_buf, &end, 10);
+                                            if (end != fps_custom_buf)
+                                            {
+                                                fps_cap_val = static_cast<int>(std::clamp(value, 0L, 9999L));
+                                                std::snprintf(fps_custom_buf, sizeof(fps_custom_buf), "%d",
+                                                              fps_cap_val);
+                                                execute_script("if setfpscap then setfpscap(" +
+                                                               std::to_string(fps_cap_val) + ") end");
+                                            }
+                                        }
+                                        sep(ry + row_h);
+                                    }
+                                    ry += row_h;
+
+                                    // Quick Server Tools row
+                                    {
+                                        const auto self_info = Instances::GetSelf();
+                                        sdl->AddText(ImVec2(x + card_pad, ry + 13.0f * scale), kTextPrimary,
+                                                     "Server tools");
+                                        char srv_desc[96];
+                                        if (self_info.placeId != 0 && !self_info.jobId.empty())
+                                            snprintf(srv_desc, sizeof(srv_desc), "Place %llu  \xC2\xB7  Job %.12s...",
+                                                     static_cast<unsigned long long>(self_info.placeId),
+                                                     self_info.jobId.c_str());
+                                        else
+                                            snprintf(srv_desc, sizeof(srv_desc),
+                                                     "Rejoin, hop to another server, or copy JobId");
+                                        sdl->AddText(ImVec2(x + card_pad, ry + 33.0f * scale), kTextSecondary,
+                                                     srv_desc);
+
+                                        const float sb_h = 26.0f * scale;
+                                        const float sb_y = ry + (row_h - sb_h) * 0.5f;
+                                        const float copy_w = 80.0f * scale;
+                                        const float hop_w = 84.0f * scale;
+                                        const float rej_w = 64.0f * scale;
+                                        float sx = x + w - card_pad;
+
+                                        sx -= copy_w;
+                                        SetCursorScreenPos(ImVec2(sx, sb_y));
+                                        if (browser_button("##srv_copy_job", "Copy JobId", copy_w, sb_h, false,
+                                                           !self_info.jobId.empty()))
+                                        {
+                                            SetClipboardText(self_info.jobId.c_str());
+                                            queue_toast("Server", "Copied JobId to clipboard");
+                                        }
+                                        sx -= 5.0f * scale + hop_w;
+                                        SetCursorScreenPos(ImVec2(sx, sb_y));
+                                        if (browser_button("##srv_hop", "Server Hop", hop_w, sb_h, false))
+                                        {
+                                            static const char* kServerHopLua =
+                                                "task.spawn(function() "
+                                                "local HS=game:GetService('HttpService') local "
+                                                "TS=game:GetService('TeleportService') "
+                                                "local ok,body=pcall(function() return "
+                                                "game:HttpGet('https://games.roblox.com/v1/games/'..game.PlaceId..'/"
+                                                "servers/"
+                                                "Public?sortOrder=Asc&limit=100') end) "
+                                                "if not ok or not body then return end "
+                                                "local data=HS:JSONDecode(body) "
+                                                "if data and data.data then for _,s in ipairs(data.data) do "
+                                                "if s.id~=game.JobId and s.playing<s.maxPlayers then "
+                                                "TS:TeleportToPlaceInstance(game.PlaceId,s.id) return end "
+                                                "end end end)";
+                                            Instances::DispatchScript(kServerHopLua, Instances::DispatchMode::Current);
+                                            queue_toast("Server", "Searching for another server...");
+                                        }
+                                        sx -= 5.0f * scale + rej_w;
+                                        SetCursorScreenPos(ImVec2(sx, sb_y));
+                                        if (browser_button("##srv_rejoin", "Rejoin", rej_w, sb_h, true))
+                                        {
+                                            Instances::DispatchScript(
+                                                "game:GetService('TeleportService'):TeleportToPlaceInstance("
+                                                "game.PlaceId, game.JobId)",
+                                                Instances::DispatchMode::Current);
+                                            queue_toast("Server", "Rejoining current server...");
+                                        }
                                     }
 
-                                    if (!props_display)
+                                    y = top + rows * row_h + 8.0f * scale;
+                                }
+                            }
+
+                            if (settings_section == 2)
+                            {
+                                // SAVEINSTANCE
+                                section_label("SAVEINSTANCE");
+                                {
+                                    static bool si_init = false;
+                                    static SaveInstanceSettings::Config si_cfg;
+                                    static char si_custom_name[128] = {};
+                                    static char si_subfolder[128] = {};
+                                    static char si_ignore_names[1024] = {};
+                                    static char si_ignore_classes[1024] = {};
+                                    static char si_skip_props[1024] = {};
+                                    static char si_decompiler_flags[256] = {};
+                                    static bool si_dirty = false;
+                                    static std::chrono::steady_clock::time_point si_dirty_since{};
+
+                                    auto si_copy_buf = [](char* dst, size_t cap, const std::string& src)
+                                    { snprintf(dst, cap, "%s", src.c_str()); };
+                                    auto si_sync_buffers = [&]()
                                     {
-                                        std::string msg = "Loading properties...";
-                                        if (props && props->path == props_path && !props->error.empty() &&
-                                            !props->valid)
-                                            msg = props->error;
-                                        sdl2->AddText(ImVec2(sorg.x + ppad, sy), kTextSecondary, msg.c_str());
-                                        sy += 28.0f * scale;
+                                        si_copy_buf(si_custom_name, sizeof(si_custom_name), si_cfg.customFileName);
+                                        si_copy_buf(si_subfolder, sizeof(si_subfolder), si_cfg.outputSubfolder);
+                                        si_copy_buf(si_ignore_names, sizeof(si_ignore_names), si_cfg.ignoreNames);
+                                        si_copy_buf(si_ignore_classes, sizeof(si_ignore_classes), si_cfg.ignoreClasses);
+                                        si_copy_buf(si_skip_props, sizeof(si_skip_props), si_cfg.skipProperties);
+                                        si_copy_buf(si_decompiler_flags, sizeof(si_decompiler_flags),
+                                                    si_cfg.decompilerFlags);
+                                    };
+                                    auto si_mark_dirty = [&]()
+                                    {
+                                        si_dirty = true;
+                                        si_dirty_since = std::chrono::steady_clock::now();
+                                    };
+                                    auto si_flush_save = [&]()
+                                    {
+                                        si_cfg.customFileName = si_custom_name;
+                                        si_cfg.outputSubfolder = si_subfolder;
+                                        si_cfg.ignoreNames = si_ignore_names;
+                                        si_cfg.ignoreClasses = si_ignore_classes;
+                                        si_cfg.skipProperties = si_skip_props;
+                                        si_cfg.decompilerFlags = si_decompiler_flags;
+                                        SaveInstanceSettings::Store(si_cfg);
+                                        si_cfg = SaveInstanceSettings::Get();
+                                        si_sync_buffers();
+                                        si_dirty = false;
+                                    };
+
+                                    if (!si_init)
+                                    {
+                                        si_cfg = SaveInstanceSettings::Get();
+                                        si_sync_buffers();
+                                        si_init = true;
+                                    }
+
+                                    auto si_apply_input_style = [&]()
+                                    {
+                                        PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * scale);
+                                        PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * scale, 6.0f * scale));
+                                        PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.039f, 0.039f, 0.039f, 1.0f));
+                                        PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.102f, 0.102f, 0.102f, 1.0f));
+                                        PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.141f, 0.141f, 0.141f, 1.0f));
+                                        PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+                                        PushStyleColor(ImGuiCol_TextDisabled, ImVec4(0.42f, 0.42f, 0.42f, 1.0f));
+                                    };
+                                    auto si_pop_input_style = [&]()
+                                    {
+                                        PopStyleColor(5);
+                                        PopStyleVar(2);
+                                    };
+
+                                    auto si_input_row = [&](const char* id, const char* title, const char* desc,
+                                                            const char* hint, char* buf, size_t buf_sz,
+                                                            std::string& target, float top, bool last) -> bool
+                                    {
+                                        const float input_w = ImMin(220.0f * scale, (w - card_pad * 2.0f) * 0.48f);
+                                        const float input_h = 30.0f * scale;
+                                        const float clip_w = w - card_pad * 2.0f - input_w - 12.0f * scale;
+                                        sdl->PushClipRect(
+                                            ImVec2(x + card_pad, top + 6.0f * scale),
+                                            ImVec2(x + card_pad + (clip_w > 80.0f * scale ? clip_w : 80.0f * scale),
+                                                   top + row_h),
+                                            true);
+                                        sdl->AddText(ImVec2(x + card_pad, top + 13.0f * scale), kTextPrimary, title);
+                                        sdl->AddText(ImVec2(x + card_pad, top + 33.0f * scale), kTextSecondary, desc);
+                                        sdl->PopClipRect();
+
+                                        SetCursorScreenPos(
+                                            ImVec2(x + w - card_pad - input_w, top + (row_h - input_h) * 0.5f));
+                                        si_apply_input_style();
+                                        SetNextItemWidth(input_w);
+                                        const bool changed = InputTextWithHint(id, hint, buf, buf_sz);
+                                        const bool committed = IsItemDeactivatedAfterEdit();
+                                        si_pop_input_style();
+                                        if (changed)
+                                        {
+                                            target = buf;
+                                            si_mark_dirty();
+                                        }
+                                        if (committed)
+                                            si_flush_save();
+                                        if (!last)
+                                            sep(top + row_h);
+                                        return changed;
+                                    };
+
+                                    auto si_multiline_row = [&](const char* id, const char* title, const char* desc,
+                                                                char* buf, size_t buf_sz, std::string& target,
+                                                                float top, bool last) -> bool
+                                    {
+                                        const float ml_row_h = 92.0f * scale;
+                                        const float box_w = w - card_pad * 2.0f;
+                                        const float box_h = 38.0f * scale;
+                                        sdl->AddText(ImVec2(x + card_pad, top + 10.0f * scale), kTextPrimary, title);
+                                        sdl->AddText(ImVec2(x + card_pad, top + 27.0f * scale), kTextSecondary, desc);
+                                        SetCursorScreenPos(ImVec2(x + card_pad, top + 46.0f * scale));
+                                        si_apply_input_style();
+                                        const bool changed = InputTextMultiline(id, buf, buf_sz, ImVec2(box_w, box_h));
+                                        const bool committed = IsItemDeactivatedAfterEdit();
+                                        si_pop_input_style();
+                                        if (changed)
+                                        {
+                                            target = buf;
+                                            si_mark_dirty();
+                                        }
+                                        if (committed)
+                                            si_flush_save();
+                                        if (!last)
+                                            sep(top + ml_row_h);
+                                        return changed;
+                                    };
+
+                                    auto si_slider_row = [&](const char* id, const char* title, const char* desc,
+                                                             int* value, int vmin, int vmax, const char* fmt, float top,
+                                                             bool last) -> bool
+                                    {
+                                        const float slider_w = ImMin(190.0f * scale, (w - card_pad * 2.0f) * 0.42f);
+                                        const float clip_w = w - card_pad * 2.0f - slider_w - 12.0f * scale;
+                                        sdl->PushClipRect(
+                                            ImVec2(x + card_pad, top + 6.0f * scale),
+                                            ImVec2(x + card_pad + (clip_w > 80.0f * scale ? clip_w : 80.0f * scale),
+                                                   top + row_h),
+                                            true);
+                                        sdl->AddText(ImVec2(x + card_pad, top + 13.0f * scale), kTextPrimary, title);
+                                        sdl->AddText(ImVec2(x + card_pad, top + 33.0f * scale), kTextSecondary, desc);
+                                        sdl->PopClipRect();
+
+                                        const float slider_h = 28.0f * scale;
+                                        SetCursorScreenPos(
+                                            ImVec2(x + w - card_pad - slider_w, top + (row_h - slider_h) * 0.5f));
+                                        PushStyleVar(ImGuiStyleVar_FrameRounding, 7.0f * scale);
+                                        PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8.0f * scale, 4.0f * scale));
+                                        PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.039f, 0.039f, 0.039f, 1.0f));
+                                        PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.102f, 0.102f, 0.102f, 1.0f));
+                                        PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.141f, 0.141f, 0.141f, 1.0f));
+                                        PushStyleColor(ImGuiCol_SliderGrab, ImVec4(0.92f, 0.92f, 0.92f, 1.0f));
+                                        PushStyleColor(ImGuiCol_SliderGrabActive, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+                                        SetNextItemWidth(slider_w);
+                                        const bool changed = SliderInt(id, value, vmin, vmax, fmt);
+                                        const bool committed = IsItemDeactivatedAfterEdit();
+                                        PopStyleColor(5);
+                                        PopStyleVar(2);
+                                        if (changed)
+                                        {
+                                            SaveInstanceSettings::Normalize(si_cfg);
+                                            si_mark_dirty();
+                                        }
+                                        if (committed)
+                                            si_flush_save();
+                                        if (!last)
+                                            sep(top + row_h);
+                                        return changed;
+                                    };
+
+                                    // Quick performance profiles + reset.
+                                    {
+                                        static const struct
+                                        {
+                                            const char* label;
+                                            int start;
+                                            int step;
+                                            int max;
+                                        } kPresets[] = {
+                                            {"Balanced", 5, 1, 22},
+                                            {"Fast", 10, 2, 56},
+                                            {"Turbo", 16, 4, 96},
+                                            {"Max", 24, 6, 160},
+                                        };
+                                        const float top = y;
+                                        const char* prof_desc =
+                                            "Frame-budget presets; changes apply on the next saveinstance() call.";
+                                        const float desc_w = w - card_pad * 2.0f;
+                                        const ImVec2 prof_ts =
+                                            GetFont()->CalcTextSizeA(GetFontSize(), FLT_MAX, desc_w, prof_desc);
+                                        const float preset_h = 26.0f * scale;
+                                        const float reset_w = 112.0f * scale;
+                                        // Shrink the preset chips so Reset keeps its gap on
+                                        // narrow panels; stack Reset below only as a last resort.
+                                        float preset_w = ImMin(
+                                            68.0f * scale, (desc_w - reset_w - 12.0f * scale - 15.0f * scale) / 4.0f);
+                                        bool reset_below = false;
+                                        if (preset_w < 54.0f * scale)
+                                        {
+                                            preset_w = 54.0f * scale;
+                                            reset_below = true;
+                                        }
+                                        const float chip_y = top + 33.0f * scale + prof_ts.y + 10.0f * scale;
+                                        const float card_h = (chip_y - top) + preset_h +
+                                                             (reset_below ? preset_h + 8.0f * scale : 0.0f) +
+                                                             14.0f * scale;
+                                        card(card_h);
+                                        sdl->AddText(ImVec2(x + card_pad, top + 13.0f * scale), kTextPrimary,
+                                                     "Quick profiles");
+                                        sdl->AddText(GetFont(), GetFontSize(),
+                                                     ImVec2(x + card_pad, top + 33.0f * scale), kTextSecondary,
+                                                     prof_desc, nullptr, desc_w);
+                                        float cx = x + card_pad;
+                                        for (int pi = 0; pi < 4; ++pi)
+                                        {
+                                            char pid[32];
+                                            snprintf(pid, sizeof(pid), "##si_preset_%d", pi);
+                                            const bool active = si_cfg.chunkStartMs == kPresets[pi].start &&
+                                                                si_cfg.chunkStepMs == kPresets[pi].step &&
+                                                                si_cfg.chunkMaxMs == kPresets[pi].max;
+                                            SetCursorScreenPos(ImVec2(cx, chip_y));
+                                            if (browser_button(pid, kPresets[pi].label, preset_w, preset_h, active))
+                                            {
+                                                si_cfg.chunkStartMs = kPresets[pi].start;
+                                                si_cfg.chunkStepMs = kPresets[pi].step;
+                                                si_cfg.chunkMaxMs = kPresets[pi].max;
+                                                si_flush_save();
+                                            }
+                                            cx += preset_w + 5.0f * scale;
+                                        }
+                                        SetCursorScreenPos(
+                                            ImVec2(x + w - card_pad - reset_w,
+                                                   reset_below ? chip_y + preset_h + 8.0f * scale : chip_y));
+                                        if (browser_button("##si_reset", "Reset defaults", reset_w, preset_h, false))
+                                        {
+                                            si_cfg = SaveInstanceSettings::Defaults();
+                                            si_sync_buffers();
+                                            si_flush_save();
+                                            queue_toast("SaveInstance", "Settings reset to defaults");
+                                        }
+                                        y = top + card_h + 8.0f * scale;
+                                    }
+
+                                    // Output & naming
+                                    {
+                                        const float top = y;
+                                        const float card_h = 9.0f * row_h + 8.0f * scale;
+                                        card(card_h);
+                                        float ry = top + 4.0f * scale;
+                                        if (toggle_row(
+                                                "##si_use_game_name", "Use game name",
+                                                "Resolve experience name from Roblox APIs for default file names",
+                                                &si_cfg.useGameName, ry, false))
+                                            si_flush_save();
+                                        ry += row_h;
+                                        if (toggle_row("##si_add_timestamp", "Add timestamp",
+                                                       "Append _YYYY-MM-DD_HH-MM-SS to generated file names",
+                                                       &si_cfg.addTimestamp, ry, false))
+                                            si_flush_save();
+                                        ry += row_h;
+                                        if (toggle_row("##si_unique_names", "Unique file names",
+                                                       "Append _2, _3 instead of overwriting existing saves",
+                                                       &si_cfg.uniqueFileNames, ry, false))
+                                            si_flush_save();
+                                        ry += row_h;
+                                        if (toggle_row(
+                                                "##si_clipboard", "Copy to clipboard",
+                                                "Copy serialized place XML to clipboard instead of writing a file",
+                                                &si_cfg.copyToClipboard, ry, false))
+                                            si_flush_save();
+                                        ry += row_h;
+                                        if (toggle_row("##si_open_folder", "Open folder after save",
+                                                       "Open the output folder in Explorer when saving finishes",
+                                                       &si_cfg.openFolderAfterSave, ry, false))
+                                            si_flush_save();
+                                        ry += row_h;
+                                        {
+                                            bool modelFormat = si_cfg.outputFormat == "rbxmx";
+                                            if (toggle_row("##si_output_format", "Model format (.rbxmx)",
+                                                           "Off: place (.rbxl). On: model (.rbxmx). Output extension "
+                                                           "follows this.",
+                                                           &modelFormat, ry, false))
+                                            {
+                                                si_cfg.outputFormat = modelFormat ? "rbxmx" : "rbxl";
+                                                si_flush_save();
+                                            }
+                                            ry += row_h;
+                                        }
+                                        if (toggle_row(
+                                                "##si_resume", "Resume checkpoint",
+                                                "Persist progress next to the target and resume after cancel or crash",
+                                                &si_cfg.resume, ry, false))
+                                            si_flush_save();
+                                        ry += row_h;
+                                        si_input_row("##si_custom_name", "Custom file name",
+                                                     "Optional name override (without .rbxl/.rbxmx)", "game name",
+                                                     si_custom_name, sizeof(si_custom_name), si_cfg.customFileName, ry,
+                                                     false);
+                                        ry += row_h;
+                                        si_input_row("##si_subfolder", "Output subfolder",
+                                                     "Relative folder inside workspace (empty = workspace root)",
+                                                     "workspace root", si_subfolder, sizeof(si_subfolder),
+                                                     si_cfg.outputSubfolder, ry, true);
+                                        y = top + card_h + 8.0f * scale;
+                                    }
+
+                                    // What to save
+                                    {
+                                        const float top = y;
+                                        const float card_h = 9.0f * row_h + 8.0f * scale;
+                                        card(card_h);
+                                        float ry = top + 4.0f * scale;
+                                        if (toggle_row("##si_skip_save", "Skip save (fake file)",
+                                                       "Don't serialize the game; only write a tiny placeholder file "
+                                                       "(for tests)",
+                                                       &si_cfg.skipSaveInstance, ry, false))
+                                            si_flush_save();
+                                        ry += row_h;
+                                        if (toggle_row("##si_decompile", "Decompile scripts",
+                                                       "Decompile script bytecode during save (slower)",
+                                                       &si_cfg.decompileScripts, ry, false))
+                                            si_flush_save();
+                                        ry += row_h;
+                                        si_slider_row("##si_decompile_limit", "Decompile limit",
+                                                      "Maximum scripts decompiled per save", &si_cfg.decompileLimit, 0,
+                                                      256, "%d scripts", ry, false);
+                                        ry += row_h;
+                                        si_input_row("##si_decompiler_flags", "Decompiler flags",
+                                                     "Optional Tovek flag list used when decompiling", "optional flags",
+                                                     si_decompiler_flags, sizeof(si_decompiler_flags),
+                                                     si_cfg.decompilerFlags, ry, false);
+                                        ry += row_h;
+                                        if (toggle_row("##si_save_players", "Save Players service",
+                                                       "Include the Players service and its children",
+                                                       &si_cfg.savePlayers, ry, false))
+                                            si_flush_save();
+                                        ry += row_h;
+                                        if (toggle_row("##si_save_characters", "Save player characters",
+                                                       "Include character models currently parented to Workspace",
+                                                       &si_cfg.savePlayerCharacters, ry, false))
+                                            si_flush_save();
+                                        ry += row_h;
+                                        if (toggle_row("##si_save_nil", "Save nil instances",
+                                                       "Include instances from getnilinstances()",
+                                                       &si_cfg.saveNilInstances, ry, false))
+                                            si_flush_save();
+                                        ry += row_h;
+                                        if (toggle_row("##si_ignore_archivable", "Skip non-Archivable",
+                                                       "Omit instances with Archivable = false",
+                                                       &si_cfg.ignoreArchivable, ry, false))
+                                            si_flush_save();
+                                        ry += row_h;
+                                        if (toggle_row("##si_noscripts", "Omit scripts",
+                                                       "Skip all script instances entirely", &si_cfg.noscripts, ry,
+                                                       true))
+                                            si_flush_save();
+                                        y = top + card_h + 8.0f * scale;
+                                    }
+
+                                    // Filters
+                                    {
+                                        const float ml_row_h = 92.0f * scale;
+                                        const float top = y;
+                                        const float card_h = 5.0f * row_h + 3.0f * ml_row_h + 8.0f * scale;
+                                        card(card_h);
+                                        float ry = top + 4.0f * scale;
+                                        if (toggle_row("##si_skip_derived", "Skip derived & internal",
+                                                       "Absolute*, __* and _xml* computed property descriptors",
+                                                       &si_cfg.skipDerivedProps, ry, false))
+                                            si_flush_save();
+                                        ry += row_h;
+                                        if (toggle_row(
+                                                "##si_skip_part", "Skip part noise",
+                                                "Mass/inertia, friction, surface inputs and duplicate BasePart fields",
+                                                &si_cfg.skipPartNoise, ry, false))
+                                            si_flush_save();
+                                        ry += row_h;
+                                        if (toggle_row("##si_skip_legacy", "Skip legacy surface & joint",
+                                                       "Legacy surfaces, joints, collision-group and old flags",
+                                                       &si_cfg.skipLegacyNoise, ry, false))
+                                            si_flush_save();
+                                        ry += row_h;
+                                        if (toggle_row("##si_skip_ui", "Skip UI state noise",
+                                                       "Derived layout/text state Studio recomputes",
+                                                       &si_cfg.skipUiNoise, ry, false))
+                                            si_flush_save();
+                                        ry += row_h;
+                                        if (toggle_row("##si_skip_visual", "Skip cosmetic extras",
+                                                       "Transparency, ZIndex, LayoutOrder, border size and similar",
+                                                       &si_cfg.skipVisualExtras, ry, false))
+                                            si_flush_save();
+                                        ry += row_h;
+                                        si_multiline_row("##si_ignore_names", "Ignore instance names",
+                                                         "Exact instance.Name matches, comma or newline separated",
+                                                         si_ignore_names, sizeof(si_ignore_names), si_cfg.ignoreNames,
+                                                         ry, false);
+                                        ry += ml_row_h;
+                                        si_multiline_row("##si_ignore_classes", "Ignore classes",
+                                                         "Exact ClassName matches (whole subtrees skipped)",
+                                                         si_ignore_classes, sizeof(si_ignore_classes),
+                                                         si_cfg.ignoreClasses, ry, false);
+                                        ry += ml_row_h;
+                                        si_multiline_row("##si_skip_props", "Extra skipped properties",
+                                                         "Exact property names to omit, comma or newline separated",
+                                                         si_skip_props, sizeof(si_skip_props), si_cfg.skipProperties,
+                                                         ry, true);
+                                        y = top + card_h + 8.0f * scale;
+                                    }
+
+                                    // Performance & progress
+                                    {
+                                        const float top = y;
+                                        const float card_h = 5.0f * row_h + 8.0f * scale;
+                                        card(card_h);
+                                        float ry = top + 4.0f * scale;
+                                        si_slider_row("##si_chunk_max", "Frame budget max",
+                                                      "Maximum Lua time per frame while saving (ms)",
+                                                      &si_cfg.chunkMaxMs, 8, 200, "%d ms", ry, false);
+                                        ry += row_h;
+                                        si_slider_row("##si_chunk_step", "Budget ramp",
+                                                      "Milliseconds added each chunk until the cap",
+                                                      &si_cfg.chunkStepMs, 0, 20, "%d ms", ry, false);
+                                        ry += row_h;
+                                        si_slider_row("##si_chunk_start", "Initial budget",
+                                                      "First chunk time budget (ms)", &si_cfg.chunkStartMs, 4, 80,
+                                                      "%d ms", ry, false);
+                                        ry += row_h;
+                                        si_slider_row("##si_timeout", "Slow-instance timeout",
+                                                      "Skip an instance taking longer than this (ms)",
+                                                      &si_cfg.instanceTimeoutMs, 100, 10000, "%d ms", ry, false);
+                                        ry += row_h;
+                                        if (toggle_row(
+                                                "##si_progress_window", "Progress window",
+                                                "Show the floating ORION SAVE INSTANCE window with cancel button",
+                                                &si_cfg.showProgressWindow, ry, true))
+                                            si_flush_save();
+                                        y = top + card_h + 8.0f * scale;
+                                    }
+
+                                    y += 10.0f * scale;
+                                    sdl->AddText(
+                                        ImVec2(x + 2.0f * scale, y), kTextSecondary,
+                                        "Settings persist in saveinstance.json next to tabs.json and apply to the "
+                                        "next save.");
+                                    y += GetFontSize() + 6.0f * scale;
+
+                                    if (si_dirty && std::chrono::steady_clock::now() - si_dirty_since >=
+                                                        std::chrono::milliseconds(400))
+                                        si_flush_save();
+                                }
+                            }
+
+                            if (settings_section == 3)
+                            {
+                                // AUTO-EXEC MANAGER
+                                section_label("AUTO-EXEC MANAGER");
+                                {
+                                    const auto self_info = Instances::GetSelf();
+                                    const auto ae_scripts = AutoExec::ListScripts(self_info.placeId);
+                                    const float ae_row_h = 34.0f * scale;
+                                    const float hdr_h = 40.0f * scale;
+                                    const int item_count = static_cast<int>(ae_scripts.size());
+                                    const float total_h =
+                                        hdr_h + (item_count > 0 ? item_count * ae_row_h : ae_row_h) + 8.0f * scale;
+                                    const float top = y;
+                                    card(total_h);
+
+                                    float ry = top + 4.0f * scale;
+                                    const float ab_h = 24.0f * scale;
+                                    const float ab_y = ry + (hdr_h - ab_h) * 0.5f;
+                                    sdl->AddText(ImVec2(x + card_pad, ry + (hdr_h - GetFontSize()) * 0.5f),
+                                                 kTextSecondary, "Global & per-PlaceId scripts");
+
+                                    const bool has_tab =
+                                        active_tab >= 0 && active_tab < static_cast<int>(editor_tabs.size());
+                                    const float save_game_w = 128.0f * scale;
+                                    const float save_glob_w = 114.0f * scale;
+                                    float ax = x + w - card_pad;
+                                    ax -= save_game_w;
+                                    SetCursorScreenPos(ImVec2(ax, ab_y));
+                                    if (browser_button("##ae_save_game", "+ Save (This Game)", save_game_w, ab_h, false,
+                                                       has_tab && self_info.placeId != 0))
+                                    {
+                                        if (AutoExec::SaveScript(editor_tabs[active_tab].name,
+                                                                 editor_tabs[active_tab].editor.GetText(),
+                                                                 self_info.placeId))
+                                            queue_toast("AutoExec",
+                                                        "Saved to autoexec/" + std::to_string(self_info.placeId));
+                                    }
+                                    ax -= 5.0f * scale + save_glob_w;
+                                    SetCursorScreenPos(ImVec2(ax, ab_y));
+                                    if (browser_button("##ae_save_global", "+ Save (Global)", save_glob_w, ab_h, true,
+                                                       has_tab))
+                                    {
+                                        if (AutoExec::SaveScript(editor_tabs[active_tab].name,
+                                                                 editor_tabs[active_tab].editor.GetText(), 0))
+                                            queue_toast("AutoExec", "Saved to global autoexec");
+                                    }
+                                    sep(ry + hdr_h);
+                                    ry += hdr_h;
+
+                                    if (ae_scripts.empty())
+                                    {
+                                        sdl->AddText(ImVec2(x + card_pad, ry + (ae_row_h - GetFontSize()) * 0.5f),
+                                                     kTextSecondary, "No scripts in autoexec folder yet.");
                                     }
                                     else
                                     {
-                                        auto category_of = [](const std::string& n) -> const char*
+                                        for (int i = 0; i < item_count; ++i)
                                         {
-                                            auto has = [&](const char* needle)
-                                            { return n.find(needle) != std::string::npos; };
-                                            if (n == "Name" || n == "ClassName" || n == "Parent" || n == "Archivable" ||
-                                                n == "UniqueId")
-                                                return "Data";
-                                            if (has("CFrame") || n == "Position" || n == "Size" || n == "Orientation" ||
-                                                n == "Rotation" || n == "Scale" || has("Pivot") || has("Velocity") ||
-                                                has("Assembly") || has("Vector"))
-                                                return "Transform";
-                                            if (has("Transparency") || has("Color") || n == "Material" ||
-                                                has("Texture") || has("Mesh") || n == "Font" || has("Text") ||
-                                                has("Image") || has("Background") || n == "Visible" || n == "ZIndex" ||
-                                                n == "Anchor" || n == "CanCollide" || n == "BrickColor")
-                                                return "Appearance";
-                                            return "Behavior";
-                                        };
-                                        static const char* const kCats[] = {"Appearance", "Data", "Transform",
-                                                                            "Behavior"};
-
-                                        int shown_total = 0;
-                                        for (const char* cat : kCats)
-                                        {
-                                            std::vector<const prop_entry_t*> rows;
-                                            for (const auto& entry : props->props)
-                                                if (std::strcmp(category_of(entry.name), cat) == 0 &&
-                                                    (!props_filter[0] || contains_icase(entry.name, props_filter) ||
-                                                     contains_icase(entry.text, props_filter) ||
-                                                     contains_icase(entry.display, props_filter)))
-                                                    rows.push_back(&entry);
-                                            if (rows.empty())
-                                                continue;
-                                            shown_total += static_cast<int>(rows.size());
-
-                                            const bool collapsed = props_collapsed.find(cat) != props_collapsed.end();
-                                            const float head_h = 28.0f * scale;
-                                            const ImVec2 head_pos(sorg.x + ppad, sy);
-                                            SetCursorScreenPos(head_pos);
-                                            PushID(cat);
-                                            const bool head_clicked =
-                                                InvisibleButton("##props_cat", ImVec2(spw, head_h));
-                                            const bool head_hovered = IsItemHovered();
-                                            PopID();
-                                            if (head_clicked)
-                                            {
-                                                if (collapsed)
-                                                    props_collapsed.erase(cat);
-                                                else
-                                                    props_collapsed.insert(cat);
-                                            }
-                                            if (head_hovered)
-                                                sdl2->AddRectFilled(head_pos,
-                                                                    ImVec2(head_pos.x + spw, head_pos.y + head_h),
-                                                                    IM_COL32(255, 255, 255, 8), 5.0f * scale);
-                                            const ImVec2 hac(head_pos.x + 9.0f * scale, head_pos.y + head_h * 0.5f);
-                                            const float has2 = 4.5f * scale;
-                                            const ImU32 hcol = head_hovered ? kTextPrimary : kTextSecondary;
-                                            if (collapsed)
-                                            {
-                                                sdl2->AddLine(ImVec2(hac.x - has2 * 0.55f, hac.y - has2),
-                                                              ImVec2(hac.x + has2 * 0.50f, hac.y), hcol, 1.8f * scale);
-                                                sdl2->AddLine(ImVec2(hac.x + has2 * 0.50f, hac.y),
-                                                              ImVec2(hac.x - has2 * 0.55f, hac.y + has2), hcol,
-                                                              1.8f * scale);
-                                            }
+                                            const auto& sc = ae_scripts[i];
+                                            char tag[32];
+                                            if (sc.placeId == 0)
+                                                snprintf(tag, sizeof(tag), "GLOBAL");
                                             else
-                                            {
-                                                sdl2->AddLine(ImVec2(hac.x - has2, hac.y - has2 * 0.50f),
-                                                              ImVec2(hac.x, hac.y + has2 * 0.55f), hcol, 1.8f * scale);
-                                                sdl2->AddLine(ImVec2(hac.x, hac.y + has2 * 0.55f),
-                                                              ImVec2(hac.x + has2, hac.y - has2 * 0.50f), hcol,
-                                                              1.8f * scale);
-                                            }
-                                            sdl2->AddText(pbold, GetFontSize(),
-                                                          ImVec2(head_pos.x + 22.0f * scale,
-                                                                 head_pos.y + (head_h - GetFontSize()) * 0.5f),
-                                                          kTextPrimary, cat);
-                                            sy += head_h;
-                                            if (collapsed)
-                                                continue;
+                                                snprintf(tag, sizeof(tag), "%llu",
+                                                         static_cast<unsigned long long>(sc.placeId));
 
-                                            for (const prop_entry_t* entry_ptr : rows)
-                                            {
-                                                const prop_entry_t& entry = *entry_ptr;
-                                                const float row_h2 = 28.0f * scale;
-                                                PushID(entry.name.c_str());
-                                                const float name_x = sorg.x + ppad + 4.0f * scale;
-                                                const float val_x = sorg.x + ppad + spw * 0.46f;
-                                                const float val_w = spw * 0.54f - 8.0f * scale;
-                                                sdl2->PushClipRect(
-                                                    ImVec2(name_x, sy),
-                                                    ImVec2(ImMax(name_x + 24.0f * scale, val_x - 4.0f * scale),
-                                                           sy + row_h2),
-                                                    true);
-                                                sdl2->AddText(ImVec2(name_x, sy + (row_h2 - GetFontSize()) * 0.5f),
-                                                              entry.kind != 0 ? kTextPrimary : kTextSecondary,
-                                                              entry.name.c_str());
-                                                sdl2->PopClipRect();
+                                            const ImVec2 tag_sz = CalcTextSize(tag);
+                                            const float tag_w = tag_sz.x + 10.0f * scale;
+                                            const float tag_h = 16.0f * scale;
+                                            const ImVec2 tp(x + card_pad, ry + (ae_row_h - tag_h) * 0.5f);
+                                            sdl->AddRectFilled(tp, ImVec2(tp.x + tag_w, tp.y + tag_h),
+                                                               sc.placeId == 0 ? kRaisedBg : kAccentSubtle,
+                                                               3.0f * scale);
+                                            sdl->AddRect(tp, ImVec2(tp.x + tag_w, tp.y + tag_h),
+                                                         sc.placeId == 0 ? kBorder : kAccentBorder, 3.0f * scale);
+                                            sdl->AddText(ImVec2(tp.x + 5.0f * scale, tp.y + (tag_h - tag_sz.y) * 0.5f),
+                                                         sc.placeId == 0 ? kTextSecondary : kTextPrimary, tag);
 
-                                                if (entry.kind == 3)
+                                            sdl->AddText(ImVec2(tp.x + tag_w + 8.0f * scale,
+                                                                ry + (ae_row_h - GetFontSize()) * 0.5f),
+                                                         sc.enabled ? kTextPrimary : kTextSecondary, sc.name.c_str());
+
+                                            const float eb_h = 22.0f * scale;
+                                            const float eb_y = ry + (ae_row_h - eb_h) * 0.5f;
+                                            const float tog_w = 62.0f * scale;
+                                            const float open_w = 48.0f * scale;
+                                            float ex = x + w - card_pad - tog_w;
+
+                                            char tog_id[48];
+                                            char open_id[48];
+                                            snprintf(tog_id, sizeof(tog_id), "##ae_tog_%d", i);
+                                            snprintf(open_id, sizeof(open_id), "##ae_open_%d", i);
+
+                                            SetCursorScreenPos(ImVec2(ex, eb_y));
+                                            if (browser_button(tog_id, sc.enabled ? "Enabled" : "Off", tog_w, eb_h,
+                                                               sc.enabled))
+                                                AutoExec::SetScriptEnabled(sc.fullPath, !sc.enabled);
+
+                                            ex -= 5.0f * scale + open_w;
+                                            SetCursorScreenPos(ImVec2(ex, eb_y));
+                                            if (browser_button(open_id, "Open", open_w, eb_h, false))
+                                            {
+                                                std::string src;
+                                                if (AutoExec::ReadScript(sc.fullPath, src))
                                                 {
-                                                    auto oit = props_bool_overrides.find(entry.name);
-                                                    bool bval = oit != props_bool_overrides.end() ? oit->second
-                                                                                                  : entry.bool_value;
-                                                    SetCursorScreenPos(ImVec2(sorg.x + ppad + spw - 46.0f * scale,
-                                                                              sy + (row_h2 - 22.0f * scale) * 0.5f));
-                                                    if (draw_toggle("##props_pane_bool", &bval, scale))
-                                                    {
-                                                        props_bool_overrides[entry.name] = bval;
-                                                        props_bool_tick = GetTickCount64();
-                                                        explorer_queue_set_property(snapshot->generation, props_node,
-                                                                                    props_path, entry.name,
-                                                                                    bval ? "true" : "false", 3, bval);
-                                                    }
+                                                    add_tab(sc.name, src);
+                                                    active_view = 0;
                                                 }
-                                                else if (entry.kind != 0 && entry.name != "ClassName" &&
-                                                         entry.name != "UniqueId")
+                                            }
+
+                                            if (i + 1 < item_count)
+                                                sep(ry + ae_row_h);
+                                            ry += ae_row_h;
+                                        }
+                                    }
+
+                                    y = top + total_h;
+                                }
+                            }
+
+                            if (settings_section == 4)
+                            {
+                                // LIBRARIES
+                                section_label("LIBRARIES");
+                                {
+                                    const int rows = 3;
+                                    const float top = y;
+                                    card(rows * row_h + 8.0f * scale);
+                                    float ry = top + 4.0f * scale;
+
+                                    bool oth = FeatureGates::OthEnabled();
+                                    if (toggle_row("##set_oth", "OTH library",
+                                                   "Applies next inject / teleport; hookfunction stays enabled", &oth,
+                                                   ry, false))
+                                        FeatureGates::SetOthEnabled(oth);
+                                    ry += row_h;
+
+                                    bool raknet = FeatureGates::RaknetEnabled();
+                                    if (toggle_row(
+                                            "##set_raknet", "RakNet library",
+                                            "Applies next inject / teleport; packet hooks stay off when disabled",
+                                            &raknet, ry, false))
+                                        FeatureGates::SetRaknetEnabled(raknet);
+                                    ry += row_h;
+
+                                    bool net = FeatureGates::NetEnabled();
+                                    if (toggle_row(
+                                            "##set_net", "Net library",
+                                            "Volt-style packet API; applies next inject / teleport; off by default",
+                                            &net, ry, true))
+                                        FeatureGates::SetNetEnabled(net);
+
+                                    y = top + rows * row_h + 8.0f * scale;
+                                }
+                            }
+
+                            if (settings_section == 5)
+                            {
+                                // EMULATOR
+                                section_label("EMULATOR");
+                                const orion::emu_api::Api* emu_api = EmuBridge::Api();
+                                if (emu_api)
+                                {
+                                    static char emu_status[4096] = {};
+                                    const int emu_status_len =
+                                        emu_api->status ? emu_api->status(emu_status, sizeof(emu_status)) : 0;
+                                    emu_status[sizeof(emu_status) - 1] = '\0';
+
+                                    int flag_count = 0;
+                                    for (uint32_t i = 0; i < emu_api->flag_count; ++i)
+                                        if (emu_api->flags[i].name)
+                                            ++flag_count;
+
+                                    const float header_h = 64.0f * scale;
+                                    const float flag_h = 48.0f * scale;
+                                    const float control_row_h = 52.0f * scale;
+                                    const float wrap_w = w - card_pad * 2.0f;
+                                    const ImVec2 status_sz = emu_status_len > 0
+                                                                 ? CalcTextSize(emu_status, nullptr, false, wrap_w)
+                                                                 : ImVec2(0.0f, 0.0f);
+                                    const float status_block = emu_status_len > 0 ? status_sz.y + 14.0f * scale : 0.0f;
+                                    const float card_h = header_h + flag_count * flag_h + control_row_h * 2.0f +
+                                                         status_block + 8.0f * scale;
+
+                                    const float top = y;
+                                    card(card_h);
+                                    float ry = top + 4.0f * scale;
+
+                                    sdl->AddText(ImVec2(x + card_pad, ry + 12.0f * scale), kTextPrimary, "Emulator");
+                                    sdl->AddText(ImVec2(x + card_pad, ry + 33.0f * scale), kTextSecondary,
+                                                 emu_api->build ? emu_api->build : "attached");
+                                    {
+                                        const char* badge = "Attached";
+                                        const ImVec2 bs = CalcTextSize(badge);
+                                        const float bw = bs.x + 32.0f * scale;
+                                        const float bh = 24.0f * scale;
+                                        const float bx = x + w - card_pad - bw;
+                                        const float by = ry + (header_h - bh) * 0.5f;
+                                        sdl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh),
+                                                           IM_COL32(26, 44, 34, 255), bh * 0.5f);
+                                        sdl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh),
+                                                     IM_COL32(58, 108, 74, 255), bh * 0.5f);
+                                        sdl->AddCircleFilled(ImVec2(bx + 13.0f * scale, by + bh * 0.5f), 3.0f * scale,
+                                                             kGreen);
+                                        sdl->AddText(ImVec2(bx + 22.0f * scale, by + (bh - bs.y) * 0.5f),
+                                                     IM_COL32(150, 222, 174, 255), badge);
+                                    }
+                                    ry += header_h;
+                                    sep(ry);
+
+                                    for (uint32_t i = 0; i < emu_api->flag_count; ++i)
+                                    {
+                                        const orion::emu_api::FlagInfo& flag = emu_api->flags[i];
+                                        if (!flag.name)
+                                            continue;
+                                        PushID(flag.name);
+                                        bool on = emu_api->flag_get(flag.name) > 0;
+                                        SetCursorScreenPos(
+                                            ImVec2(x + w - card_pad - toggle_w, ry + (flag_h - toggle_h) * 0.5f));
+                                        const bool changed = draw_toggle("##emu_flag", &on, scale);
+                                        const bool hovered = IsItemHovered();
+                                        PopID();
+                                        if (changed)
+                                            emu_api->flag_set(flag.name, on ? 1 : 0);
+
+                                        const float ty = ry + (flag_h - GetFontSize()) * 0.5f;
+                                        sdl->AddText(ImVec2(x + card_pad, ty), kTextPrimary, flag.name);
+                                        if (flag.effect == orion::emu_api::Effect::NextAttach)
+                                        {
+                                            const float name_w = CalcTextSize(flag.name).x;
+                                            sdl->AddText(
+                                                ImVec2(x + card_pad + name_w + 8.0f * scale, ty + 2.0f * scale),
+                                                kTextSecondary, "next launch");
+                                        }
+                                        if (hovered && flag.note && flag.note[0])
+                                            SetTooltip("%s", flag.note);
+                                        ry += flag_h;
+                                        sep(ry);
+                                    }
+
+                                    // Console controls
+                                    {
+                                        const char* close_label = "Close console";
+                                        const char* open_label = "Open console";
+                                        const float close_w = chip_btn_width(close_label, scale);
+                                        const float open_w = chip_btn_width(open_label, scale);
+                                        const float by = ry + (control_row_h - chip_h) * 0.5f;
+                                        SetCursorScreenPos(ImVec2(x + w - card_pad - close_w, by));
+                                        if (chip_btn("##emu_console_close", close_label, scale))
+                                            emu_api->console(0);
+                                        SetCursorScreenPos(
+                                            ImVec2(x + w - card_pad - close_w - 8.0f * scale - open_w, by));
+                                        if (chip_btn("##emu_console_open", open_label, scale))
+                                            emu_api->console(1);
+                                        sdl->AddText(ImVec2(x + card_pad, ry + (control_row_h - GetFontSize()) * 0.5f),
+                                                     kTextSecondary, "Console");
+                                        ry += control_row_h;
+                                        sep(ry);
+                                    }
+
+                                    // HWID profile
+                                    {
+                                        static char hwid_profile[256] = {};
+                                        const float apply_w = chip_btn_width("Apply", scale);
+                                        const float field_x = x + card_pad;
+                                        const float field_w = w - card_pad * 2.0f - apply_w - 10.0f * scale;
+                                        const float field_y = ry + (control_row_h - chip_h) * 0.5f;
+                                        SetCursorScreenPos(ImVec2(field_x, field_y));
+                                        PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * scale);
+                                        PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * scale, 6.0f * scale));
+                                        PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.039f, 0.039f, 0.039f, 1.0f));
+                                        PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.102f, 0.102f, 0.102f, 1.0f));
+                                        PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.141f, 0.141f, 0.141f, 1.0f));
+                                        SetNextItemWidth(field_w);
+                                        InputTextWithHint("##hwid_profile", "HWID profile", hwid_profile,
+                                                          sizeof(hwid_profile));
+                                        PopStyleColor(3);
+                                        PopStyleVar(2);
+                                        SetCursorScreenPos(ImVec2(field_x + field_w + 10.0f * scale, field_y));
+                                        if (chip_btn("##emu_apply", "Apply", scale, true) && hwid_profile[0])
+                                            emu_api->seed_set(hwid_profile);
+                                        ry += control_row_h;
+                                    }
+
+                                    if (emu_status_len > 0)
+                                    {
+                                        sep(ry);
+                                        sdl->AddText(GetFont(), GetFontSize(), ImVec2(x + card_pad, ry + 12.0f * scale),
+                                                     kTextSecondary, emu_status, nullptr, wrap_w);
+                                        ry += status_block;
+                                    }
+
+                                    y = top + card_h + 8.0f * scale;
+                                }
+                                else
+                                {
+                                    const float top = y;
+                                    card(66.0f * scale);
+                                    sdl->AddText(ImVec2(x + card_pad, top + 19.0f * scale), kTextPrimary, "Emulator");
+                                    sdl->AddText(ImVec2(x + card_pad, top + 40.0f * scale), kTextSecondary,
+                                                 "Emulator not attached");
+                                    y = top + 66.0f * scale;
+                                }
+                            }
+
+                            if (settings_section == 6)
+                            {
+                                // UPDATES
+                                section_label("UPDATES");
+                                {
+                                    const int rows = 3;
+                                    const float top = y;
+                                    card(rows * row_h + 8.0f * scale);
+                                    float ry = top + 4.0f * scale;
+
+                                    bool auto_update = FeatureGates::AutoUpdateEnabled();
+                                    if (toggle_row("##set_autoupdate", "Auto-update",
+                                                   "Automatically download new builds on startup", &auto_update, ry,
+                                                   false))
+                                    {
+                                        FeatureGates::SetAutoUpdateEnabled(auto_update);
+                                        if (auto_update && Updater::IsUpdateAvailable() && !Updater::IsUpdating())
+                                            Updater::TriggerUpdate();
+                                    }
+                                    ry += row_h;
+
+                                    const bool update_avail = Updater::IsUpdateAvailable();
+                                    const bool updating = Updater::IsUpdating();
+                                    const std::string upd_msg = Updater::GetStatusMessage();
+                                    const char* action = updating ? "Updating..." : (update_avail ? "Update" : "Check");
+                                    const float action_w = chip_btn_width(action, scale);
+                                    SetCursorScreenPos(
+                                        ImVec2(x + w - card_pad - action_w, ry + (row_h - chip_h) * 0.5f));
+                                    if (chip_btn("##set_update", action, scale, update_avail, false, !updating))
+                                    {
+                                        if (update_avail)
+                                            Updater::TriggerUpdate();
+                                        else
+                                            Updater::TriggerUpdate(false);
+                                    }
+                                    row_text("Module update", upd_msg.empty() ? "Up to date" : upd_msg.c_str(), ry);
+                                    sep(ry + row_h);
+                                    ry += row_h;
+
+                                    const float unload_w = chip_btn_width("Unload", scale);
+                                    SetCursorScreenPos(
+                                        ImVec2(x + w - card_pad - unload_w, ry + (row_h - chip_h) * 0.5f));
+                                    if (chip_btn("##set_unload", "Unload", scale, false, true))
+                                        exit(0);
+                                    row_text("Unload module", "Detach and exit process", ry);
+
+                                    y = top + rows * row_h + 8.0f * scale;
+                                }
+                            }
+
+                            if (settings_section == 7)
+                            {
+                                // BLOCKLIST
+                                section_label("BLOCKLIST");
+                                {
+                                    static char blocklist_filter[128] = {};
+
+                                    const char* info_desc =
+                                        "Toggle what executor scripts are blocked from using. Changes apply "
+                                        "immediately and persist in blocklist.json.";
+                                    const float info_w = w - card_pad * 2.0f;
+                                    const ImVec2 info_ts =
+                                        GetFont()->CalcTextSizeA(GetFontSize(), FLT_MAX, info_w, info_desc);
+                                    const float info_h = 35.0f * scale + info_ts.y + 12.0f * scale;
+                                    const float top = y;
+                                    card(info_h);
+                                    sdl->AddText(ImVec2(x + card_pad, top + 14.0f * scale), kTextPrimary,
+                                                 "API blocklist");
+                                    sdl->AddText(GetFont(), GetFontSize(), ImVec2(x + card_pad, top + 35.0f * scale),
+                                                 kTextSecondary, info_desc, nullptr, info_w);
+                                    y = top + info_h + 8.0f * scale;
+
+                                    {
+                                        const BlockList::Status bl_status = BlockList::GetStatus();
+                                        const bool notice =
+                                            bl_status.migrated || bl_status.hadInvalid || bl_status.incompatible ||
+                                            !bl_status.unknownFunctions.empty() || !bl_status.unknownServices.empty();
+                                        if (!bl_status.note.empty())
+                                        {
+                                            const float status_w = w - card_pad * 2.0f;
+                                            const ImVec2 status_ts = GetFont()->CalcTextSizeA(
+                                                GetFontSize(), FLT_MAX, status_w, bl_status.note.c_str());
+                                            const float status_h = 35.0f * scale + status_ts.y + 12.0f * scale;
+                                            const float status_top = y;
+                                            card(status_h);
+                                            sdl->AddText(ImVec2(x + card_pad, status_top + 14.0f * scale), kTextPrimary,
+                                                         "Blocklist config");
+                                            sdl->AddText(GetFont(), GetFontSize(),
+                                                         ImVec2(x + card_pad, status_top + 35.0f * scale),
+                                                         notice ? IM_COL32(255, 200, 80, 255) : kTextSecondary,
+                                                         bl_status.note.c_str(), nullptr, status_w);
+                                            y = status_top + status_h + 8.0f * scale;
+                                        }
+                                    }
+
+                                    {
+                                        const float search_h = 38.0f * scale;
+                                        SetCursorScreenPos(ImVec2(x, y));
+                                        PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f * scale);
+                                        PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f * scale, 8.0f * scale));
+                                        PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.039f, 0.039f, 0.039f, 1.0f));
+                                        PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.102f, 0.102f, 0.102f, 1.0f));
+                                        PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.141f, 0.141f, 0.141f, 1.0f));
+                                        PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+                                        PushStyleColor(ImGuiCol_TextDisabled, ImVec4(0.42f, 0.42f, 0.42f, 1.0f));
+                                        SetNextItemWidth(w);
+                                        InputTextWithHint("##blocklist_search", "Search functions and services...",
+                                                          blocklist_filter, sizeof(blocklist_filter));
+                                        PopStyleColor(5);
+                                        PopStyleVar(2);
+                                        y += search_h + 8.0f * scale;
+                                    }
+
+                                    const auto draw_group =
+                                        [&](const char* title, const std::vector<const char*>& names, bool services)
+                                    {
+                                        if (names.empty())
+                                            return;
+                                        const float compact_row_h = 32.0f * scale;
+                                        const float group_head_h = 42.0f * scale;
+
+                                        std::vector<std::pair<size_t, const char*>> shown;
+                                        for (size_t i = 0; i < names.size(); ++i)
+                                            if (contains_icase(std::string(names[i]), blocklist_filter))
+                                                shown.push_back({i, names[i]});
+
+                                        const float group_top = y;
+                                        if (shown.empty())
+                                        {
+                                            const float empty_h = group_head_h + 34.0f * scale;
+                                            card(empty_h);
+                                            char heading[96];
+                                            snprintf(heading, sizeof(heading), "%s  (0 matches)", title);
+                                            sdl->AddText(ImVec2(x + card_pad, group_top + 13.0f * scale), kTextPrimary,
+                                                         heading);
+                                            sdl->AddText(ImVec2(x + card_pad, group_top + group_head_h + 4.0f * scale),
+                                                         kTextSecondary, "No matches");
+                                            y = group_top + empty_h + 8.0f * scale;
+                                            return;
+                                        }
+
+                                        int active = 0;
+                                        for (const auto& entry : shown)
+                                        {
+                                            const bool blocked = services ? BlockList::IsServiceBlocked(entry.second)
+                                                                          : BlockList::IsFunctionBlocked(entry.second);
+                                            if (blocked)
+                                                ++active;
+                                        }
+
+                                        char heading[160];
+                                        if (blocklist_filter[0])
+                                            snprintf(heading, sizeof(heading), "%s  (%d/%zu blocked, %zu shown)", title,
+                                                     active, shown.size(), names.size());
+                                        else
+                                            snprintf(heading, sizeof(heading), "%s  (%d/%zu blocked)", title, active,
+                                                     names.size());
+                                        const float group_h =
+                                            group_head_h + shown.size() * compact_row_h + 6.0f * scale;
+                                        card(group_h);
+                                        sdl->AddText(ImVec2(x + card_pad, group_top + 13.0f * scale), kTextPrimary,
+                                                     heading);
+
+                                        float gy = group_top + group_head_h;
+                                        for (size_t row = 0; row < shown.size(); ++row)
+                                        {
+                                            const size_t original_index = shown[row].first;
+                                            const char* name = shown[row].second;
+                                            bool blocked = services ? BlockList::IsServiceBlocked(name)
+                                                                    : BlockList::IsFunctionBlocked(name);
+                                            char id[64];
+                                            snprintf(id, sizeof(id), "##blk_%s_%zu", services ? "svc" : "fn",
+                                                     original_index);
+                                            SetCursorScreenPos(ImVec2(x + w - card_pad - toggle_w,
+                                                                      gy + (compact_row_h - toggle_h) * 0.5f));
+                                            if (draw_toggle(id, &blocked, scale))
+                                            {
+                                                if (services)
+                                                    BlockList::SetServiceBlocked(name, blocked);
+                                                else
+                                                    BlockList::SetFunctionBlocked(name, blocked);
+                                            }
+                                            sdl->AddText(
+                                                ImVec2(x + card_pad, gy + (compact_row_h - GetFontSize()) * 0.5f),
+                                                blocked ? kTextPrimary : kTextSecondary, name);
+                                            if (row + 1 < shown.size())
+                                                sep(gy + compact_row_h);
+                                            gy += compact_row_h;
+                                        }
+                                        y = group_top + group_h + 8.0f * scale;
+                                    };
+
+                                    draw_group("SERVICES", BlockList::Services(), true);
+                                    draw_group("FUNCTIONS", BlockList::Functions(), false);
+                                }
+                            }
+
+                            if (settings_section == 8)
+                            {
+                                // ABOUT
+                                section_label("ABOUT");
+                                const float top = y;
+                                const float card_h = 232.0f * scale;
+                                card(card_h);
+                                const ImVec2 logo_c(x + 40.0f * scale, top + 42.0f * scale);
+                                if (c_ui::orion_mark_atlas)
+                                {
+                                    const float mw = 40.0f * scale;
+                                    const float mh = mw * static_cast<float>(orion_mark_height) /
+                                                     static_cast<float>(orion_mark_width);
+                                    sdl->AddImage(reinterpret_cast<ImTextureID>(c_ui::orion_mark_atlas),
+                                                  ImVec2(logo_c.x - mw * 0.5f, logo_c.y - mh * 0.5f),
+                                                  ImVec2(logo_c.x + mw * 0.5f, logo_c.y + mh * 0.5f));
+                                }
+                                else
+                                {
+                                    draw_solar_icon(sdl, ICON_ORION_MARK, logo_c, 38.0f * scale, kTextPrimary);
+                                }
+                                sdl->AddText(ImVec2(x + 64.0f * scale, top + 22.0f * scale), kTextPrimary,
+                                             ModuleInfo::ExecutorName);
+                                sdl->AddText(ImVec2(x + 64.0f * scale, top + 44.0f * scale), kTextSecondary,
+                                             ModuleInfo::VersionLabel);
+
+                                const char* rows[][2] = {
+                                    {"Version", ModuleInfo::VersionLabel},
+                                    {"Target Roblox build", ClientBuild::Version},
+                                    {"Editor", "Monaco (local bundle)"},
+                                    {"Icon set", "Solar bold-duotone"},
+                                };
+                                float ry = top + 84.0f * scale;
+                                for (const auto& row : rows)
+                                {
+                                    sdl->AddText(ImVec2(x + card_pad, ry), kTextSecondary, row[0]);
+                                    const ImVec2 val_sz = CalcTextSize(row[1]);
+                                    sdl->AddText(ImVec2(x + w - card_pad - val_sz.x, ry), kTextSecondary, row[1]);
+                                    sep(ry + 20.0f * scale);
+                                    ry += 32.0f * scale;
+                                }
+                                sdl->AddText(ImVec2(x + card_pad, top + card_h - 30.0f * scale), kTextSecondary,
+                                             "Built for the Roblox client by the Orion project.");
+                                y = top + card_h + 8.0f * scale;
+                            }
+
+                            y += 24.0f * scale;
+                            SetCursorScreenPos(ImVec2(s_org.x, y));
+                            Dummy(ImVec2(1.0f, 1.0f));
+                        }
+                        EndChild();
+                        PopStyleVar();
+                    }
+                    else if (active_view == 6)
+                    {
+                        const double now_sec = ImGui::GetTime();
+                        if (now_sec - spy_last_snapshot >= 0.2)
+                        {
+                            spy_last_snapshot = now_sec;
+                            RemoteSpy::Snapshot(spy_remotes, spy_calls);
+                        }
+                        const auto contains = [](const std::string& value, const std::string& needle) -> bool
+                        {
+                            if (needle.empty())
+                                return true;
+                            std::string a = value, b = needle;
+                            for (auto& c : a)
+                                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                            for (auto& c : b)
+                                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                            return a.find(b) != std::string::npos;
+                        };
+                        const float pad_x = 20.0f * scale;
+                        const float pad_top = 10.0f * scale;
+                        const float pad_bottom = 18.0f * scale;
+                        const float split_gap = 14.0f * scale;
+                        const float area_y = m_org.y + pad_top;
+                        const float area_h = body_h - pad_top - pad_bottom;
+                        const float left_w = 270.0f * scale;
+                        const ImVec2 left_min(m_org.x + pad_x, area_y);
+                        const ImVec2 left_max(left_min.x + left_w, area_y + area_h);
+                        const ImVec2 right_min(left_max.x + split_gap, area_y);
+                        const ImVec2 right_max(m_org.x + main_w - pad_x, area_y + area_h);
+                        const float head_h = 34.0f * scale;
+
+                        bool has_selected = false;
+                        RemoteSpy::RemoteInfo selected;
+                        for (const auto& r : spy_remotes)
+                            if (static_cast<int>(r.id) == spy_selected_remote)
+                            {
+                                selected = r;
+                                has_selected = true;
+                                break;
+                            }
+
+                        // ── Left: REMOTES ──
+                        blaze_panel_card(mdl, left_min, left_max, scale);
+                        blaze_panel_head(mdl, left_min, left_max, "REMOTES", scale, 34.0f);
+                        {
+                            char cb[24];
+                            snprintf(cb, sizeof(cb), "%d", static_cast<int>(spy_remotes.size()));
+                            const float csz = 14.0f * scale;
+                            const ImVec2 cts = GetFont()->CalcTextSizeA(csz, FLT_MAX, 0.0f, cb);
+                            const float cw = cts.x + 14.0f * scale;
+                            const float chh = 20.0f * scale;
+                            const ImVec2 cp(left_max.x - 10.0f * scale - cw, left_min.y + (head_h - chh) * 0.5f);
+                            mdl->AddRectFilled(cp, ImVec2(cp.x + cw, cp.y + chh), kAccentSoft, 6.0f * scale);
+                            mdl->AddText(GetFont(), csz, ImVec2(cp.x + 7.0f * scale, cp.y + (chh - cts.y) * 0.5f),
+                                         kAccentLight, cb);
+                        }
+                        SetCursorScreenPos(ImVec2(left_min.x, left_min.y + head_h));
+                        PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+                        PushStyleVar(ImGuiStyleVar_ScrollbarSize, 6.0f * scale);
+                        PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                        if (BeginChild("##rspy_left", ImVec2(left_w, area_h - head_h), false))
+                        {
+                            ImDrawList* ldl = GetWindowDrawList();
+                            const ImVec2 l_org = GetWindowPos();
+                            ImFont* rf = blaze_reg_font();
+                            const float item_h = 50.0f * scale;
+                            const float item_w = left_w - 14.0f * scale;
+                            float y = l_org.y + 4.0f * scale - GetScrollY();
+                            // "All remotes" entry
+                            {
+                                const ImVec2 imin(l_org.x + 7.0f * scale, y + 3.0f * scale);
+                                const ImVec2 imax(imin.x + item_w, imin.y + item_h);
+                                SetCursorScreenPos(imin);
+                                const bool clicked = InvisibleButton("##rspy_remote_all", ImVec2(item_w, item_h));
+                                const bool hov = IsItemHovered();
+                                const bool sel = spy_selected_remote == 0;
+                                if (sel)
+                                {
+                                    ldl->AddRectFilled(imin, imax, kBgActive, 9.0f * scale);
+                                    ldl->AddRectFilled(ImVec2(l_org.x + 0.0f, imin.y + 10.0f * scale),
+                                                       ImVec2(l_org.x + 3.0f * scale, imax.y - 10.0f * scale), kAccent,
+                                                       2.0f * scale);
+                                }
+                                else if (hov)
+                                    ldl->AddRectFilled(imin, imax, kBgHover, 9.0f * scale);
+                                const float tx = imin.x + 11.0f * scale;
+                                ldl->AddText(ImVec2(tx, imin.y + 8.0f * scale), kTextPrimary, "All remotes");
+                                ldl->AddText(rf, 14.0f * scale, ImVec2(tx, imin.y + 28.0f * scale), kTextMuted,
+                                             "Every captured remote call");
+                                if (clicked)
+                                    spy_selected_remote = 0;
+                                y += item_h + 6.0f * scale;
+                            }
+                            for (const auto& r : spy_remotes)
+                            {
+                                if (spy_filter[0] && !contains(r.name, spy_filter) &&
+                                    !contains(r.class_name, spy_filter))
+                                    continue;
+                                const ImVec2 imin(l_org.x + 7.0f * scale, y + 3.0f * scale);
+                                const ImVec2 imax(imin.x + item_w, imin.y + item_h);
+                                char rid[48];
+                                snprintf(rid, sizeof(rid), "##rspy_remote_%llu", static_cast<unsigned long long>(r.id));
+                                SetCursorScreenPos(imin);
+                                const bool clicked = InvisibleButton(rid, ImVec2(item_w, item_h));
+                                const bool hov = IsItemHovered();
+                                const bool sel = spy_selected_remote == static_cast<int>(r.id);
+                                if (sel)
+                                {
+                                    ldl->AddRectFilled(imin, imax, kBgActive, 9.0f * scale);
+                                    ldl->AddRectFilled(ImVec2(l_org.x + 0.0f, imin.y + 10.0f * scale),
+                                                       ImVec2(l_org.x + 3.0f * scale, imax.y - 10.0f * scale), kAccent,
+                                                       2.0f * scale);
+                                }
+                                else if (hov)
+                                    ldl->AddRectFilled(imin, imax, kBgHover, 9.0f * scale);
+                                const float tx = imin.x + 11.0f * scale;
+                                const float tw = item_w - 22.0f * scale;
+                                ldl->PushClipRect(ImVec2(tx, imin.y + 4.0f * scale),
+                                                  ImVec2(tx + tw, imin.y + 26.0f * scale), true);
+                                ldl->AddText(ImVec2(tx, imin.y + 8.0f * scale), kTextPrimary,
+                                             r.name.empty() ? "(unnamed)" : r.name.c_str());
+                                ldl->PopClipRect();
+                                char sub[192];
+                                snprintf(sub, sizeof(sub), "%s · %llu calls", r.class_name.c_str(),
+                                         static_cast<unsigned long long>(r.calls));
+                                ldl->PushClipRect(ImVec2(tx, imin.y + 26.0f * scale),
+                                                  ImVec2(tx + tw, imin.y + 44.0f * scale), true);
+                                ldl->AddText(rf, 14.0f * scale, ImVec2(tx, imin.y + 28.0f * scale), kTextMuted, sub);
+                                ldl->PopClipRect();
+                                if (clicked)
+                                    spy_selected_remote = static_cast<int>(r.id);
+                                if (hov)
+                                    SetTooltip("%s [%s]\naddress=%p", r.name.c_str(), r.class_name.c_str(),
+                                               reinterpret_cast<void*>(r.address));
+                                y += item_h + 6.0f * scale;
+                            }
+                            if (spy_remotes.empty())
+                            {
+                                const float hint_y = l_org.y + 4.0f * scale + item_h + 6.0f * scale + 14.0f * scale;
+                                ldl->AddText(rf, 13.5f * scale, ImVec2(l_org.x + 14.0f * scale, hint_y), kTextMuted,
+                                             RemoteSpy::IsEnabled() ? "No remotes captured yet."
+                                                                    : "Remote Spy is off. Click 'Enable spy' above.");
+                            }
+                            SetCursorScreenPos(ImVec2(l_org.x, y + 4.0f * scale));
+                            Dummy(ImVec2(1.0f, 1.0f));
+                        }
+                        EndChild();
+                        PopStyleColor();
+                        PopStyleVar(2);
+
+                        // ── Right: selected remote, table, fixed detail bar ──
+                        blaze_panel_card(mdl, right_min, right_max, scale);
+                        const float rhead_h = 40.0f * scale;
+                        const float rw = right_max.x - right_min.x;
+                        mdl->AddRectFilled(right_min, ImVec2(right_max.x, right_min.y + rhead_h), kPanelHeadBg,
+                                           12.0f * scale, ImDrawFlags_RoundCornersTop);
+                        mdl->AddLine(ImVec2(right_min.x + 1.0f * scale, right_min.y + rhead_h - 0.5f),
+                                     ImVec2(right_max.x - 1.0f * scale, right_min.y + rhead_h - 0.5f), kRowLine, 1.0f);
+                        {
+                            const char* nm = has_selected
+                                                 ? (selected.name.empty() ? "(unnamed)" : selected.name.c_str())
+                                                 : "Select a remote";
+                            const float nm_sz = 14.0f * scale;
+                            const float nth = GetFont()->CalcTextSizeA(nm_sz, FLT_MAX, 0.0f, nm).y;
+                            mdl->AddText(GetFont(), nm_sz,
+                                         ImVec2(right_min.x + 12.0f * scale, right_min.y + (rhead_h - nth) * 0.5f),
+                                         kTextPrimary, nm);
+                            const float nm_w = GetFont()->CalcTextSizeA(nm_sz, FLT_MAX, 0.0f, nm).x;
+                            const char* cls = has_selected ? selected.class_name.c_str() : "RemoteEvent";
+                            blaze_badge(mdl,
+                                        ImVec2(right_min.x + 12.0f * scale + nm_w + 8.0f * scale,
+                                               right_min.y + (rhead_h - 17.0f * scale) * 0.5f),
+                                        cls, kTextMuted, IM_COL32(0x28, 0x2A, 0x34, 255), scale);
+                            const char* bl = !has_selected ? "Block" : (selected.blocked ? "Unblock" : "Block");
+                            const char* ig = !has_selected ? "Ignore" : (selected.ignored ? "Unignore" : "Ignore");
+                            const float ig_w = blaze_pill_width(ig, scale);
+                            const float bl_w = blaze_pill_width(bl, scale);
+                            const float ig_x = right_max.x - 12.0f * scale - ig_w;
+                            const float bl_x = ig_x - 6.0f * scale - bl_w;
+                            const float py = right_min.y + (rhead_h - 26.0f * scale) * 0.5f;
+                            SetCursorScreenPos(ImVec2(bl_x, py));
+                            if (blaze_dd_pill("##rspy_block", bl, scale, has_selected && selected.blocked, 26.0f,
+                                              has_selected))
+                                RemoteSpy::SetRemoteBlocked(selected.id, !selected.blocked);
+                            SetCursorScreenPos(ImVec2(ig_x, py));
+                            if (blaze_dd_pill("##rspy_ignore", ig, scale, has_selected && selected.ignored, 26.0f,
+                                              has_selected))
+                                RemoteSpy::SetRemoteIgnored(selected.id, !selected.ignored);
+                        }
+
+                        const float thead_h = 32.0f * scale;
+                        const float detail_h = 56.0f * scale;
+                        const float table_top = right_min.y + rhead_h;
+                        const ImVec2 th_min(right_min.x + 1.0f * scale, table_top);
+                        const ImVec2 th_max(right_max.x - 1.0f * scale, table_top + thead_h);
+                        mdl->AddRectFilled(th_min, th_max, IM_COL32(32, 33, 41, 204));
+                        mdl->AddLine(ImVec2(th_min.x, th_max.y - 0.5f), ImVec2(th_max.x, th_max.y - 0.5f), kBorder,
+                                     1.0f);
+                        const float cell_pad = 12.0f * scale;
+                        const float col_gap = 8.0f * scale;
+                        const float col_time = 64.0f * scale;
+                        const float col_dir = 38.0f * scale;
+                        const float col_method = 90.0f * scale;
+                        const float col_origin = 68.0f * scale;
+                        const float inner_rw = rw - 2.0f * scale;
+                        const float col_args = ImMax(40.0f * scale, inner_rw - cell_pad * 2.0f - col_time - col_dir -
+                                                                        col_method - col_origin - col_gap * 4.0f);
+                        float col_x[5];
+                        col_x[0] = th_min.x + cell_pad;
+                        col_x[1] = col_x[0] + col_time + col_gap;
+                        col_x[2] = col_x[1] + col_dir + col_gap;
+                        col_x[3] = col_x[2] + col_method + col_gap;
+                        col_x[4] = col_x[3] + col_args + col_gap;
+                        const float col_w[5] = {col_time, col_dir, col_method, col_args, col_origin};
+                        static const char* const kSpyCols[5] = {"Time", "Dir", "Method", "Arguments", "Origin"};
+                        for (int ci = 0; ci < 5; ++ci)
+                        {
+                            const float hsz = 13.5f * scale;
+                            const float hth = GetFont()->CalcTextSizeA(hsz, FLT_MAX, 0.0f, kSpyCols[ci]).y;
+                            mdl->PushClipRect(ImVec2(col_x[ci], th_min.y), ImVec2(col_x[ci] + col_w[ci], th_max.y),
+                                              true);
+                            mdl->AddText(GetFont(), hsz, ImVec2(col_x[ci], th_min.y + (thead_h - hth) * 0.5f),
+                                         kTextMuted, kSpyCols[ci]);
+                            mdl->PopClipRect();
+                        }
+
+                        const float body_top = table_top + thead_h;
+                        const float body_bottom = right_max.y - detail_h;
+                        SetCursorScreenPos(ImVec2(th_min.x, body_top));
+                        PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+                        PushStyleVar(ImGuiStyleVar_ScrollbarSize, 6.0f * scale);
+                        PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                        if (BeginChild("##rspy_table_body",
+                                       ImVec2(inner_rw, ImMax(20.0f * scale, body_bottom - body_top)), false))
+                        {
+                            ImDrawList* tdl = GetWindowDrawList();
+                            const ImVec2 t_org = GetWindowPos();
+                            ImFont* mono = blaze_mono_font();
+                            const float row_sz = 13.5f * scale;
+                            const float row_h = 31.0f * scale;
+                            const float cell_sz = 14.0f * scale;
+                            float y = t_org.y + 1.0f * scale - GetScrollY();
+                            int row_count = 0;
+                            for (const auto& c : spy_calls)
+                            {
+                                if (has_selected && c.remote_id != selected.id)
+                                    continue;
+                                if (spy_direction == 1 && !c.outgoing)
+                                    continue;
+                                if (spy_direction == 2 && c.outgoing)
+                                    continue;
+                                if (spy_filter[0] && !contains(c.args, spy_filter) && !contains(c.method, spy_filter) &&
+                                    !contains(c.remote_name, spy_filter))
+                                    continue;
+                                ++row_count;
+                                const ImVec2 rmin(t_org.x, y);
+                                const ImVec2 rmax(t_org.x + inner_rw, y + row_h);
+                                char rid[48];
+                                snprintf(rid, sizeof(rid), "##rspy_call_%llu", static_cast<unsigned long long>(c.id));
+                                SetCursorScreenPos(rmin);
+                                const bool clicked = InvisibleButton(rid, ImVec2(inner_rw, row_h));
+                                const bool hov = IsItemHovered();
+                                const bool sel = spy_selected_call == c.id;
+                                if (sel)
+                                    tdl->AddRectFilled(rmin, rmax, kBgActive);
+                                else if (hov)
+                                    tdl->AddRectFilled(rmin, rmax, kBgHover);
+                                char time_buf[32];
+                                snprintf(time_buf, sizeof(time_buf), "%llums",
+                                         static_cast<unsigned long long>(c.tick % 1000000));
+                                auto cell = [&](int idx, const char* text, ImU32 col)
+                                {
+                                    tdl->PushClipRect(ImVec2(col_x[idx], y),
+                                                      ImVec2(col_x[idx] + col_w[idx] - 4.0f * scale, y + row_h), true);
+                                    tdl->AddText(mono, cell_sz,
+                                                 ImVec2(col_x[idx], y + (row_h - cell_sz * 1.35f) * 0.5f), col, text);
+                                    tdl->PopClipRect();
+                                };
+                                cell(0, time_buf, kTextDim);
+                                if (c.blocked)
+                                    cell(1, "BLOCK", kBlazeDanger);
+                                else if (c.outgoing)
+                                    cell(1, "OUT", kAccentLight);
+                                else
+                                    cell(1, "IN", kBlazeTeal);
+                                cell(2, c.method.c_str(), kTextPrimary);
+                                cell(3, c.args.c_str(), kTextSecondary);
+                                cell(4, c.origin.c_str(), kTextMuted);
+                                tdl->AddLine(ImVec2(rmin.x, rmax.y - 0.5f), ImVec2(rmax.x, rmax.y - 0.5f), kRowLine,
+                                             1.0f);
+                                if (clicked)
+                                    spy_selected_call = c.id;
+                                y += row_h;
+                            }
+                            if (row_count == 0)
+                            {
+                                ImFont* rf = blaze_reg_font();
+                                tdl->AddText(
+                                    rf, 13.5f * scale, ImVec2(t_org.x + 14.0f * scale, t_org.y + 14.0f * scale),
+                                    kTextMuted,
+                                    !RemoteSpy::IsEnabled()
+                                        ? "Remote Spy is disabled. Click 'Enable spy' in the header to enable it."
+                                        : (spy_calls.empty() ? "Waiting for remote calls..."
+                                                             : "No calls match the current filter."));
+                            }
+                            SetCursorScreenPos(ImVec2(t_org.x, y + 4.0f * scale));
+                            Dummy(ImVec2(1.0f, 1.0f));
+                        }
+                        EndChild();
+                        PopStyleColor();
+                        PopStyleVar(2);
+
+                        // Fixed detail bar (56h) under the table.
+                        const RemoteSpy::CallInfo* sel_call = nullptr;
+                        for (const auto& c : spy_calls)
+                            if (c.id == spy_selected_call)
+                            {
+                                sel_call = &c;
+                                break;
+                            }
+                        const ImVec2 db_min(th_min.x, body_bottom);
+                        const ImVec2 db_max(th_max.x, right_max.y - 1.0f * scale);
+                        mdl->AddRectFilled(db_min, db_max, with_alpha(kInputBg, 0.9f), 12.0f * scale,
+                                           ImDrawFlags_RoundCornersBottom);
+                        mdl->AddLine(ImVec2(db_min.x, db_min.y + 0.5f), ImVec2(db_max.x, db_min.y + 0.5f), kBorder,
+                                     1.0f);
+                        {
+                            std::string generated;
+                            if (sel_call)
+                                generated = RemoteSpy::GenerateCode(*sel_call);
+                            std::string detail =
+                                sel_call ? generated : std::string("Select a call to inspect and copy");
+                            for (char& ch : detail)
+                                if (ch == '\n' || ch == '\r')
+                                    ch = ' ';
+                            const float btn_h = 30.0f * scale;
+                            const float btn_y = db_min.y + (detail_h - btn_h) * 0.5f;
+                            const float exec_w = blaze_btn_width("Execute", scale, ICON_PLAY);
+                            const float copy_code_w = blaze_btn_width("Copy code", scale, ICON_COPY);
+                            const float copy_call_w = blaze_btn_width("Copy call", scale, ICON_COPY);
+                            float bx = db_max.x - 12.0f * scale;
+                            bx -= copy_call_w;
+                            const float x_copy_call = bx;
+                            bx -= 8.0f * scale + copy_code_w;
+                            const float x_copy_code = bx;
+                            bx -= 8.0f * scale + exec_w;
+                            const float x_exec = bx;
+                            SetCursorScreenPos(ImVec2(x_exec, btn_y));
+                            if (blaze_btn("##rspy_exec", "Execute", btn_h, scale, blaze_btn_kind::normal, ICON_PLAY,
+                                          sel_call != nullptr) &&
+                                sel_call)
+                                RemoteSpy::RequestExecute(generated);
+                            SetCursorScreenPos(ImVec2(x_copy_code, btn_y));
+                            if (blaze_btn("##rspy_copy_code", "Copy code", btn_h, scale, blaze_btn_kind::normal,
+                                          ICON_COPY, sel_call != nullptr) &&
+                                sel_call)
+                                SetClipboardText(generated.c_str());
+                            SetCursorScreenPos(ImVec2(x_copy_call, btn_y));
+                            if (blaze_btn("##rspy_copy_call", "Copy call", btn_h, scale, blaze_btn_kind::normal,
+                                          ICON_COPY, sel_call != nullptr) &&
+                                sel_call)
+                                SetClipboardText(RemoteSpy::FormatCallForCopy(*sel_call).c_str());
+                            ImFont* mono = blaze_mono_font();
+                            const float dsz = 13.5f * scale;
+                            const float dth = mono->CalcTextSizeA(dsz, FLT_MAX, 0.0f, detail.c_str()).y;
+                            mdl->PushClipRect(ImVec2(db_min.x + 12.0f * scale, db_min.y),
+                                              ImVec2(x_exec - 10.0f * scale, db_max.y), true);
+                            mdl->AddText(mono, dsz,
+                                         ImVec2(db_min.x + 12.0f * scale, db_min.y + (detail_h - dth) * 0.5f),
+                                         sel_call ? kTextSecondary : kTextMuted, detail.c_str());
+                            mdl->PopClipRect();
+                        }
+                    }
+                    else if (active_view == 5)
+                    {
+                        static std::string selected_path = "game";
+                        static std::unordered_set<std::string> expanded_paths = {"game"};
+                        static std::string last_click_path;
+                        static double last_click_time = -1000.0;
+                        static std::string last_tool_sync_path;
+                        static uint64_t last_tool_pick_seen = 0;
+                        static bool scroll_to_selected_pending = false;
+                        // Visible-row cache: rebuilding rows and scanning every node
+                        // for the selection on every frame made snapshot refresh hitch.
+                        static std::vector<int> cached_rows;
+                        static uint64_t cached_rows_gen = ~0ULL;
+                        static uint64_t cached_expanded_version = 0;
+                        static uint64_t expanded_version = 0;
+                        static std::string cached_filter;
+                        static uint64_t selected_check_gen = 0;
+                        // Docked properties pane, opened by double-clicking a row.
+                        static bool props_open = true;
+                        static std::string props_path;
+                        static int props_node = -1;
+                        static uint64_t props_gen_seen = 0;
+                        static char props_filter[64] = {};
+                        static std::unordered_map<std::string, std::string> props_buffers;
+                        static std::unordered_map<std::string, bool> props_bool_overrides;
+                        static std::string props_active_key;
+                        static std::string props_focus_key;
+                        // ImGui color picker popup for Color3 values.
+                        static bool props_color_request = false;
+                        static std::string props_color_name;
+                        static std::string props_color_path;
+                        static uint64_t props_color_gen = 0;
+                        static int props_color_node = -1;
+                        static float props_color_value[3] = {1.0f, 1.0f, 1.0f};
+                        static uint64_t props_bool_tick = 0;
+                        static uint64_t props_seen_serial = 0;
+                        static uint64_t props_force_seen = 0;
+                        static std::unordered_set<std::string> props_collapsed;
+
+                        ImDrawList* xdl = mdl;
+                        const ImVec2 x_org = m_org;
+                        const float pad = 16.0f * scale;
+                        const float bar_h = 58.0f * scale;
+                        auto snapshot = tree_get_snapshot();
+                        const uint64_t now_tick = GetTickCount64();
+
+                        if (snapshot && snapshot->valid && !selected_path.empty() &&
+                            snapshot->generation != selected_check_gen)
+                        {
+                            selected_check_gen = snapshot->generation;
+                            bool selected_exists = false;
+                            for (const auto& node : snapshot->nodes)
+                                if (node.path == selected_path)
+                                {
+                                    selected_exists = true;
+                                    break;
+                                }
+                            if (!selected_exists)
+                                selected_path = snapshot->nodes.empty() ? "" : snapshot->nodes[0].path;
+                        }
+
+                        if (snapshot && snapshot->valid)
+                        {
+                            std::string picked_full;
+                            uint64_t picked_id = 0;
+                            uint64_t pick_serial = 0;
+                            {
+                                std::lock_guard<std::mutex> lock(g_tool_pick_mutex);
+                                pick_serial = g_tool_pick_serial;
+                                if (pick_serial != last_tool_pick_seen)
+                                {
+                                    picked_full = g_tool_pick_full_name;
+                                    picked_id = g_tool_pick_instance_id;
+                                }
+                            }
+                            if (pick_serial != last_tool_pick_seen)
+                            {
+                                last_tool_pick_seen = pick_serial;
+                                if (picked_id != 0 || !picked_full.empty())
+                                {
+                                    const int found_idx = picked_id != 0
+                                                              ? tree_find_by_instance_id(*snapshot, picked_id)
+                                                              : tree_find_by_full_name(*snapshot, picked_full);
+                                    if (found_idx >= 0)
+                                    {
+                                        selected_path = snapshot->nodes[found_idx].path;
+                                        int cur = snapshot->nodes[found_idx].parent;
+                                        while (cur > 0 && cur < static_cast<int>(snapshot->nodes.size()))
+                                        {
+                                            expanded_paths.insert(snapshot->nodes[cur].path);
+                                            cur = snapshot->nodes[cur].parent;
+                                        }
+                                        expanded_paths.insert("game");
+                                        expanded_version++;
+                                        last_tool_sync_path = selected_path;
+                                        explorer_filter[0] = '\0';
+                                        scroll_to_selected_pending = true;
+                                    }
+                                }
+                            }
+                            if (!selected_path.empty() && !g_tool_select_pending.load(std::memory_order_acquire) &&
+                                (last_tool_sync_path != selected_path || g_tool_select_failed.exchange(false)))
+                            {
+                                int sel_idx = -1;
+                                for (int i = 0; i < static_cast<int>(snapshot->nodes.size()); ++i)
+                                    if (snapshot->nodes[i].path == selected_path)
+                                    {
+                                        sel_idx = i;
+                                        break;
+                                    }
+                                if (sel_idx >= 0)
+                                {
+                                    last_tool_sync_path = selected_path;
+                                    {
+                                        std::lock_guard<std::mutex> lock(g_tool_state_mutex);
+                                        g_tool_state.has_target = false;
+                                    }
+                                    tool_queue_select_tree(snapshot->generation, sel_idx);
+                                }
+                            }
+                        }
+
+                        // BlazeUI split layout: DATAMODEL card + Properties card (actions live in the header).
+                        const float pad_x = 20.0f * scale;
+                        const float pad_top = 10.0f * scale;
+                        const float pad_bottom = 18.0f * scale;
+                        const float split_gap = 14.0f * scale;
+                        const float area_y = x_org.y + pad_top;
+                        const float area_h = body_h - pad_top - pad_bottom;
+                        const float props_w = props_open ? 320.0f * scale : 0.0f;
+                        const float tree_w = main_w - pad_x * 2.0f - (props_open ? props_w + split_gap : 0.0f);
+                        const float tree_x = x_org.x + pad_x;
+                        const float props_x = tree_x + tree_w + split_gap;
+                        const float xhead_h = 34.0f * scale;
+                        const float xtree_body_h = area_h - xhead_h;
+                        if (snapshot && snapshot->valid && !snapshot->nodes.empty() &&
+                            (cached_rows_gen != snapshot->generation || cached_expanded_version != expanded_version ||
+                             cached_filter != explorer_filter))
+                        {
+                            cached_rows.clear();
+                            std::vector<int>& rows = cached_rows;
+                            const int total = static_cast<int>(snapshot->nodes.size());
+                            if (explorer_filter[0])
+                            {
+                                std::vector<char> visible(total, 0);
+                                for (int i = 0; i < total; ++i)
+                                {
+                                    if (!tree_matches_filter(snapshot->nodes[i], explorer_filter))
+                                        continue;
+                                    int cur = i;
+                                    while (cur >= 0)
+                                    {
+                                        visible[cur] = 1;
+                                        cur = snapshot->nodes[cur].parent;
+                                    }
+                                }
+                                std::function<void(int)> collect = [&](int idx)
+                                {
+                                    if (!visible[idx])
+                                        return;
+                                    rows.push_back(idx);
+                                    for (int child : snapshot->nodes[idx].children)
+                                        collect(child);
+                                };
+                                collect(0);
+                            }
+                            else
+                            {
+                                std::function<void(int)> collect = [&](int idx)
+                                {
+                                    rows.push_back(idx);
+                                    if (expanded_paths.find(snapshot->nodes[idx].path) == expanded_paths.end())
+                                        return;
+                                    for (int child : snapshot->nodes[idx].children)
+                                        collect(child);
+                                };
+                                collect(0);
+                            }
+                            cached_rows_gen = snapshot->generation;
+                            cached_expanded_version = expanded_version;
+                            cached_filter = explorer_filter;
+                        }
+                        const std::vector<int>& rows = cached_rows;
+
+                        // Tree pane card: DATAMODEL panel head + live node count chip.
+                        blaze_panel_card(xdl, ImVec2(tree_x, area_y), ImVec2(tree_x + tree_w, area_y + area_h), scale);
+                        blaze_panel_head(xdl, ImVec2(tree_x, area_y), ImVec2(tree_x + tree_w, area_y + area_h),
+                                         "DATAMODEL", scale, 34.0f);
+                        if (snapshot && snapshot->valid)
+                        {
+                            const std::string cnt = tree_format_count(snapshot->nodes.size());
+                            const float csz = 14.0f * scale;
+                            const ImVec2 cts = GetFont()->CalcTextSizeA(csz, FLT_MAX, 0.0f, cnt.c_str());
+                            const float cw = cts.x + 14.0f * scale;
+                            const float chh = 20.0f * scale;
+                            const ImVec2 cp(tree_x + tree_w - 10.0f * scale - cw, area_y + (xhead_h - chh) * 0.5f);
+                            xdl->AddRectFilled(cp, ImVec2(cp.x + cw, cp.y + chh), kAccentSoft, 6.0f * scale);
+                            xdl->AddText(GetFont(), csz, ImVec2(cp.x + 7.0f * scale, cp.y + (chh - cts.y) * 0.5f),
+                                         kAccentLight, cnt.c_str());
+                        }
+                        SetCursorScreenPos(ImVec2(tree_x, area_y + xhead_h));
+                        PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                        PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+                        PushStyleVar(ImGuiStyleVar_ScrollbarSize, 6.0f * scale);
+                        PushFont(explorer_body_font());
+                        if (BeginChild("##explorer_tree", ImVec2(tree_w, xtree_body_h), false))
+                        {
+                            ImDrawList* tdl = GetWindowDrawList();
+                            const ImVec2 t_org = GetWindowPos();
+                            if (!snapshot)
+                            {
+                                const char* msg = "Loading DataModel...";
+                                const ImVec2 msz = CalcTextSize(msg);
+                                tdl->AddText(
+                                    ImVec2(t_org.x + (tree_w - msz.x) * 0.5f, t_org.y + (xtree_body_h - msz.y) * 0.5f),
+                                    kTextSecondary, msg);
+                            }
+                            else if (!snapshot->valid)
+                            {
+                                const std::string msg =
+                                    snapshot->error.empty() ? "Explorer snapshot failed" : snapshot->error;
+                                tdl->AddText(ImVec2(t_org.x + 16.0f * scale, t_org.y + 20.0f * scale), kTextSecondary,
+                                             msg.c_str());
+                            }
+                            else if (rows.empty())
+                            {
+                                const char* msg = explorer_filter[0] ? "No matching instances" : "No instances found";
+                                const ImVec2 msz = CalcTextSize(msg);
+                                tdl->AddText(
+                                    ImVec2(t_org.x + (tree_w - msz.x) * 0.5f, t_org.y + (xtree_body_h - msz.y) * 0.5f),
+                                    kTextSecondary, msg);
+                            }
+                            else
+                            {
+                                // Flat Studio-style rows flush to the pane edges; pane
+                                // background stays the panel's own (transparent child).
+                                const float row_h = 29.0f * scale;
+                                if (scroll_to_selected_pending)
+                                {
+                                    int target_row = -1;
+                                    for (size_t ri = 0; ri < rows.size(); ++ri)
+                                        if (snapshot->nodes[rows[ri]].path == selected_path)
+                                        {
+                                            target_row = static_cast<int>(ri);
+                                            break;
+                                        }
+                                    if (target_row >= 0)
+                                    {
+                                        const float target_y = 6.0f * scale + target_row * row_h;
+                                        const float desired = ImMax(0.0f, target_y - (xtree_body_h - row_h) * 0.5f);
+                                        SetScrollY(desired);
+                                    }
+                                    scroll_to_selected_pending = false;
+                                }
+                                const float scroll_y = GetScrollY();
+                                float y = t_org.y + 6.0f * scale - scroll_y;
+                                const float row_x = tree_x + 6.0f * scale;
+                                const float row_w = tree_w - 12.0f * scale;
+                                for (int idx : rows)
+                                {
+                                    const tree_node_t& node = snapshot->nodes[idx];
+                                    const bool has_children = !node.children.empty() || node.truncated;
+                                    const bool selected = selected_path == node.path;
+                                    const ImVec2 rmin(row_x, y);
+                                    const ImVec2 rmax(row_x + row_w, y + row_h);
+                                    const float row_cy = y + row_h * 0.5f;
+                                    const float indent = ImMin(node.depth, 10) * 15.0f * scale;
+                                    const float arrow_cx = rmin.x + 18.0f * scale + indent;
+                                    const ImVec2 arrow_btn_pos(arrow_cx - 14.0f * scale, row_cy - 14.0f * scale);
+
+                                    PushID(idx);
+                                    bool arrow_clicked = false;
+                                    bool arrow_hovered = false;
+                                    if (has_children)
+                                    {
+                                        SetCursorScreenPos(arrow_btn_pos);
+                                        PushID("##expander");
+                                        arrow_clicked =
+                                            InvisibleButton("##expander_btn", ImVec2(28.0f * scale, 28.0f * scale));
+                                        arrow_hovered = IsItemHovered();
+                                        PopID();
+                                        if (arrow_clicked)
+                                        {
+                                            if (expanded_paths.find(node.path) == expanded_paths.end())
+                                                expanded_paths.insert(node.path);
+                                            else
+                                                expanded_paths.erase(node.path);
+                                            expanded_version++;
+                                        }
+                                    }
+                                    const bool expanded =
+                                        explorer_filter[0] || expanded_paths.find(node.path) != expanded_paths.end();
+
+                                    SetCursorScreenPos(ImVec2(row_x, y));
+                                    const bool clicked = InvisibleButton("##explorer_row", ImVec2(row_w, row_h));
+                                    const bool hovered = IsItemHovered() || arrow_hovered;
+                                    if (IsItemClicked(ImGuiMouseButton_Right))
+                                        selected_path = node.path;
+                                    explorer_context_menu(node, scale, selected_path, snapshot->generation, idx);
+
+                                    if (selected)
+                                    {
+                                        tdl->AddRectFilled(rmin, rmax, kBgActive, 7.0f * scale);
+                                        tdl->AddRectFilled(ImVec2(rmin.x, rmin.y + 7.0f * scale),
+                                                           ImVec2(rmin.x + 3.0f * scale, rmax.y - 7.0f * scale),
+                                                           kAccent, 2.0f * scale);
+                                    }
+                                    else if (hovered)
+                                        tdl->AddRectFilled(rmin, rmax, kBgHover, 7.0f * scale);
+
+                                    if (has_children)
+                                    {
+                                        if (arrow_hovered)
+                                            tdl->AddRectFilled(ImVec2(arrow_cx - 13.0f * scale, row_cy - 13.0f * scale),
+                                                               ImVec2(arrow_cx + 13.0f * scale, row_cy + 13.0f * scale),
+                                                               IM_COL32(255, 255, 255, 16), 6.0f * scale);
+                                        const ImU32 arrow_col =
+                                            (selected || arrow_hovered) ? kTextPrimary : kTextSecondary;
+                                        const float as = 5.5f * scale;
+                                        const float stroke = 2.0f * scale;
+                                        if (expanded)
+                                        {
+                                            tdl->AddLine(ImVec2(arrow_cx - as, row_cy - as * 0.50f),
+                                                         ImVec2(arrow_cx, row_cy + as * 0.55f), arrow_col, stroke);
+                                            tdl->AddLine(ImVec2(arrow_cx, row_cy + as * 0.55f),
+                                                         ImVec2(arrow_cx + as, row_cy - as * 0.50f), arrow_col, stroke);
+                                        }
+                                        else
+                                        {
+                                            tdl->AddLine(ImVec2(arrow_cx - as * 0.55f, row_cy - as),
+                                                         ImVec2(arrow_cx + as * 0.50f, row_cy), arrow_col, stroke);
+                                            tdl->AddLine(ImVec2(arrow_cx + as * 0.50f, row_cy),
+                                                         ImVec2(arrow_cx - as * 0.55f, row_cy + as), arrow_col, stroke);
+                                        }
+                                    }
+                                    const float icon_cx = arrow_cx + 17.0f * scale;
+                                    draw_tree_icon(tdl, ImVec2(icon_cx, row_cy), 20.0f * scale, node.class_name, scale);
+                                    const float name_x = icon_cx + 15.0f * scale;
+                                    tdl->PushClipRect(ImVec2(name_x, rmin.y), ImVec2(rmax.x - 10.0f * scale, rmax.y),
+                                                      true);
+                                    tdl->AddText(ImVec2(name_x, y + (row_h - GetFontSize()) * 0.5f),
+                                                 selected ? kTextPrimary : kTextSecondary, node.name.c_str());
+                                    tdl->PopClipRect();
+
+                                    if (clicked)
+                                    {
+                                        const double now_click = GetTime();
+                                        const bool is_double_click =
+                                            last_click_path == node.path && (now_click - last_click_time) < 0.35;
+                                        if (is_double_click)
+                                        {
+                                            last_click_path.clear();
+                                            last_click_time = -1000.0;
+                                        }
+                                        else
+                                        {
+                                            last_click_path = node.path;
+                                            last_click_time = now_click;
+                                        }
+                                        selected_path = node.path;
+                                        if (is_double_click)
+                                        {
+                                            if (props_path != node.path)
+                                            {
+                                                props_buffers.clear();
+                                                props_bool_overrides.clear();
+                                                props_collapsed.clear();
+                                                props_active_key.clear();
+                                                props_focus_key.clear();
+                                                props_seen_serial = 0;
+                                                props_force_seen = 0;
+                                                props_filter[0] = '\0';
+                                            }
+                                            props_open = true;
+                                            props_path = node.path;
+                                            props_node = idx;
+                                            props_gen_seen = snapshot->generation;
+                                        }
+                                        const bool is_script_dbl = is_double_click && snapshot->valid &&
+                                                                   (explorer_is_script_class(node.class_name) ||
+                                                                    explorer_is_script_container(node.class_name));
+                                        if (is_script_dbl && explorer_is_script_container(node.class_name))
+                                        {
+                                            expanded_paths.insert(node.path);
+                                            expanded_version++;
+                                        }
+                                        if (is_script_dbl && g_explorer_decompiling.insert(node.path).second)
+                                        {
+                                            const std::string tab_name =
+                                                (node.name.empty() ? node.class_name : node.name) + ".lua";
+                                            explorer_request_decompile(snapshot->generation, idx, node.class_name,
+                                                                       tab_name, node.path, node.lua_path);
+                                        }
+                                    }
+                                    PopID();
+                                    y += row_h;
+                                }
+                                SetCursorScreenPos(ImVec2(tree_x + 10.0f * scale, y + 8.0f * scale));
+                                Dummy(ImVec2(1.0f, 1.0f));
+                            }
+                        }
+                        EndChild();
+                        PopFont();
+                        PopStyleVar(2);
+                        PopStyleColor();
+
+                        if (props_open)
+                        {
+                            // The pane follows the tree selection (Studio-style), so it
+                            // is simply always showing the selected instance.
+                            if (!selected_path.empty() && props_path != selected_path)
+                            {
+                                props_path = selected_path;
+                                props_node = -1;
+                                props_gen_seen = 0;
+                                props_buffers.clear();
+                                props_bool_overrides.clear();
+                                props_collapsed.clear();
+                                props_active_key.clear();
+                                props_focus_key.clear();
+                                props_seen_serial = 0;
+                                props_force_seen = 0;
+                            }
+                            if (snapshot && snapshot->valid && snapshot->generation != props_gen_seen)
+                            {
+                                props_gen_seen = snapshot->generation;
+                                props_node = -1;
+                                for (int i = 0; i < static_cast<int>(snapshot->nodes.size()); ++i)
+                                    if (snapshot->nodes[i].path == props_path)
+                                    {
+                                        props_node = i;
+                                        break;
+                                    }
+                                if (props_node < 0)
+                                    props_open = false;
+                            }
+                            const tree_node_t* pnode = (props_open && snapshot && snapshot->valid && props_node >= 0 &&
+                                                        props_node < static_cast<int>(snapshot->nodes.size()))
+                                                           ? &snapshot->nodes[props_node]
+                                                           : nullptr;
+                            if (props_open && !pnode)
+                                props_open = false;
+                            if (props_open && pnode)
+                            {
+                                auto pcached = props_get_snapshot(props_path);
+                                const bool phave_current = pcached && pcached->valid && snapshot->valid &&
+                                                           pcached->generation == snapshot->generation &&
+                                                           pcached->node_id == props_node;
+                                const uint64_t pforce = g_props_force_epoch.load(std::memory_order_relaxed);
+                                if ((!phave_current || props_force_seen != pforce) &&
+                                    !g_props_request_pending.load(std::memory_order_acquire))
+                                {
+                                    props_force_seen = pforce;
+                                    props_request_refresh(snapshot->generation, props_node, props_path);
+                                }
+
+                                const float pane_x = props_x;
+                                const float phead_h = 40.0f * scale;
+                                blaze_panel_card(xdl, ImVec2(pane_x, area_y), ImVec2(pane_x + props_w, area_y + area_h),
+                                                 scale);
+                                xdl->AddRectFilled(ImVec2(pane_x, area_y), ImVec2(pane_x + props_w, area_y + phead_h),
+                                                   kPanelHeadBg, 12.0f * scale, ImDrawFlags_RoundCornersTop);
+                                xdl->AddLine(ImVec2(pane_x + 1.0f * scale, area_y + phead_h - 0.5f),
+                                             ImVec2(pane_x + props_w - 1.0f * scale, area_y + phead_h - 0.5f), kRowLine,
+                                             1.0f);
+                                {
+                                    const float nsz = 14.0f * scale;
+                                    const float nth =
+                                        GetFont()->CalcTextSizeA(nsz, FLT_MAX, 0.0f, pnode->name.c_str()).y;
+                                    const float name_w = props_w - 24.0f * scale - 40.0f * scale;
+                                    xdl->PushClipRect(ImVec2(pane_x + 12.0f * scale, area_y),
+                                                      ImVec2(pane_x + 12.0f * scale + name_w, area_y + phead_h), true);
+                                    xdl->AddText(GetFont(), nsz,
+                                                 ImVec2(pane_x + 12.0f * scale, area_y + (phead_h - nth) * 0.5f),
+                                                 kTextPrimary, pnode->name.c_str());
+                                    xdl->PopClipRect();
+                                    const float nm_w = ImMin(
+                                        name_w, GetFont()->CalcTextSizeA(nsz, FLT_MAX, 0.0f, pnode->name.c_str()).x);
+                                    ImFont* rf = blaze_reg_font();
+                                    const float csz = 14.0f * scale;
+                                    const std::string cls_txt = "[" + pnode->class_name + "]";
+                                    const float cth = rf->CalcTextSizeA(csz, FLT_MAX, 0.0f, cls_txt.c_str()).y;
+                                    xdl->AddText(rf, csz,
+                                                 ImVec2(pane_x + 12.0f * scale + nm_w + 8.0f * scale,
+                                                        area_y + (phead_h - cth) * 0.5f),
+                                                 kTextMuted, cls_txt.c_str());
+                                    draw_solar_icon(xdl, ICON_PIN,
+                                                    ImVec2(pane_x + props_w - 20.0f * scale, area_y + phead_h * 0.5f),
+                                                    14.0f * scale, kTextMuted);
+                                }
+                                SetCursorScreenPos(ImVec2(pane_x, area_y + phead_h));
+                                PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+                                PushFont(explorer_body_font());
+                                if (BeginChild("##explorer_props_pane", ImVec2(props_w, area_h - phead_h), false))
+                                {
+                                    ImDrawList* pdl = GetWindowDrawList();
+                                    const ImVec2 porg = GetWindowPos();
+                                    const ImVec2 psz = GetWindowSize();
+                                    const float ppad = 12.0f * scale;
+                                    ImFont* pbold = GetIO().Fonts->Fonts.Size > 2 ? GetIO().Fonts->Fonts[2] : GetFont();
+                                    (void)pdl;
+                                    (void)pbold;
+
+                                    // Filter field inside the card.
+                                    SetCursorScreenPos(ImVec2(porg.x + ppad, porg.y + 8.0f * scale));
+                                    PushStyleVar(ImGuiStyleVar_FrameRounding, 7.0f * scale);
+                                    PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f * scale, 5.0f * scale));
+                                    PushStyleColor(ImGuiCol_FrameBg, ColorConvertU32ToFloat4(kInputBg));
+                                    SetNextItemWidth(psz.x - ppad * 2.0f);
+                                    InputTextWithHint("##props_pane_filter", "Filter Properties", props_filter,
+                                                      sizeof(props_filter));
+                                    PopStyleColor();
+                                    PopStyleVar(2);
+
+                                    const float body_top = porg.y + 48.0f * scale;
+                                    SetCursorScreenPos(ImVec2(porg.x, body_top));
+                                    PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+                                    if (BeginChild("##explorer_props_scroll", ImVec2(psz.x, psz.y - 48.0f * scale),
+                                                   false))
+                                    {
+                                        ImDrawList* sdl2 = GetWindowDrawList();
+                                        const ImVec2 sorg = GetWindowPos();
+                                        const float sscroll = GetScrollY();
+                                        const float spw = psz.x - ppad * 2.0f;
+                                        float sy = sorg.y + 4.0f * scale - sscroll;
+
+                                        auto props = props_get_snapshot(props_path);
+                                        const bool props_current = props && props->valid && snapshot &&
+                                                                   props->generation == snapshot->generation &&
+                                                                   props->node_id == props_node &&
+                                                                   props->path == props_path;
+                                        const bool props_display = props && props->valid && props->path == props_path;
+                                        if (props_current && props->serial != props_seen_serial)
+                                        {
+                                            props_seen_serial = props->serial;
+                                            for (const auto& entry : props->props)
+                                            {
+                                                const std::string key = props_path + "|" + entry.name;
+                                                if (key == props_active_key)
+                                                    continue;
+                                                props_buffers[entry.name] = entry.text;
+                                            }
+                                            if (props->fetched_tick >= props_bool_tick)
+                                                props_bool_overrides.clear();
+                                        }
+
+                                        if (!props_display)
+                                        {
+                                            std::string msg = "Loading properties...";
+                                            if (props && props->path == props_path && !props->error.empty() &&
+                                                !props->valid)
+                                                msg = props->error;
+                                            sdl2->AddText(ImVec2(sorg.x + ppad, sy), kTextSecondary, msg.c_str());
+                                            sy += 28.0f * scale;
+                                        }
+                                        else
+                                        {
+                                            auto category_of = [](const std::string& n) -> const char*
+                                            {
+                                                auto has = [&](const char* needle)
+                                                { return n.find(needle) != std::string::npos; };
+                                                if (n == "Name" || n == "ClassName" || n == "Parent" ||
+                                                    n == "Archivable" || n == "UniqueId")
+                                                    return "Data";
+                                                if (has("CFrame") || n == "Position" || n == "Size" ||
+                                                    n == "Orientation" || n == "Rotation" || n == "Scale" ||
+                                                    has("Pivot") || has("Velocity") || has("Assembly") || has("Vector"))
+                                                    return "Transform";
+                                                if (has("Transparency") || has("Color") || n == "Material" ||
+                                                    has("Texture") || has("Mesh") || n == "Font" || has("Text") ||
+                                                    has("Image") || has("Background") || n == "Visible" ||
+                                                    n == "ZIndex" || n == "Anchor" || n == "CanCollide" ||
+                                                    n == "BrickColor")
+                                                    return "Appearance";
+                                                return "Behavior";
+                                            };
+                                            static const char* const kCats[] = {"Appearance", "Data", "Transform",
+                                                                                "Behavior"};
+
+                                            int shown_total = 0;
+                                            for (const char* cat : kCats)
+                                            {
+                                                std::vector<const prop_entry_t*> rows;
+                                                for (const auto& entry : props->props)
+                                                    if (std::strcmp(category_of(entry.name), cat) == 0 &&
+                                                        (!props_filter[0] || contains_icase(entry.name, props_filter) ||
+                                                         contains_icase(entry.text, props_filter) ||
+                                                         contains_icase(entry.display, props_filter)))
+                                                        rows.push_back(&entry);
+                                                if (rows.empty())
+                                                    continue;
+                                                shown_total += static_cast<int>(rows.size());
+
+                                                const bool collapsed =
+                                                    props_collapsed.find(cat) != props_collapsed.end();
+                                                const float head_h = 28.0f * scale;
+                                                const ImVec2 head_pos(sorg.x + ppad, sy);
+                                                SetCursorScreenPos(head_pos);
+                                                PushID(cat);
+                                                const bool head_clicked =
+                                                    InvisibleButton("##props_cat", ImVec2(spw, head_h));
+                                                const bool head_hovered = IsItemHovered();
+                                                PopID();
+                                                if (head_clicked)
                                                 {
-                                                    const std::string edit_key = props_path + "|" + entry.name;
-                                                    std::string& buffer = props_buffers[entry.name];
-                                                    if (props_active_key != edit_key)
+                                                    if (collapsed)
+                                                        props_collapsed.erase(cat);
+                                                    else
+                                                        props_collapsed.insert(cat);
+                                                }
+                                                if (head_hovered)
+                                                    sdl2->AddRectFilled(head_pos,
+                                                                        ImVec2(head_pos.x + spw, head_pos.y + head_h),
+                                                                        IM_COL32(255, 255, 255, 8), 5.0f * scale);
+                                                const ImVec2 hac(head_pos.x + 9.0f * scale, head_pos.y + head_h * 0.5f);
+                                                const float has2 = 4.5f * scale;
+                                                const ImU32 hcol = head_hovered ? kTextPrimary : kTextSecondary;
+                                                if (collapsed)
+                                                {
+                                                    sdl2->AddLine(ImVec2(hac.x - has2 * 0.55f, hac.y - has2),
+                                                                  ImVec2(hac.x + has2 * 0.50f, hac.y), hcol,
+                                                                  1.8f * scale);
+                                                    sdl2->AddLine(ImVec2(hac.x + has2 * 0.50f, hac.y),
+                                                                  ImVec2(hac.x - has2 * 0.55f, hac.y + has2), hcol,
+                                                                  1.8f * scale);
+                                                }
+                                                else
+                                                {
+                                                    sdl2->AddLine(ImVec2(hac.x - has2, hac.y - has2 * 0.50f),
+                                                                  ImVec2(hac.x, hac.y + has2 * 0.55f), hcol,
+                                                                  1.8f * scale);
+                                                    sdl2->AddLine(ImVec2(hac.x, hac.y + has2 * 0.55f),
+                                                                  ImVec2(hac.x + has2, hac.y - has2 * 0.50f), hcol,
+                                                                  1.8f * scale);
+                                                }
+                                                sdl2->AddText(pbold, GetFontSize(),
+                                                              ImVec2(head_pos.x + 22.0f * scale,
+                                                                     head_pos.y + (head_h - GetFontSize()) * 0.5f),
+                                                              kTextPrimary, cat);
+                                                sy += head_h;
+                                                if (collapsed)
+                                                    continue;
+
+                                                for (const prop_entry_t* entry_ptr : rows)
+                                                {
+                                                    const prop_entry_t& entry = *entry_ptr;
+                                                    const float row_h2 = 28.0f * scale;
+                                                    PushID(entry.name.c_str());
+                                                    const float name_x = sorg.x + ppad + 4.0f * scale;
+                                                    const float val_x = sorg.x + ppad + spw * 0.46f;
+                                                    const float val_w = spw * 0.54f - 8.0f * scale;
+                                                    sdl2->PushClipRect(
+                                                        ImVec2(name_x, sy),
+                                                        ImVec2(ImMax(name_x + 24.0f * scale, val_x - 4.0f * scale),
+                                                               sy + row_h2),
+                                                        true);
+                                                    sdl2->AddText(ImVec2(name_x, sy + (row_h2 - GetFontSize()) * 0.5f),
+                                                                  entry.kind != 0 ? kTextPrimary : kTextSecondary,
+                                                                  entry.name.c_str());
+                                                    sdl2->PopClipRect();
+
+                                                    if (entry.kind == 3)
                                                     {
-                                                        // Dex-style value label. For colors the swatch opens
-                                                        // an ImGui picker; the hex/text opens raw editing.
-                                                        const std::string& shown =
-                                                            entry.display.empty() ? entry.text : entry.display;
-                                                        float text_x = val_x + 2.0f * scale;
-                                                        ImU32 swatch = 0;
-                                                        unsigned rgb[3] = {};
-                                                        const bool is_color = explorer_hex_color(shown, &swatch, rgb);
-                                                        bool swatch_clicked = false;
-                                                        if (is_color)
+                                                        auto oit = props_bool_overrides.find(entry.name);
+                                                        bool bval = oit != props_bool_overrides.end()
+                                                                        ? oit->second
+                                                                        : entry.bool_value;
+                                                        SetCursorScreenPos(
+                                                            ImVec2(sorg.x + ppad + spw - 46.0f * scale,
+                                                                   sy + (row_h2 - 22.0f * scale) * 0.5f));
+                                                        if (draw_toggle("##props_pane_bool", &bval, scale))
                                                         {
-                                                            const ImVec2 sw_min(val_x + 2.0f * scale,
-                                                                                sy + 7.0f * scale);
-                                                            const ImVec2 sw_max(val_x + 18.0f * scale,
-                                                                                sy + row_h2 - 7.0f * scale);
-                                                            SetCursorScreenPos(sw_min);
-                                                            PushID("##props_swatch");
-                                                            swatch_clicked =
-                                                                InvisibleButton("##swbtn", ImVec2(sw_max.x - sw_min.x,
-                                                                                                  sw_max.y - sw_min.y));
-                                                            const bool sw_hover = IsItemHovered();
-                                                            PopID();
-                                                            const ImU32 border = sw_hover ? IM_COL32(255, 255, 255, 120)
-                                                                                          : IM_COL32(255, 255, 255, 40);
-                                                            sdl2->AddRectFilled(sw_min, sw_max, swatch, 4.0f * scale);
-                                                            sdl2->AddRect(sw_min, sw_max, border, 4.0f * scale);
-                                                            text_x = val_x + 24.0f * scale;
+                                                            props_bool_overrides[entry.name] = bval;
+                                                            props_bool_tick = GetTickCount64();
+                                                            explorer_queue_set_property(
+                                                                snapshot->generation, props_node, props_path,
+                                                                entry.name, bval ? "true" : "false", 3, bval);
                                                         }
-                                                        SetCursorScreenPos(ImVec2(text_x, sy + 2.0f * scale));
-                                                        const float text_w =
-                                                            ImMax(8.0f * scale, val_x + val_w - text_x);
-                                                        const bool value_clicked = InvisibleButton(
-                                                            "##props_value", ImVec2(text_w, row_h2 - 4.0f * scale));
-                                                        sdl2->PushClipRect(ImVec2(text_x, sy),
-                                                                           ImVec2(val_x + val_w, sy + row_h2), true);
-                                                        sdl2->AddText(
-                                                            ImVec2(text_x, sy + (row_h2 - GetFontSize()) * 0.5f),
-                                                            (value_clicked || swatch_clicked) ? kTextPrimary
-                                                                                              : kTextSecondary,
-                                                            shown.c_str());
-                                                        sdl2->PopClipRect();
-                                                        if (swatch_clicked && is_color)
+                                                    }
+                                                    else if (entry.kind != 0 && entry.name != "ClassName" &&
+                                                             entry.name != "UniqueId")
+                                                    {
+                                                        const std::string edit_key = props_path + "|" + entry.name;
+                                                        std::string& buffer = props_buffers[entry.name];
+                                                        if (props_active_key != edit_key)
                                                         {
-                                                            props_color_request = true;
-                                                            props_color_name = entry.name;
-                                                            props_color_path = props_path;
-                                                            props_color_gen = snapshot->generation;
-                                                            props_color_node = props_node;
-                                                            props_color_value[0] = rgb[0] / 255.0f;
-                                                            props_color_value[1] = rgb[1] / 255.0f;
-                                                            props_color_value[2] = rgb[2] / 255.0f;
+                                                            // Dex-style value label. For colors the swatch opens
+                                                            // an ImGui picker; the hex/text opens raw editing.
+                                                            const std::string& shown =
+                                                                entry.display.empty() ? entry.text : entry.display;
+                                                            float text_x = val_x + 2.0f * scale;
+                                                            ImU32 swatch = 0;
+                                                            unsigned rgb[3] = {};
+                                                            const bool is_color =
+                                                                explorer_hex_color(shown, &swatch, rgb);
+                                                            bool swatch_clicked = false;
+                                                            if (is_color)
+                                                            {
+                                                                const ImVec2 sw_min(val_x + 2.0f * scale,
+                                                                                    sy + 7.0f * scale);
+                                                                const ImVec2 sw_max(val_x + 18.0f * scale,
+                                                                                    sy + row_h2 - 7.0f * scale);
+                                                                SetCursorScreenPos(sw_min);
+                                                                PushID("##props_swatch");
+                                                                swatch_clicked = InvisibleButton(
+                                                                    "##swbtn",
+                                                                    ImVec2(sw_max.x - sw_min.x, sw_max.y - sw_min.y));
+                                                                const bool sw_hover = IsItemHovered();
+                                                                PopID();
+                                                                const ImU32 border = sw_hover
+                                                                                         ? IM_COL32(255, 255, 255, 120)
+                                                                                         : IM_COL32(255, 255, 255, 40);
+                                                                sdl2->AddRectFilled(sw_min, sw_max, swatch,
+                                                                                    4.0f * scale);
+                                                                sdl2->AddRect(sw_min, sw_max, border, 4.0f * scale);
+                                                                text_x = val_x + 24.0f * scale;
+                                                            }
+                                                            SetCursorScreenPos(ImVec2(text_x, sy + 2.0f * scale));
+                                                            const float text_w =
+                                                                ImMax(8.0f * scale, val_x + val_w - text_x);
+                                                            const bool value_clicked = InvisibleButton(
+                                                                "##props_value", ImVec2(text_w, row_h2 - 4.0f * scale));
+                                                            sdl2->PushClipRect(ImVec2(text_x, sy),
+                                                                               ImVec2(val_x + val_w, sy + row_h2),
+                                                                               true);
+                                                            sdl2->AddText(
+                                                                ImVec2(text_x, sy + (row_h2 - GetFontSize()) * 0.5f),
+                                                                (value_clicked || swatch_clicked) ? kTextPrimary
+                                                                                                  : kTextSecondary,
+                                                                shown.c_str());
+                                                            sdl2->PopClipRect();
+                                                            if (swatch_clicked && is_color)
+                                                            {
+                                                                props_color_request = true;
+                                                                props_color_name = entry.name;
+                                                                props_color_path = props_path;
+                                                                props_color_gen = snapshot->generation;
+                                                                props_color_node = props_node;
+                                                                props_color_value[0] = rgb[0] / 255.0f;
+                                                                props_color_value[1] = rgb[1] / 255.0f;
+                                                                props_color_value[2] = rgb[2] / 255.0f;
+                                                            }
+                                                            else if (value_clicked)
+                                                            {
+                                                                buffer = entry.text;
+                                                                props_active_key = edit_key;
+                                                                props_focus_key = edit_key;
+                                                            }
                                                         }
-                                                        else if (value_clicked)
+                                                        else
                                                         {
-                                                            buffer = entry.text;
-                                                            props_active_key = edit_key;
-                                                            props_focus_key = edit_key;
+                                                            SetCursorScreenPos(ImVec2(val_x, sy + 3.0f * scale));
+                                                            PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f * scale);
+                                                            PushStyleVar(ImGuiStyleVar_FramePadding,
+                                                                         ImVec2(7.0f * scale, 3.0f * scale));
+                                                            PushStyleColor(ImGuiCol_FrameBg,
+                                                                           ColorConvertU32ToFloat4(kInputBg));
+                                                            PushStyleColor(ImGuiCol_Text, kTextPrimary);
+                                                            SetNextItemWidth(val_w);
+                                                            if (props_focus_key == edit_key)
+                                                            {
+                                                                SetKeyboardFocusHere();
+                                                                props_focus_key.clear();
+                                                            }
+                                                            const bool submitted = explorer_input_text(
+                                                                "##props_pane_value", &buffer,
+                                                                ImGuiInputTextFlags_EnterReturnsTrue);
+                                                            const bool deactivated = IsItemDeactivated();
+                                                            const bool deactivated_edit = IsItemDeactivatedAfterEdit();
+                                                            if (submitted || deactivated_edit)
+                                                            {
+                                                                props_active_key.clear();
+                                                                explorer_queue_set_property(
+                                                                    snapshot->generation, props_node, props_path,
+                                                                    entry.name, buffer, entry.kind, false);
+                                                            }
+                                                            else if (deactivated && props_active_key == edit_key)
+                                                            {
+                                                                props_active_key.clear();
+                                                            }
+                                                            PopStyleColor(2);
+                                                            PopStyleVar(2);
                                                         }
                                                     }
                                                     else
                                                     {
-                                                        SetCursorScreenPos(ImVec2(val_x, sy + 3.0f * scale));
-                                                        PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f * scale);
-                                                        PushStyleVar(ImGuiStyleVar_FramePadding,
-                                                                     ImVec2(7.0f * scale, 3.0f * scale));
-                                                        PushStyleColor(ImGuiCol_FrameBg,
-                                                                       ColorConvertU32ToFloat4(kInputBg));
-                                                        PushStyleColor(ImGuiCol_Text, kTextPrimary);
-                                                        SetNextItemWidth(val_w);
-                                                        if (props_focus_key == edit_key)
-                                                        {
-                                                            SetKeyboardFocusHere();
-                                                            props_focus_key.clear();
-                                                        }
-                                                        const bool submitted =
-                                                            explorer_input_text("##props_pane_value", &buffer,
-                                                                                ImGuiInputTextFlags_EnterReturnsTrue);
-                                                        const bool deactivated = IsItemDeactivated();
-                                                        const bool deactivated_edit = IsItemDeactivatedAfterEdit();
-                                                        if (submitted || deactivated_edit)
-                                                        {
-                                                            props_active_key.clear();
-                                                            explorer_queue_set_property(
-                                                                snapshot->generation, props_node, props_path,
-                                                                entry.name, buffer, entry.kind, false);
-                                                        }
-                                                        else if (deactivated && props_active_key == edit_key)
-                                                        {
-                                                            props_active_key.clear();
-                                                        }
-                                                        PopStyleColor(2);
-                                                        PopStyleVar(2);
+                                                        sdl2->PushClipRect(ImVec2(val_x, sy),
+                                                                           ImVec2(sorg.x + ppad + spw, sy + row_h2),
+                                                                           true);
+                                                        sdl2->AddText(
+                                                            ImVec2(val_x, sy + (row_h2 - GetFontSize()) * 0.5f),
+                                                            kTextSecondary, entry.display.c_str());
+                                                        sdl2->PopClipRect();
                                                     }
+                                                    sdl2->AddLine(
+                                                        ImVec2(sorg.x + ppad + 10.0f * scale, sy + row_h2 - 0.5f),
+                                                        ImVec2(sorg.x + ppad + spw - 10.0f * scale, sy + row_h2 - 0.5f),
+                                                        IM_COL32(255, 255, 255, 8), 1.0f);
+                                                    PopID();
+                                                    sy += row_h2;
                                                 }
-                                                else
-                                                {
-                                                    sdl2->PushClipRect(ImVec2(val_x, sy),
-                                                                       ImVec2(sorg.x + ppad + spw, sy + row_h2), true);
-                                                    sdl2->AddText(ImVec2(val_x, sy + (row_h2 - GetFontSize()) * 0.5f),
-                                                                  kTextSecondary, entry.display.c_str());
-                                                    sdl2->PopClipRect();
-                                                }
-                                                sdl2->AddLine(
-                                                    ImVec2(sorg.x + ppad + 10.0f * scale, sy + row_h2 - 0.5f),
-                                                    ImVec2(sorg.x + ppad + spw - 10.0f * scale, sy + row_h2 - 0.5f),
-                                                    IM_COL32(255, 255, 255, 8), 1.0f);
-                                                PopID();
-                                                sy += row_h2;
+                                            }
+                                            if (shown_total == 0)
+                                            {
+                                                sdl2->AddText(ImVec2(sorg.x + ppad, sy), kTextSecondary,
+                                                              props->props.empty() ? "No readable properties"
+                                                                                   : "No matching properties");
+                                                sy += 28.0f * scale;
                                             }
                                         }
-                                        if (shown_total == 0)
+                                        // ImGui color picker for Color3 values, opened from the
+                                        // swatch. Inline-styled popup; applies on Apply or picker edit.
+                                        if (props_color_request)
                                         {
-                                            sdl2->AddText(ImVec2(sorg.x + ppad, sy), kTextSecondary,
-                                                          props->props.empty() ? "No readable properties"
-                                                                               : "No matching properties");
-                                            sy += 28.0f * scale;
+                                            OpenPopup("##props_color_popup");
+                                            props_color_request = false;
                                         }
-                                    }
-                                    // ImGui color picker for Color3 values, opened from the
-                                    // swatch. Inline-styled popup; applies on Apply or picker edit.
-                                    if (props_color_request)
-                                    {
-                                        OpenPopup("##props_color_popup");
-                                        props_color_request = false;
-                                    }
-                                    PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * scale, 10.0f * scale));
-                                    PushStyleVar(ImGuiStyleVar_PopupRounding, 10.0f * scale);
-                                    PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * scale);
-                                    PushStyleVar(ImGuiStyleVar_GrabRounding, 6.0f * scale);
-                                    PushStyleColor(ImGuiCol_PopupBg,
-                                                   ColorConvertU32ToFloat4(IM_COL32(22, 23, 27, 255)));
-                                    PushStyleColor(ImGuiCol_Border, ColorConvertU32ToFloat4(kBorder));
-                                    PushStyleColor(ImGuiCol_FrameBg, ColorConvertU32ToFloat4(kInputBg));
-                                    PushStyleColor(ImGuiCol_FrameBgHovered, ColorConvertU32ToFloat4(kBgHover));
-                                    PushStyleColor(ImGuiCol_FrameBgActive, ColorConvertU32ToFloat4(kBgActive));
-                                    PushStyleColor(ImGuiCol_Button, ColorConvertU32ToFloat4(IM_COL32(45, 47, 54, 255)));
-                                    PushStyleColor(ImGuiCol_ButtonHovered,
-                                                   ColorConvertU32ToFloat4(IM_COL32(60, 63, 72, 255)));
-                                    PushStyleColor(ImGuiCol_ButtonActive,
-                                                   ColorConvertU32ToFloat4(IM_COL32(75, 78, 88, 255)));
-                                    if (BeginPopup("##props_color_popup"))
-                                    {
-                                        PushFont(pbold);
-                                        TextUnformatted(props_color_name.c_str());
-                                        PopFont();
-                                        Spacing();
-                                        SetNextItemWidth(220.0f * scale);
-                                        ColorPicker3(
-                                            "##props_color_picker", props_color_value,
-                                            ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoSmallPreview |
-                                                ImGuiColorEditFlags_PickerHueBar | ImGuiColorEditFlags_DisplayRGB |
-                                                ImGuiColorEditFlags_DisplayHex | ImGuiColorEditFlags_InputRGB);
-                                        const bool committed = IsItemDeactivatedAfterEdit();
-                                        Spacing();
-                                        const bool apply_clicked = Button("Apply", ImVec2(80.0f * scale, 0.0f));
-                                        SameLine();
-                                        const bool cancel_clicked = Button("Cancel", ImVec2(80.0f * scale, 0.0f));
-                                        if (cancel_clicked)
+                                        PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * scale, 10.0f * scale));
+                                        PushStyleVar(ImGuiStyleVar_PopupRounding, 10.0f * scale);
+                                        PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * scale);
+                                        PushStyleVar(ImGuiStyleVar_GrabRounding, 6.0f * scale);
+                                        PushStyleColor(ImGuiCol_PopupBg,
+                                                       ColorConvertU32ToFloat4(IM_COL32(22, 23, 27, 255)));
+                                        PushStyleColor(ImGuiCol_Border, ColorConvertU32ToFloat4(kBorder));
+                                        PushStyleColor(ImGuiCol_FrameBg, ColorConvertU32ToFloat4(kInputBg));
+                                        PushStyleColor(ImGuiCol_FrameBgHovered, ColorConvertU32ToFloat4(kBgHover));
+                                        PushStyleColor(ImGuiCol_FrameBgActive, ColorConvertU32ToFloat4(kBgActive));
+                                        PushStyleColor(ImGuiCol_Button,
+                                                       ColorConvertU32ToFloat4(IM_COL32(45, 47, 54, 255)));
+                                        PushStyleColor(ImGuiCol_ButtonHovered,
+                                                       ColorConvertU32ToFloat4(IM_COL32(60, 63, 72, 255)));
+                                        PushStyleColor(ImGuiCol_ButtonActive,
+                                                       ColorConvertU32ToFloat4(IM_COL32(75, 78, 88, 255)));
+                                        if (BeginPopup("##props_color_popup"))
                                         {
-                                            CloseCurrentPopup();
-                                        }
-                                        else if (apply_clicked || committed)
-                                        {
-                                            char expr[96];
-                                            snprintf(expr, sizeof(expr), "Color3.fromRGB(%d, %d, %d)",
-                                                     static_cast<int>(std::lround(props_color_value[0] * 255.0f)),
-                                                     static_cast<int>(std::lround(props_color_value[1] * 255.0f)),
-                                                     static_cast<int>(std::lround(props_color_value[2] * 255.0f)));
-                                            explorer_queue_set_property(props_color_gen, props_color_node,
-                                                                        props_color_path, props_color_name, expr, 1,
-                                                                        false);
-                                            if (apply_clicked)
-                                                CloseCurrentPopup();
-                                        }
-                                        EndPopup();
-                                    }
-                                    PopStyleColor(8);
-                                    PopStyleVar(4);
-
-                                    SetCursorScreenPos(ImVec2(sorg.x + ppad, sy + 8.0f * scale));
-                                    Dummy(ImVec2(1.0f, 1.0f));
-                                }
-                                EndChild();
-                                PopStyleVar();
-                            }
-                            EndChild();
-                            PopFont();
-                            PopStyleVar(1);
-                        }
-                    }
-                }
-                else if (active_view == 4)
-                {
-                    // ── Instances / Centralized Execution view ──
-                    const float bar_pad = 14.0f * scale;
-                    const float bar_h = 46.0f * scale;
-                    const float btn_h = 26.0f * scale;
-                    const float ctrl_y = m_org.y + (bar_h - btn_h) * 0.5f;
-                    const auto instances = Instances::GetInstances();
-                    const size_t connected_count = instances.size();
-                    const size_t batch_count = Instances::BatchCount();
-                    if (batch_count == 0)
-                        instances_batch_offset = 0;
-                    else if (instances_batch_offset >= batch_count)
-                        instances_batch_offset = batch_count - 1;
-
-                    Instances::DispatchBatch selected_batch;
-                    const bool has_batch =
-                        batch_count > 0 && Instances::GetBatchFromLatest(instances_batch_offset, selected_batch);
-
-                    // Toolbar: title + connected counter on the left, batch navigation/copy on the right.
-                    ImFont* ibold = GetIO().Fonts->Fonts.Size > 2 ? GetIO().Fonts->Fonts[2] : GetFont();
-                    const float ititle_sz = ibold->FontSize;
-                    mdl->AddText(ibold, ititle_sz, ImVec2(m_org.x + bar_pad, m_org.y + (bar_h - ititle_sz) * 0.5f),
-                                 kTextPrimary, "Instances");
-                    const float ititle_w = ibold->CalcTextSizeA(ititle_sz, FLT_MAX, 0.0f, "Instances").x;
-                    const float idot_x = m_org.x + bar_pad + ititle_w + 14.0f * scale;
-                    mdl->AddCircleFilled(ImVec2(idot_x, m_org.y + bar_h * 0.5f), 2.8f * scale,
-                                         connected_count > 1 ? kGreen : kTextMuted);
-                    char conn_label[64];
-                    snprintf(conn_label, sizeof(conn_label), "%zu connected", connected_count);
-                    mdl->AddText(ImVec2(idot_x + 8.0f * scale, m_org.y + (bar_h - GetFontSize()) * 0.5f),
-                                 connected_count > 1 ? kTextPrimary : kTextSecondary, conn_label);
-
-                    float rx = m_org.x + main_w - bar_pad;
-                    const auto self_inst = Instances::GetSelf();
-                    if (connected_count > 1 && self_inst.placeId != 0 && !self_inst.jobId.empty())
-                    {
-                        const float join_w = 114.0f * scale;
-                        rx -= join_w;
-                        SetCursorScreenPos(ImVec2(rx, ctrl_y));
-                        if (browser_button("##inst_join_same", "Join Same Server", join_w, btn_h, true))
-                        {
-                            std::vector<std::string> others;
-                            for (const auto& info : instances)
-                            {
-                                if (!info.isSelf)
-                                    others.push_back(info.id);
-                            }
-                            if (!others.empty())
-                            {
-                                const std::string tpLua =
-                                    "game:GetService('TeleportService'):TeleportToPlaceInstance(" +
-                                    std::to_string(self_inst.placeId) + ", '" + self_inst.jobId + "')";
-                                Instances::DispatchScriptToTargets(tpLua, others);
-                                queue_toast("Instances", "Teleporting other instances to this server");
-                            }
-                        }
-                        rx -= 6.0f * scale;
-                    }
-                    if (has_batch)
-                    {
-                        const float copy_w = 78.0f * scale;
-                        rx -= copy_w;
-                        SetCursorScreenPos(ImVec2(rx, ctrl_y));
-                        if (browser_button("##inst_copy_logs", "Copy logs", copy_w, btn_h, false))
-                        {
-                            std::string out;
-                            char line[256];
-                            const char* mode_text = dispatch_mode_label(selected_batch.mode);
-                            snprintf(line, sizeof(line), "Batch #%llu (%s) - %u target(s)\n",
-                                     static_cast<unsigned long long>(selected_batch.batchId), mode_text,
-                                     selected_batch.targetCount);
-                            out += line;
-                            for (const auto& run : selected_batch.instances)
-                            {
-                                snprintf(line, sizeof(line), "Instance %d%s [PID %lu]: %s - %s\n",
-                                         run.ordinal > 0 ? run.ordinal : 0, run.isSelf ? " (this instance)" : "",
-                                         static_cast<unsigned long>(run.pid), Instances::RunStatusLabel(run.status),
-                                         run.message.c_str());
-                                out += line;
-                                for (const auto& entry : run.logs)
-                                {
-                                    out += "    ";
-                                    if (!entry.timestamp.empty())
-                                    {
-                                        out += "[";
-                                        out += entry.timestamp;
-                                        out += "] ";
-                                    }
-                                    out += entry.message;
-                                    out += "\n";
-                                }
-                            }
-                            SetClipboardText(out.c_str());
-                        }
-                        rx -= 4.0f * scale;
-
-                        const float nav_w = 24.0f * scale;
-                        rx -= nav_w;
-                        SetCursorScreenPos(ImVec2(rx, ctrl_y));
-                        if (browser_button("##inst_newer", ">", nav_w, btn_h, false, instances_batch_offset > 0))
-                            --instances_batch_offset;
-                        rx -= 3.0f * scale;
-
-                        rx -= nav_w;
-                        SetCursorScreenPos(ImVec2(rx, ctrl_y));
-                        if (browser_button("##inst_older", "<", nav_w, btn_h, false,
-                                           instances_batch_offset + 1 < batch_count))
-                            ++instances_batch_offset;
-                        rx -= 8.0f * scale;
-
-                        char batch_label[64];
-                        snprintf(batch_label, sizeof(batch_label), "Batch %zu/%zu",
-                                 batch_count - instances_batch_offset, batch_count);
-                        const float batch_label_w = CalcTextSize(batch_label).x;
-                        if (rx - batch_label_w > m_org.x + bar_pad + ititle_w + 130.0f * scale)
-                        {
-                            mdl->AddText(ImVec2(rx - batch_label_w, m_org.y + (bar_h - GetFontSize()) * 0.5f),
-                                         kTextSecondary, batch_label);
-                        }
-                    }
-
-                    mdl->AddLine(ImVec2(m_org.x, m_org.y + bar_h), ImVec2(m_org.x + main_w, m_org.y + bar_h), kBorder,
-                                 1.0f);
-
-                    SetCursorScreenPos(ImVec2(m_org.x, m_org.y + bar_h));
-                    PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * scale, 10.0f * scale));
-                    PushStyleVar(ImGuiStyleVar_ScrollbarSize, 10.0f * scale);
-                    PushStyleColor(ImGuiCol_ScrollbarBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-                    PushStyleColor(ImGuiCol_ScrollbarGrab, ImVec4(0.24f, 0.24f, 0.24f, 1.0f));
-                    PushStyleColor(ImGuiCol_ScrollbarGrabHovered, ImVec4(0.36f, 0.36f, 0.36f, 1.0f));
-                    if (BeginChild("##instances_scroll", ImVec2(main_w, body_h - bar_h), false,
-                                   ImGuiWindowFlags_AlwaysUseWindowPadding))
-                    {
-                        ImDrawList* cdl = GetWindowDrawList();
-                        const float avail_w = GetContentRegionAvail().x;
-                        auto run_status_color = [](Instances::RunStatus status) -> ImU32
-                        {
-                            switch (status)
-                            {
-                            case Instances::RunStatus::Success:
-                                return IM_COL32(110, 220, 145, 255);
-                            case Instances::RunStatus::Failed:
-                                return IM_COL32(248, 81, 73, 255);
-                            case Instances::RunStatus::Queued:
-                                return IM_COL32(240, 190, 110, 255);
-                            case Instances::RunStatus::Running:
-                            case Instances::RunStatus::Sending:
-                                return kTextSecondary;
-                            case Instances::RunStatus::Pending:
-                            default:
-                                return kTextMuted;
-                            }
-                        };
-
-                        TextDisabled("CONNECTED INSTANCES (click row to toggle selection for Selected mode)");
-                        Spacing();
-                        if (instances.empty())
-                        {
-                            TextDisabled("No instances registered.");
-                        }
-                        else
-                        {
-                            for (const auto& info : instances)
-                            {
-                                const ImVec2 rp = GetCursorScreenPos();
-                                const float row_h = 34.0f * scale;
-                                const ImVec2 re(rp.x + avail_w, rp.y + row_h);
-                                const bool is_selected = g_selected_instance_ids.count(info.id) > 0;
-
-                                char row_id[96];
-                                snprintf(row_id, sizeof(row_id), "##inst_row_%s", info.id.c_str());
-                                SetCursorScreenPos(rp);
-                                if (InvisibleButton(row_id, ImVec2(avail_w, row_h)))
-                                {
-                                    if (is_selected)
-                                        g_selected_instance_ids.erase(info.id);
-                                    else
-                                        g_selected_instance_ids.insert(info.id);
-                                }
-                                const bool row_hov = IsItemHovered();
-
-                                cdl->AddRectFilled(rp, re, row_hov ? kBgHover : kCardBg, 5.0f * scale);
-                                cdl->AddRect(rp, re, is_selected ? kGreen : (info.isSelf ? kBorderStrong : kBorder),
-                                             5.0f * scale);
-
-                                // Selection checkbox indicator
-                                const float cb_sz = 14.0f * scale;
-                                const ImVec2 cb_p(rp.x + 10.0f * scale, rp.y + (row_h - cb_sz) * 0.5f);
-                                cdl->AddRectFilled(cb_p, ImVec2(cb_p.x + cb_sz, cb_p.y + cb_sz),
-                                                   is_selected ? kGreen : IM_COL32(28, 28, 34, 255), 3.0f * scale);
-                                cdl->AddRect(cb_p, ImVec2(cb_p.x + cb_sz, cb_p.y + cb_sz),
-                                             is_selected ? kGreen : kBorderStrong, 3.0f * scale);
-                                if (is_selected)
-                                {
-                                    cdl->AddLine(ImVec2(cb_p.x + 3.0f * scale, cb_p.y + cb_sz * 0.52f),
-                                                 ImVec2(cb_p.x + cb_sz * 0.44f, cb_p.y + cb_sz - 3.0f * scale),
-                                                 IM_COL32(255, 255, 255, 255), 1.6f * scale);
-                                    cdl->AddLine(ImVec2(cb_p.x + cb_sz * 0.44f, cb_p.y + cb_sz - 3.0f * scale),
-                                                 ImVec2(cb_p.x + cb_sz - 2.5f * scale, cb_p.y + 3.0f * scale),
-                                                 IM_COL32(255, 255, 255, 255), 1.6f * scale);
-                                }
-
-                                cdl->AddCircleFilled(ImVec2(cb_p.x + cb_sz + 10.0f * scale, rp.y + row_h * 0.5f),
-                                                     3.0f * scale, kGreen);
-
-                                char title[128];
-                                if (!info.username.empty())
-                                    snprintf(title, sizeof(title), "Instance %d  \xC2\xB7  %s", info.ordinal,
-                                             info.username.c_str());
-                                else
-                                    snprintf(title, sizeof(title), "Instance %d", info.ordinal);
-
-                                const float title_x = cb_p.x + cb_sz + 19.0f * scale;
-                                cdl->AddText(ImVec2(title_x, rp.y + (row_h - GetFontSize()) * 0.5f), kTextPrimary,
-                                             title);
-                                float meta_x = title_x + CalcTextSize(title).x + 8.0f * scale;
-                                if (info.isSelf)
-                                {
-                                    const char* self_tag = "THIS";
-                                    const ImVec2 tag_sz = CalcTextSize(self_tag);
-                                    const float tag_w = tag_sz.x + 10.0f * scale;
-                                    const float tag_h = 16.0f * scale;
-                                    const ImVec2 tp(meta_x, rp.y + (row_h - tag_h) * 0.5f);
-                                    cdl->AddRectFilled(tp, ImVec2(tp.x + tag_w, tp.y + tag_h),
-                                                       IM_COL32(34, 34, 38, 255), 3.0f * scale);
-                                    cdl->AddText(ImVec2(tp.x + 5.0f * scale, tp.y + (tag_h - tag_sz.y) * 0.5f),
-                                                 kTextSecondary, self_tag);
-                                    meta_x += tag_w + 6.0f * scale;
-                                }
-                                char meta_right[160];
-                                if (info.placeId != 0)
-                                {
-                                    snprintf(meta_right, sizeof(meta_right),
-                                             "Place %llu  \xC2\xB7  PID %lu  \xC2\xB7  :%u",
-                                             static_cast<unsigned long long>(info.placeId),
-                                             static_cast<unsigned long>(info.pid), static_cast<unsigned>(info.port));
-                                }
-                                else
-                                {
-                                    snprintf(meta_right, sizeof(meta_right), "PID %lu  \xC2\xB7  %s:%u",
-                                             static_cast<unsigned long>(info.pid), ModuleInfo::CommHost,
-                                             static_cast<unsigned>(info.port));
-                                }
-                                const float right_w = CalcTextSize(meta_right).x;
-                                if (meta_x + right_w + 12.0f * scale < re.x)
-                                {
-                                    cdl->AddText(
-                                        ImVec2(re.x - 10.0f * scale - right_w, rp.y + (row_h - GetFontSize()) * 0.5f),
-                                        kTextSecondary, meta_right);
-                                }
-                                SetCursorScreenPos(ImVec2(rp.x, rp.y + row_h + 5.0f * scale));
-                            }
-                        }
-
-                        Spacing();
-                        TextDisabled("EXECUTION RESULTS");
-                        Spacing();
-                        if (!has_batch)
-                        {
-                            TextDisabled("No execution requests yet. Use Execute or Execute All in the editor.");
-                        }
-                        else
-                        {
-                            const char* mode_text = dispatch_mode_label(selected_batch.mode);
-                            char summary[192];
-                            if (selected_batch.finished())
-                            {
-                                snprintf(summary, sizeof(summary),
-                                         "Batch #%llu  \xC2\xB7  %s  \xC2\xB7  %u target(s)  "
-                                         "\xC2\xB7  %zu bytes  \xC2\xB7  finished in %llu ms",
-                                         static_cast<unsigned long long>(selected_batch.batchId), mode_text,
-                                         selected_batch.targetCount, selected_batch.payloadBytes,
-                                         static_cast<unsigned long long>(
-                                             selected_batch.finishedMs >= selected_batch.startedMs
-                                                 ? selected_batch.finishedMs - selected_batch.startedMs
-                                                 : 0));
-                            }
-                            else
-                            {
-                                snprintf(summary, sizeof(summary),
-                                         "Batch #%llu  \xC2\xB7  %s  \xC2\xB7  %u target(s)  \xC2\xB7  %zu bytes  "
-                                         "\xC2\xB7  in progress",
-                                         static_cast<unsigned long long>(selected_batch.batchId), mode_text,
-                                         selected_batch.targetCount, selected_batch.payloadBytes);
-                            }
-                            PushStyleColor(ImGuiCol_Text, ImVec4(0.63f, 0.65f, 0.69f, 1.0f));
-                            TextWrapped("%s", summary);
-                            PopStyleColor();
-                            Spacing();
-
-                            if (!selected_batch.instances.empty())
-                            {
-                                std::string result_line;
-                                for (const auto& run : selected_batch.instances)
-                                {
-                                    if (!result_line.empty())
-                                        result_line += "   ";
-                                    char part[96];
-                                    snprintf(part, sizeof(part), "Instance %d: %s", run.ordinal > 0 ? run.ordinal : 0,
-                                             Instances::RunStatusLabel(run.status));
-                                    result_line += part;
-                                }
-                                TextWrapped("%s", result_line.c_str());
-                                Spacing();
-                            }
-
-                            for (size_t idx = 0; idx < selected_batch.instances.size(); ++idx)
-                            {
-                                const Instances::InstanceRunState& run = selected_batch.instances[idx];
-                                const ImU32 status_col = run_status_color(run.status);
-                                const ImVec2 hp = GetCursorScreenPos();
-                                const float head_h = ImMax(GetFontSize(), ibold->FontSize) + 6.0f * scale;
-                                cdl->AddCircleFilled(ImVec2(hp.x + 4.5f * scale, hp.y + head_h * 0.5f), 3.5f * scale,
-                                                     status_col);
-                                char header[128];
-                                snprintf(header, sizeof(header), "Instance %d: %s", run.ordinal > 0 ? run.ordinal : 0,
-                                         Instances::RunStatusLabel(run.status));
-                                const float head_sz = ibold->FontSize;
-                                cdl->AddText(ibold, head_sz,
-                                             ImVec2(hp.x + 14.0f * scale, hp.y + (head_h - head_sz) * 0.5f), status_col,
-                                             header);
-                                char run_meta[96];
-                                snprintf(run_meta, sizeof(run_meta), "PID %lu%s", static_cast<unsigned long>(run.pid),
-                                         run.isSelf ? "  \xC2\xB7  this instance" : "");
-                                const float run_meta_w = CalcTextSize(run_meta).x;
-                                const float header_w = ibold->CalcTextSizeA(head_sz, FLT_MAX, 0.0f, header).x;
-                                if (hp.x + 14.0f * scale + header_w + 12.0f * scale + run_meta_w < hp.x + avail_w)
-                                {
-                                    cdl->AddText(
-                                        ImVec2(hp.x + avail_w - run_meta_w, hp.y + (head_h - GetFontSize()) * 0.5f),
-                                        kTextSecondary, run_meta);
-                                }
-                                SetCursorScreenPos(hp);
-                                Dummy(ImVec2(avail_w, head_h));
-
-                                Indent(14.0f * scale);
-                                const float inner_w = GetContentRegionAvail().x;
-                                if (!run.message.empty())
-                                {
-                                    PushStyleColor(ImGuiCol_Text, run.status == Instances::RunStatus::Failed
-                                                                      ? ImVec4(0.973f, 0.318f, 0.286f, 1.0f)
-                                                                      : ImVec4(0.63f, 0.65f, 0.69f, 1.0f));
-                                    PushTextWrapPos(GetCursorPosX() + ImMax(120.0f * scale, inner_w));
-                                    TextWrapped("%s", run.message.c_str());
-                                    PopTextWrapPos();
-                                    PopStyleColor();
-                                }
-                                if (!run.logs.empty())
-                                {
-                                    const float line_h = GetTextLineHeight() + 3.0f * scale;
-                                    const float log_h =
-                                        ImClamp(static_cast<float>(run.logs.size()) * line_h + 12.0f * scale,
-                                                30.0f * scale, 112.0f * scale);
-                                    char log_id[64];
-                                    snprintf(log_id, sizeof(log_id), "##inst_log_%llu_%zu",
-                                             static_cast<unsigned long long>(selected_batch.batchId), idx);
-                                    PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.063f, 0.067f, 0.082f, 1.0f));
-                                    PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * scale, 6.0f * scale));
-                                    if (BeginChild(log_id, ImVec2(ImMax(120.0f * scale, inner_w), log_h), true))
-                                    {
-                                        ImFont* mono =
-                                            GetIO().Fonts->Fonts.Size > 1 ? GetIO().Fonts->Fonts[1] : nullptr;
-                                        if (mono)
-                                            PushFont(mono);
-                                        for (const auto& entry : run.logs)
-                                        {
-                                            std::string line = entry.timestamp.empty()
-                                                                   ? entry.message
-                                                                   : "[" + entry.timestamp + "] " + entry.message;
-                                            PushStyleColor(ImGuiCol_Text, entry.error
-                                                                              ? ImVec4(0.973f, 0.318f, 0.286f, 1.0f)
-                                                                              : ImVec4(0.72f, 0.75f, 0.80f, 1.0f));
-                                            TextUnformatted(line.c_str());
-                                            PopStyleColor();
-                                        }
-                                        if (mono)
+                                            PushFont(pbold);
+                                            TextUnformatted(props_color_name.c_str());
                                             PopFont();
+                                            Spacing();
+                                            SetNextItemWidth(220.0f * scale);
+                                            ColorPicker3(
+                                                "##props_color_picker", props_color_value,
+                                                ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoSmallPreview |
+                                                    ImGuiColorEditFlags_PickerHueBar | ImGuiColorEditFlags_DisplayRGB |
+                                                    ImGuiColorEditFlags_DisplayHex | ImGuiColorEditFlags_InputRGB);
+                                            const bool committed = IsItemDeactivatedAfterEdit();
+                                            Spacing();
+                                            const bool apply_clicked = Button("Apply", ImVec2(80.0f * scale, 0.0f));
+                                            SameLine();
+                                            const bool cancel_clicked = Button("Cancel", ImVec2(80.0f * scale, 0.0f));
+                                            if (cancel_clicked)
+                                            {
+                                                CloseCurrentPopup();
+                                            }
+                                            else if (apply_clicked || committed)
+                                            {
+                                                char expr[96];
+                                                snprintf(expr, sizeof(expr), "Color3.fromRGB(%d, %d, %d)",
+                                                         static_cast<int>(std::lround(props_color_value[0] * 255.0f)),
+                                                         static_cast<int>(std::lround(props_color_value[1] * 255.0f)),
+                                                         static_cast<int>(std::lround(props_color_value[2] * 255.0f)));
+                                                explorer_queue_set_property(props_color_gen, props_color_node,
+                                                                            props_color_path, props_color_name, expr, 1,
+                                                                            false);
+                                                if (apply_clicked)
+                                                    CloseCurrentPopup();
+                                            }
+                                            EndPopup();
+                                        }
+                                        PopStyleColor(8);
+                                        PopStyleVar(4);
+
+                                        SetCursorScreenPos(ImVec2(sorg.x + ppad, sy + 8.0f * scale));
+                                        Dummy(ImVec2(1.0f, 1.0f));
                                     }
                                     EndChild();
                                     PopStyleVar();
-                                    PopStyleColor();
                                 }
-                                Unindent(14.0f * scale);
-                                Spacing();
+                                EndChild();
+                                PopFont();
+                                PopStyleVar(1);
                             }
                         }
                     }
-                    EndChild();
-                    PopStyleColor(3);
-                    PopStyleVar(2);
-                }
-                else
-                {
-                    // ── Script Browser (ScriptBlox) ──
-                    const float bpad = 20.0f * scale;
-                    ImDrawList* bdl = mdl;
-                    const ImVec2 b_org = m_org;
-                    browser_state_t& bstate = browser_state();
-                    std::vector<browser_script_t> items;
-                    bool loading = false;
-                    std::string error;
-                    int next_page = 1;
-                    int total_pages = 1;
+                    else if (active_view == 4)
                     {
-                        std::lock_guard<std::mutex> lock(bstate.mutex);
-                        items = bstate.items;
-                        loading = bstate.loading;
-                        error = bstate.error;
-                        next_page = bstate.next_page;
-                        total_pages = bstate.total_pages;
-                    }
-                    static int script_modal_idx = -1;
-                    static bool script_modal_request = false;
+                        // ── Instances / Centralized Execution view ──
+                        const float bar_pad = 14.0f * scale;
+                        const float bar_h = 46.0f * scale;
+                        const float btn_h = 26.0f * scale;
+                        const float ctrl_y = m_org.y + (bar_h - btn_h) * 0.5f;
+                        const auto instances = Instances::GetInstances();
+                        const size_t connected_count = instances.size();
+                        const size_t batch_count = Instances::BatchCount();
+                        if (batch_count == 0)
+                            instances_batch_offset = 0;
+                        else if (instances_batch_offset >= batch_count)
+                            instances_batch_offset = batch_count - 1;
 
-                    SetCursorScreenPos(ImVec2(b_org.x, b_org.y + 8.0f * scale));
-                    PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(bpad, 2.0f * scale));
-                    PushStyleVar(ImGuiStyleVar_ScrollbarSize, 6.0f * scale);
-                    PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-                    BeginChild("##browser_scroll", ImVec2(main_w, body_h - 10.0f * scale), false,
-                               ImGuiWindowFlags_AlwaysUseWindowPadding);
-                    {
-                        ImDrawList* ldl = GetWindowDrawList();
-                        if (browser_scroll_reset)
-                        {
-                            SetScrollY(0.0f);
-                            browser_scroll_reset = false;
-                        }
-                        const float avail_w = GetContentRegionAvail().x;
-                        auto passes_filter = [&](const browser_script_t& item)
-                        {
-                            switch (browser_filter)
-                            {
-                            case 1:
-                                return item.keyless;
-                            case 2:
-                                return item.verified;
-                            case 3:
-                                return item.key;
-                            default:
-                                return true;
-                            }
-                        };
-                        std::vector<size_t> visible;
-                        visible.reserve(items.size());
-                        for (size_t i = 0; i < items.size(); ++i)
-                            if (passes_filter(items[i]))
-                                visible.push_back(i);
-                        if (browser_sort_desc)
-                            std::reverse(visible.begin(), visible.end());
+                        Instances::DispatchBatch selected_batch;
+                        const bool has_batch =
+                            batch_count > 0 && Instances::GetBatchFromLatest(instances_batch_offset, selected_batch);
 
-                        if (loading && items.empty())
+                        // Toolbar: title + connected counter on the left, batch navigation/copy on the right.
+                        ImFont* ibold = GetIO().Fonts->Fonts.Size > 2 ? GetIO().Fonts->Fonts[2] : GetFont();
+                        const float ititle_sz = ibold->FontSize;
+                        mdl->AddText(ibold, ititle_sz, ImVec2(m_org.x + bar_pad, m_org.y + (bar_h - ititle_sz) * 0.5f),
+                                     kTextPrimary, "Instances");
+                        const float ititle_w = ibold->CalcTextSizeA(ititle_sz, FLT_MAX, 0.0f, "Instances").x;
+                        const float idot_x = m_org.x + bar_pad + ititle_w + 14.0f * scale;
+                        mdl->AddCircleFilled(ImVec2(idot_x, m_org.y + bar_h * 0.5f), 2.8f * scale,
+                                             connected_count > 1 ? kGreen : kTextMuted);
+                        char conn_label[64];
+                        snprintf(conn_label, sizeof(conn_label), "%zu connected", connected_count);
+                        mdl->AddText(ImVec2(idot_x + 8.0f * scale, m_org.y + (bar_h - GetFontSize()) * 0.5f),
+                                     connected_count > 1 ? kTextPrimary : kTextSecondary, conn_label);
+
+                        float rx = m_org.x + main_w - bar_pad;
+                        const auto self_inst = Instances::GetSelf();
+                        if (connected_count > 1 && self_inst.placeId != 0 && !self_inst.jobId.empty())
                         {
-                            const int dots = static_cast<int>(GetTime() * 2.0) % 4;
-                            std::string text = "Searching ScriptBlox";
-                            text.append(static_cast<size_t>(dots), '.');
-                            ldl->AddText(blaze_reg_font(), 13.5f * scale, GetCursorScreenPos(), kTextMuted, text.c_str());
-                            Dummy(ImVec2(1.0f, 20.0f * scale));
-                        }
-                        else if (!error.empty() && items.empty())
-                        {
-                            ldl->AddText(blaze_reg_font(), 13.5f * scale, GetCursorScreenPos(), kBlazeDanger, error.c_str());
-                            Dummy(ImVec2(1.0f, 22.0f * scale));
-                            if (blaze_btn("##browser_retry", "Retry", 30.0f * scale, scale, blaze_btn_kind::normal, ICON_REFRESH))
+                            const float join_w = 114.0f * scale;
+                            rx -= join_w;
+                            SetCursorScreenPos(ImVec2(rx, ctrl_y));
+                            if (browser_button("##inst_join_same", "Join Same Server", join_w, btn_h, true))
                             {
-                                browser_scroll_reset = true;
-                                browser_start_search(browser_query);
-                            }
-                        }
-                        else if (items.empty())
-                        {
-                            ldl->AddText(blaze_reg_font(), 13.5f * scale, GetCursorScreenPos(), kTextMuted,
-                                         "No scripts found. Type a query and press Enter.");
-                            Dummy(ImVec2(1.0f, 20.0f * scale));
-                        }
-                        else if (visible.empty())
-                        {
-                            ldl->AddText(blaze_reg_font(), 13.5f * scale, GetCursorScreenPos(), kTextMuted,
-                                         "No scripts match this filter.");
-                            Dummy(ImVec2(1.0f, 22.0f * scale));
-                            if (blaze_btn("##browser_clear_filter", "Clear filter", 30.0f * scale, scale))
-                            {
-                                browser_filter = 0;
-                                browser_scroll_reset = true;
-                                browser_start_search(browser_query);
-                            }
-                        }
-                        else
-                        {
-                            const float gap = 12.0f * scale;
-                            const float card_w = ImFloor((avail_w - gap) * 0.5f);
-                            const float card_h = 68.0f * scale;
-                            const ImVec2 grid_origin = GetCursorScreenPos();
-                            float row_y = grid_origin.y;
-                            const float icon_sz = 22.0f * scale;
-                            const float tile = 44.0f * scale;
-                            const float scale_f = scale;
-                            for (size_t v = 0; v < visible.size(); v += 2)
-                            {
-                                for (int c = 0; c < 2 && v + static_cast<size_t>(c) < visible.size(); ++c)
+                                std::vector<std::string> others;
+                                for (const auto& info : instances)
                                 {
-                                    const size_t i = visible[v + static_cast<size_t>(c)];
-                                    const browser_script_t& item = items[i];
-                                    const ImVec2 p(grid_origin.x + c * (card_w + gap), row_y);
-                                    const ImVec2 e(p.x + card_w, p.y + card_h);
-                                    char cid[32];
-                                    snprintf(cid, sizeof(cid), "##script_card_%zu", i);
-                                    SetCursorScreenPos(p);
-                                    const bool clicked = InvisibleButton(cid, ImVec2(card_w, card_h));
-                                    const bool hovered = IsItemHovered();
-                                    const float ht = smooth_value(cid, hovered ? 1.0f : 0.0f, 20.0f);
-                                    ldl->AddRectFilled(p, e, mix_color(IM_COL32(28, 29, 38, 204), IM_COL32(38, 40, 52, 224), ht),
-                                                       12.0f * scale);
-                                    ldl->AddRect(p, e,
-                                                 mix_color(IM_COL32(255, 255, 255, 13), IM_COL32(255, 255, 255, 23), ht),
-                                                 12.0f * scale, 0, 1.0f);
-                                    // Tile: show the ScriptBlox thumbnail when fetched, else icon fallback.
-                                    const ImVec2 tmin(p.x + 12.0f * scale, p.y + (card_h - tile) * 0.5f);
-                                    const ImVec2 tmax(tmin.x + tile, tmin.y + tile);
-                                    void* thumb_srv = nullptr;
-                                    int thumb_w = 0, thumb_h = 0;
-                                    const bool has_thumb =
-                                        browser_thumb_ready(item.image_url, thumb_srv, thumb_w, thumb_h) &&
-                                        thumb_w > 0 && thumb_h > 0;
-                                    if (has_thumb)
+                                    if (!info.isSelf)
+                                        others.push_back(info.id);
+                                }
+                                if (!others.empty())
+                                {
+                                    const std::string tpLua =
+                                        "game:GetService('TeleportService'):TeleportToPlaceInstance(" +
+                                        std::to_string(self_inst.placeId) + ", '" + self_inst.jobId + "')";
+                                    Instances::DispatchScriptToTargets(tpLua, others);
+                                    queue_toast("Instances", "Teleporting other instances to this server");
+                                }
+                            }
+                            rx -= 6.0f * scale;
+                        }
+                        if (has_batch)
+                        {
+                            const float copy_w = 78.0f * scale;
+                            rx -= copy_w;
+                            SetCursorScreenPos(ImVec2(rx, ctrl_y));
+                            if (browser_button("##inst_copy_logs", "Copy logs", copy_w, btn_h, false))
+                            {
+                                std::string out;
+                                char line[256];
+                                const char* mode_text = dispatch_mode_label(selected_batch.mode);
+                                snprintf(line, sizeof(line), "Batch #%llu (%s) - %u target(s)\n",
+                                         static_cast<unsigned long long>(selected_batch.batchId), mode_text,
+                                         selected_batch.targetCount);
+                                out += line;
+                                for (const auto& run : selected_batch.instances)
+                                {
+                                    snprintf(line, sizeof(line), "Instance %d%s [PID %lu]: %s - %s\n",
+                                             run.ordinal > 0 ? run.ordinal : 0, run.isSelf ? " (this instance)" : "",
+                                             static_cast<unsigned long>(run.pid), Instances::RunStatusLabel(run.status),
+                                             run.message.c_str());
+                                    out += line;
+                                    for (const auto& entry : run.logs)
                                     {
-                                        // Cover-fit UV crop (center) so any banner aspect fills the square tile.
-                                        const float img_ar = static_cast<float>(thumb_w) / static_cast<float>(thumb_h);
-                                        const float tile_ar = tile / tile;
-                                        ImVec2 uv0(0.0f, 0.0f), uv1(1.0f, 1.0f);
-                                        if (img_ar > tile_ar)
+                                        out += "    ";
+                                        if (!entry.timestamp.empty())
                                         {
-                                            const float u = (1.0f - tile_ar / img_ar) * 0.5f;
-                                            uv0.x = u;
-                                            uv1.x = 1.0f - u;
+                                            out += "[";
+                                            out += entry.timestamp;
+                                            out += "] ";
                                         }
+                                        out += entry.message;
+                                        out += "\n";
+                                    }
+                                }
+                                SetClipboardText(out.c_str());
+                            }
+                            rx -= 4.0f * scale;
+
+                            const float nav_w = 24.0f * scale;
+                            rx -= nav_w;
+                            SetCursorScreenPos(ImVec2(rx, ctrl_y));
+                            if (browser_button("##inst_newer", ">", nav_w, btn_h, false, instances_batch_offset > 0))
+                                --instances_batch_offset;
+                            rx -= 3.0f * scale;
+
+                            rx -= nav_w;
+                            SetCursorScreenPos(ImVec2(rx, ctrl_y));
+                            if (browser_button("##inst_older", "<", nav_w, btn_h, false,
+                                               instances_batch_offset + 1 < batch_count))
+                                ++instances_batch_offset;
+                            rx -= 8.0f * scale;
+
+                            char batch_label[64];
+                            snprintf(batch_label, sizeof(batch_label), "Batch %zu/%zu",
+                                     batch_count - instances_batch_offset, batch_count);
+                            const float batch_label_w = CalcTextSize(batch_label).x;
+                            if (rx - batch_label_w > m_org.x + bar_pad + ititle_w + 130.0f * scale)
+                            {
+                                mdl->AddText(ImVec2(rx - batch_label_w, m_org.y + (bar_h - GetFontSize()) * 0.5f),
+                                             kTextSecondary, batch_label);
+                            }
+                        }
+
+                        mdl->AddLine(ImVec2(m_org.x, m_org.y + bar_h), ImVec2(m_org.x + main_w, m_org.y + bar_h),
+                                     kBorder, 1.0f);
+
+                        SetCursorScreenPos(ImVec2(m_org.x, m_org.y + bar_h));
+                        PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * scale, 10.0f * scale));
+                        PushStyleVar(ImGuiStyleVar_ScrollbarSize, 10.0f * scale);
+                        PushStyleColor(ImGuiCol_ScrollbarBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                        PushStyleColor(ImGuiCol_ScrollbarGrab, ImVec4(0.24f, 0.24f, 0.24f, 1.0f));
+                        PushStyleColor(ImGuiCol_ScrollbarGrabHovered, ImVec4(0.36f, 0.36f, 0.36f, 1.0f));
+                        if (BeginChild("##instances_scroll", ImVec2(main_w, body_h - bar_h), false,
+                                       ImGuiWindowFlags_AlwaysUseWindowPadding))
+                        {
+                            ImDrawList* cdl = GetWindowDrawList();
+                            const float avail_w = GetContentRegionAvail().x;
+                            auto run_status_color = [](Instances::RunStatus status) -> ImU32
+                            {
+                                switch (status)
+                                {
+                                case Instances::RunStatus::Success:
+                                    return IM_COL32(110, 220, 145, 255);
+                                case Instances::RunStatus::Failed:
+                                    return IM_COL32(248, 81, 73, 255);
+                                case Instances::RunStatus::Queued:
+                                    return IM_COL32(240, 190, 110, 255);
+                                case Instances::RunStatus::Running:
+                                case Instances::RunStatus::Sending:
+                                    return kTextSecondary;
+                                case Instances::RunStatus::Pending:
+                                default:
+                                    return kTextMuted;
+                                }
+                            };
+
+                            TextDisabled("CONNECTED INSTANCES (click row to toggle selection for Selected mode)");
+                            Spacing();
+                            if (instances.empty())
+                            {
+                                TextDisabled("No instances registered.");
+                            }
+                            else
+                            {
+                                for (const auto& info : instances)
+                                {
+                                    const ImVec2 rp = GetCursorScreenPos();
+                                    const float row_h = 34.0f * scale;
+                                    const ImVec2 re(rp.x + avail_w, rp.y + row_h);
+                                    const bool is_selected = g_selected_instance_ids.count(info.id) > 0;
+
+                                    char row_id[96];
+                                    snprintf(row_id, sizeof(row_id), "##inst_row_%s", info.id.c_str());
+                                    SetCursorScreenPos(rp);
+                                    if (InvisibleButton(row_id, ImVec2(avail_w, row_h)))
+                                    {
+                                        if (is_selected)
+                                            g_selected_instance_ids.erase(info.id);
                                         else
-                                        {
-                                            const float v = (1.0f - img_ar / tile_ar) * 0.5f;
-                                            uv0.y = v;
-                                            uv1.y = 1.0f - v;
-                                        }
-                                        ldl->PushClipRect(tmin, tmax, true);
-                                        ldl->AddImageRounded(reinterpret_cast<ImTextureID>(thumb_srv), tmin, tmax,
-                                                             uv0, uv1, IM_COL32_WHITE, 9.0f * scale);
-                                        ldl->PopClipRect();
-                                        ldl->AddRect(tmin, tmax, IM_COL32(255, 255, 255, 28), 9.0f * scale, 0, 1.0f);
+                                            g_selected_instance_ids.insert(info.id);
+                                    }
+                                    const bool row_hov = IsItemHovered();
+
+                                    cdl->AddRectFilled(rp, re, row_hov ? kBgHover : kCardBg, 5.0f * scale);
+                                    cdl->AddRect(rp, re, is_selected ? kGreen : (info.isSelf ? kBorderStrong : kBorder),
+                                                 5.0f * scale);
+
+                                    // Selection checkbox indicator
+                                    const float cb_sz = 14.0f * scale;
+                                    const ImVec2 cb_p(rp.x + 10.0f * scale, rp.y + (row_h - cb_sz) * 0.5f);
+                                    cdl->AddRectFilled(cb_p, ImVec2(cb_p.x + cb_sz, cb_p.y + cb_sz),
+                                                       is_selected ? kGreen : IM_COL32(28, 28, 34, 255), 3.0f * scale);
+                                    cdl->AddRect(cb_p, ImVec2(cb_p.x + cb_sz, cb_p.y + cb_sz),
+                                                 is_selected ? kGreen : kBorderStrong, 3.0f * scale);
+                                    if (is_selected)
+                                    {
+                                        cdl->AddLine(ImVec2(cb_p.x + 3.0f * scale, cb_p.y + cb_sz * 0.52f),
+                                                     ImVec2(cb_p.x + cb_sz * 0.44f, cb_p.y + cb_sz - 3.0f * scale),
+                                                     IM_COL32(255, 255, 255, 255), 1.6f * scale);
+                                        cdl->AddLine(ImVec2(cb_p.x + cb_sz * 0.44f, cb_p.y + cb_sz - 3.0f * scale),
+                                                     ImVec2(cb_p.x + cb_sz - 2.5f * scale, cb_p.y + 3.0f * scale),
+                                                     IM_COL32(255, 255, 255, 255), 1.6f * scale);
+                                    }
+
+                                    cdl->AddCircleFilled(ImVec2(cb_p.x + cb_sz + 10.0f * scale, rp.y + row_h * 0.5f),
+                                                         3.0f * scale, kGreen);
+
+                                    char title[128];
+                                    if (!info.username.empty())
+                                        snprintf(title, sizeof(title), "Instance %d  \xC2\xB7  %s", info.ordinal,
+                                                 info.username.c_str());
+                                    else
+                                        snprintf(title, sizeof(title), "Instance %d", info.ordinal);
+
+                                    const float title_x = cb_p.x + cb_sz + 19.0f * scale;
+                                    cdl->AddText(ImVec2(title_x, rp.y + (row_h - GetFontSize()) * 0.5f), kTextPrimary,
+                                                 title);
+                                    float meta_x = title_x + CalcTextSize(title).x + 8.0f * scale;
+                                    if (info.isSelf)
+                                    {
+                                        const char* self_tag = "THIS";
+                                        const ImVec2 tag_sz = CalcTextSize(self_tag);
+                                        const float tag_w = tag_sz.x + 10.0f * scale;
+                                        const float tag_h = 16.0f * scale;
+                                        const ImVec2 tp(meta_x, rp.y + (row_h - tag_h) * 0.5f);
+                                        cdl->AddRectFilled(tp, ImVec2(tp.x + tag_w, tp.y + tag_h),
+                                                           IM_COL32(34, 34, 38, 255), 3.0f * scale);
+                                        cdl->AddText(ImVec2(tp.x + 5.0f * scale, tp.y + (tag_h - tag_sz.y) * 0.5f),
+                                                     kTextSecondary, self_tag);
+                                        meta_x += tag_w + 6.0f * scale;
+                                    }
+                                    char meta_right[160];
+                                    if (info.placeId != 0)
+                                    {
+                                        snprintf(meta_right, sizeof(meta_right),
+                                                 "Place %llu  \xC2\xB7  PID %lu  \xC2\xB7  :%u",
+                                                 static_cast<unsigned long long>(info.placeId),
+                                                 static_cast<unsigned long>(info.pid),
+                                                 static_cast<unsigned>(info.port));
                                     }
                                     else
                                     {
-                                        ldl->AddRectFilled(tmin, tmax, IM_COL32(0x2B, 0x2D, 0x38, 255), 9.0f * scale);
-                                        draw_solar_icon(ldl, ICON_SCRIPT,
-                                                        ImVec2(tmin.x + tile * 0.5f, tmin.y + tile * 0.5f), icon_sz,
-                                                        kAccentLight);
+                                        snprintf(meta_right, sizeof(meta_right), "PID %lu  \xC2\xB7  %s:%u",
+                                                 static_cast<unsigned long>(info.pid), ModuleInfo::CommHost,
+                                                 static_cast<unsigned>(info.port));
                                     }
-                                    // Meta
-                                    const float mx = tmin.x + tile + 12.0f * scale;
-                                    const float chev_w = 16.0f * scale + 8.0f * scale;
-                                    const float mw = card_w - (mx - p.x) - chev_w - 12.0f * scale;
-                                    const float tsz = 14.0f * scale;
-                                    const float title_y = p.y + 12.0f * scale;
-                                    ldl->PushClipRect(ImVec2(mx, title_y), ImVec2(mx + mw, title_y + 18.0f * scale), true);
-                                    ldl->AddText(GetFont(), tsz, ImVec2(mx, title_y), kTextPrimary, item.title.c_str());
-                                    ldl->PopClipRect();
-                                    // Sub line: game/author + badges
-                                    const float sub_y = p.y + 34.0f * scale;
-                                    ImFont* rf = blaze_reg_font();
-                                    const float ssz = 14.0f * scale;
-                                    float sub_x = mx;
-                                    std::string meta = item.game.empty() ? (item.author.empty() ? "" : "@" + item.author) : item.game;
-                                    if (!meta.empty())
+                                    const float right_w = CalcTextSize(meta_right).x;
+                                    if (meta_x + right_w + 12.0f * scale < re.x)
                                     {
-                                        ldl->PushClipRect(ImVec2(sub_x, sub_y), ImVec2(mx + mw, sub_y + 18.0f * scale), true);
-                                        const float meta_w = rf->CalcTextSizeA(ssz, FLT_MAX, 0.0f, meta.c_str()).x;
-                                        ldl->AddText(rf, ssz, ImVec2(sub_x, sub_y), kTextMuted, meta.c_str());
-                                        ldl->PopClipRect();
-                                        sub_x += ImMin(meta_w, mw * 0.55f) + 6.0f * scale;
+                                        cdl->AddText(ImVec2(re.x - 10.0f * scale - right_w,
+                                                            rp.y + (row_h - GetFontSize()) * 0.5f),
+                                                     kTextSecondary, meta_right);
                                     }
-                                    if (sub_x < mx + mw - 20.0f * scale)
-                                    {
-                                        const float bsz = 17.0f * scale;
-                                        if (item.keyless)
-                                            sub_x += blaze_badge(ldl, ImVec2(sub_x, sub_y - 1.0f * scale), "Keyless",
-                                                                 kAccentLight, kAccentSoft, scale_f) +
-                                                     4.0f * scale;
-                                        if (item.key)
-                                            sub_x += blaze_badge(ldl, ImVec2(sub_x, sub_y - 1.0f * scale), "Key system",
-                                                                 kBlazeWarn, kBlazeKeyBg, scale_f) +
-                                                     4.0f * scale;
-                                        if (item.verified && sub_x < mx + mw - 44.0f * scale)
-                                            sub_x += blaze_badge(ldl, ImVec2(sub_x, sub_y - 1.0f * scale), "Verified",
-                                                                 kTextMuted, IM_COL32(0x28, 0x2A, 0x34, 255), scale_f) +
-                                                     4.0f * scale;
-                                        (void)bsz;
-                                    }
-                                    draw_solar_icon(ldl, ICON_CHEV_RIGHT,
-                                                    ImVec2(e.x - 12.0f * scale - 8.0f * scale, p.y + card_h * 0.5f),
-                                                    16.0f * scale, mix_color(kTextMuted, kTextPrimary, ht));
-                                    if (clicked)
-                                    {
-                                        script_modal_idx = static_cast<int>(i);
-                                        script_modal_request = true;
-                                    }
-                                    if (hovered)
-                                        SetTooltip("%s\n%s · %s views", item.title.c_str(),
-                                                   item.game.empty() ? item.author.c_str() : item.game.c_str(),
-                                                   browser_count_label(item.views).c_str());
+                                    SetCursorScreenPos(ImVec2(rp.x, rp.y + row_h + 5.0f * scale));
                                 }
-                                row_y += card_h + gap;
                             }
-                            const bool can_load_more = next_page <= total_pages;
-                            SetCursorScreenPos(ImVec2(grid_origin.x, row_y));
-                            if (can_load_more)
-                            {
-                                const float lm_w = 120.0f * scale;
-                                const float lm_h = 30.0f * scale;
-                                const ImVec2 lm_p(grid_origin.x + (avail_w - lm_w) * 0.5f, row_y + 2.0f * scale);
-                                if (loading)
-                                {
-                                    const char* text = "Loading more...";
-                                    const ImVec2 ts = CalcTextSize(text);
-                                    ldl->AddText(ImVec2(lm_p.x + (lm_w - ts.x) * 0.5f, lm_p.y + (lm_h - ts.y) * 0.5f),
-                                                 kTextMuted, text);
-                                }
-                                else
-                                {
-                                    SetCursorScreenPos(lm_p);
-                                    if (blaze_btn("##load_more", "Load more", lm_h, scale))
-                                        browser_start_load_more();
-                                }
-                                row_y += lm_h + 12.0f * scale;
-                            }
-                            else
-                            {
-                                const char* end_text = "You've reached the end";
-                                const ImVec2 ts = CalcTextSize(end_text);
-                                ldl->AddText(ImVec2(grid_origin.x + (avail_w - ts.x) * 0.5f, row_y + 8.0f * scale),
-                                             kTextMuted, end_text);
-                                row_y += ts.y + 22.0f * scale;
-                            }
-                            SetCursorScreenPos(ImVec2(grid_origin.x, row_y));
-                            Dummy(ImVec2(1.0f, 1.0f));
-                            const float scroll_max = GetScrollMaxY();
-                            if (!loading && can_load_more && scroll_max > 0.0f &&
-                                GetScrollY() >= scroll_max - 80.0f * scale)
-                                browser_start_load_more();
-                        }
-                    }
-                    EndChild();
-                    PopStyleColor();
-                    PopStyleVar(2);
 
-                    // ── Script detail modal (BlazeUI modal card) ──
-                    if (script_modal_request)
-                    {
-                        script_modal_request = false;
-                        OpenPopup("##script_modal");
-                    }
-                    if (BeginPopupModal("##script_modal", nullptr,
-                                        ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                                            ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
-                                            ImGuiWindowFlags_NoSavedSettings))
-                    {
-                        g_blaze_popup_frame = GetFrameCount();
-                        ImDrawList* m = GetWindowDrawList();
-                        const ImVec2 disp = GetIO().DisplaySize;
-                        const ImVec2 wpos = GetWindowPos();
-                        // Fullscreen blurred backdrop + dim
-                        if (c_ui::backdrop_blur_texture)
-                            m->AddImage(reinterpret_cast<ImTextureID>(c_ui::backdrop_blur_texture), wpos,
-                                        ImVec2(wpos.x + disp.x, wpos.y + disp.y), ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f),
-                                        IM_COL32_WHITE);
-                        m->AddRectFilled(wpos, ImVec2(wpos.x + disp.x, wpos.y + disp.y), IM_COL32(8, 8, 12, 133));
-                        const bool valid_item = script_modal_idx >= 0 && script_modal_idx < static_cast<int>(items.size());
-                        if (!valid_item)
-                        {
-                            CloseCurrentPopup();
-                        }
-                        else
-                        {
-                            const browser_script_t& item = items[script_modal_idx];
-                            const float cw = 560.0f * scale;
-                            const float ch = 392.0f * scale;
-                            const ImVec2 cmin((disp.x - cw) * 0.5f + wpos.x, (disp.y - ch) * 0.5f + wpos.y);
-                            const ImVec2 cmax(cmin.x + cw, cmin.y + ch);
-                            // Card (no drop shadow)
-                            m->AddRectFilled(cmin, cmax, with_alpha(kGlassPopup, 1.0f), 16.0f * scale);
-                            m->AddRect(cmin, cmax, kBorder, 16.0f * scale, 0, 1.0f);
-                            const float pad = 20.0f * scale;
-                            float ty = cmin.y + pad;
-                            // Title + subtitle
-                            ImFont* tf = blaze_bold_font();
-                            const float tsz = 15.0f * scale;
-                            const float th = tf->CalcTextSizeA(tsz, FLT_MAX, 0.0f, item.title.c_str()).y;
-                            m->PushClipRect(ImVec2(cmin.x + pad, ty), ImVec2(cmax.x - pad - 34.0f * scale, ty + th + 2.0f * scale), true);
-                            m->AddText(tf, tsz, ImVec2(cmin.x + pad, ty), kTextPrimary, item.title.c_str());
-                            m->PopClipRect();
-                            ty += th + 4.0f * scale;
-                            ImFont* rf = blaze_reg_font();
-                            const float ssz = 14.0f * scale;
-                            const std::string sub = item.game.empty() ? (item.author.empty() ? "ScriptBlox" : "@" + item.author) : item.game;
-                            m->AddText(rf, ssz, ImVec2(cmin.x + pad, ty), kTextMuted, sub.c_str());
-                            ty += ssz * 1.5f + 8.0f * scale;
-                            // Badges row
-                            float bx = cmin.x + pad;
-                            if (item.keyless)
-                                bx += blaze_badge(m, ImVec2(bx, ty), "Keyless", kAccentLight, kAccentSoft, scale) + 8.0f * scale;
+                            Spacing();
+                            TextDisabled("EXECUTION RESULTS");
+                            Spacing();
+                            if (!has_batch)
+                            {
+                                TextDisabled("No execution requests yet. Use Execute or Execute All in the editor.");
+                            }
                             else
-                                bx += blaze_badge(m, ImVec2(bx, ty), "Key system", kBlazeWarn, kBlazeKeyBg, scale) + 8.0f * scale;
-                            bx += blaze_badge(m, ImVec2(bx, ty), "Lua", kTextMuted, IM_COL32(0x28, 0x2A, 0x34, 255), scale) + 8.0f * scale;
-                            if (item.verified)
-                                bx += blaze_badge(m, ImVec2(bx, ty), "ScriptBlox verified", kTextMuted,
-                                                  IM_COL32(0x28, 0x2A, 0x34, 255), scale) + 8.0f * scale;
-                            ty += 17.0f * scale + 12.0f * scale;
-                            // Code preview box
-                            const ImVec2 box_min(cmin.x + pad, ty);
-                            const ImVec2 box_max(cmax.x - pad, ty + 118.0f * scale);
-                            m->AddRectFilled(box_min, box_max, kEditorBg, 10.0f * scale);
-                            m->AddRect(box_min, box_max, kBorder, 10.0f * scale, 0, 1.0f);
-                            ImFont* mf = blaze_mono_font();
-                            const float csz = 13.5f * scale;
-                            const float lh = 19.0f * scale;
-                            float cy2 = box_min.y + 12.0f * scale;
-                            auto code_line = [&](const std::string& prefix, const char* rest, ImU32 prefix_col)
                             {
-                                m->AddText(mf, csz, ImVec2(box_min.x + 14.0f * scale, cy2), prefix_col, prefix.c_str());
-                                if (rest && rest[0])
+                                const char* mode_text = dispatch_mode_label(selected_batch.mode);
+                                char summary[192];
+                                if (selected_batch.finished())
                                 {
-                                    const float pw = mf->CalcTextSizeA(csz, FLT_MAX, 0.0f, prefix.c_str()).x;
-                                    m->AddText(mf, csz, ImVec2(box_min.x + 14.0f * scale + pw, cy2), kTextSecondary, rest);
+                                    snprintf(summary, sizeof(summary),
+                                             "Batch #%llu  \xC2\xB7  %s  \xC2\xB7  %u target(s)  "
+                                             "\xC2\xB7  %zu bytes  \xC2\xB7  finished in %llu ms",
+                                             static_cast<unsigned long long>(selected_batch.batchId), mode_text,
+                                             selected_batch.targetCount, selected_batch.payloadBytes,
+                                             static_cast<unsigned long long>(
+                                                 selected_batch.finishedMs >= selected_batch.startedMs
+                                                     ? selected_batch.finishedMs - selected_batch.startedMs
+                                                     : 0));
                                 }
-                                cy2 += lh;
-                            };
-                            code_line("-- " + item.title, "", kTextDim);
-                            code_line("local", " ok, err = pcall(function()", kAccentLight);
-                            code_line("    loadstring", "(game:HttpGet(\"https://api.scriptblox.com/...\"))()", kAccentLight);
-                            code_line("end)", " if not ok then warn(err)", kAccentLight);
-                            ty = box_max.y + 16.0f * scale;
-                            // CTA: Execute script
-                            const float cta_h = 38.0f * scale;
-                            const ImVec2 cta_min(cmin.x + pad, ty);
-                            const ImVec2 cta_max(cmax.x - pad, ty + cta_h);
-                            SetCursorScreenPos(cta_min);
-                            if (InvisibleButton("##modal_exec", ImVec2(cta_max.x - cta_min.x, cta_h)))
-                            {
-                                if (item.source.empty())
-                                    queue_toast("Script browser", "Script source is empty");
                                 else
                                 {
-                                    execute_script(item.source);
-                                    queue_toast("Scripts", "Script dispatched to current instance");
+                                    snprintf(summary, sizeof(summary),
+                                             "Batch #%llu  \xC2\xB7  %s  \xC2\xB7  %u target(s)  \xC2\xB7  %zu bytes  "
+                                             "\xC2\xB7  in progress",
+                                             static_cast<unsigned long long>(selected_batch.batchId), mode_text,
+                                             selected_batch.targetCount, selected_batch.payloadBytes);
                                 }
-                                CloseCurrentPopup();
-                            }
-                            const bool exec_hov = IsItemHovered();
-                            const bool exec_held = IsItemActive();
-                            m->AddRectFilled(cta_min, cta_max,
-                                             exec_held ? kAccentPressed : (exec_hov ? kAccentHover : kAccent),
-                                             10.0f * scale);
-                            draw_solar_icon(m, ICON_CHECK, ImVec2(cta_min.x + 14.0f * scale + 8.0f * scale, cta_min.y + cta_h * 0.5f),
-                                            16.0f * scale, kOnAccent);
-                            m->AddText(ImVec2(cta_min.x + 14.0f * scale + 16.0f * scale + 10.0f * scale,
-                                              cta_min.y + (cta_h - GetFontSize()) * 0.5f),
-                                       kOnAccent, "Execute script");
-                            draw_solar_icon(m, ICON_PLAY, ImVec2(cta_max.x - 14.0f * scale - 10.0f * scale, cta_min.y + cta_h * 0.5f),
-                                            20.0f * scale, with_alpha(kOnAccent, 0.8f));
-                            ty += cta_h + 14.0f * scale;
-                            // Secondary buttons row
-                            const float bw = (cta_max.x - cta_min.x - 10.0f * scale) * 0.5f;
-                            const float bh = 38.0f * scale;
-                            SetCursorScreenPos(ImVec2(cta_min.x, ty));
-                            if (blaze_btn("##modal_editor", "Open in editor", bh, scale, blaze_btn_kind::normal, ICON_CODE) &&
-                                true)
-                            {
-                                if (item.source.empty())
-                                    queue_toast("Script browser", "Script source is empty");
-                                else
+                                PushStyleColor(ImGuiCol_Text, ImVec4(0.63f, 0.65f, 0.69f, 1.0f));
+                                TextWrapped("%s", summary);
+                                PopStyleColor();
+                                Spacing();
+
+                                if (!selected_batch.instances.empty())
                                 {
-                                    add_tab(browser_tab_name(item.title), item.source);
-                                    active_view = 0;
+                                    std::string result_line;
+                                    for (const auto& run : selected_batch.instances)
+                                    {
+                                        if (!result_line.empty())
+                                            result_line += "   ";
+                                        char part[96];
+                                        snprintf(part, sizeof(part), "Instance %d: %s",
+                                                 run.ordinal > 0 ? run.ordinal : 0,
+                                                 Instances::RunStatusLabel(run.status));
+                                        result_line += part;
+                                    }
+                                    TextWrapped("%s", result_line.c_str());
+                                    Spacing();
                                 }
-                                CloseCurrentPopup();
-                            }
-                            (void)bw;
-                            SetCursorScreenPos(ImVec2(cta_min.x + (cta_max.x - cta_min.x) * 0.5f + 5.0f * scale, ty));
-                            if (blaze_btn("##modal_copy", "Copy source", bh, scale, blaze_btn_kind::normal, ICON_COPY))
-                            {
-                                if (item.source.empty())
-                                    queue_toast("Script browser", "Script source is empty");
-                                else
+
+                                for (size_t idx = 0; idx < selected_batch.instances.size(); ++idx)
                                 {
-                                    SetClipboardText(item.source.c_str());
-                                    queue_toast("Clipboard", "Script source copied");
+                                    const Instances::InstanceRunState& run = selected_batch.instances[idx];
+                                    const ImU32 status_col = run_status_color(run.status);
+                                    const ImVec2 hp = GetCursorScreenPos();
+                                    const float head_h = ImMax(GetFontSize(), ibold->FontSize) + 6.0f * scale;
+                                    cdl->AddCircleFilled(ImVec2(hp.x + 4.5f * scale, hp.y + head_h * 0.5f),
+                                                         3.5f * scale, status_col);
+                                    char header[128];
+                                    snprintf(header, sizeof(header), "Instance %d: %s",
+                                             run.ordinal > 0 ? run.ordinal : 0, Instances::RunStatusLabel(run.status));
+                                    const float head_sz = ibold->FontSize;
+                                    cdl->AddText(ibold, head_sz,
+                                                 ImVec2(hp.x + 14.0f * scale, hp.y + (head_h - head_sz) * 0.5f),
+                                                 status_col, header);
+                                    char run_meta[96];
+                                    snprintf(run_meta, sizeof(run_meta), "PID %lu%s",
+                                             static_cast<unsigned long>(run.pid),
+                                             run.isSelf ? "  \xC2\xB7  this instance" : "");
+                                    const float run_meta_w = CalcTextSize(run_meta).x;
+                                    const float header_w = ibold->CalcTextSizeA(head_sz, FLT_MAX, 0.0f, header).x;
+                                    if (hp.x + 14.0f * scale + header_w + 12.0f * scale + run_meta_w < hp.x + avail_w)
+                                    {
+                                        cdl->AddText(
+                                            ImVec2(hp.x + avail_w - run_meta_w, hp.y + (head_h - GetFontSize()) * 0.5f),
+                                            kTextSecondary, run_meta);
+                                    }
+                                    SetCursorScreenPos(hp);
+                                    Dummy(ImVec2(avail_w, head_h));
+
+                                    Indent(14.0f * scale);
+                                    const float inner_w = GetContentRegionAvail().x;
+                                    if (!run.message.empty())
+                                    {
+                                        PushStyleColor(ImGuiCol_Text, run.status == Instances::RunStatus::Failed
+                                                                          ? ImVec4(0.973f, 0.318f, 0.286f, 1.0f)
+                                                                          : ImVec4(0.63f, 0.65f, 0.69f, 1.0f));
+                                        PushTextWrapPos(GetCursorPosX() + ImMax(120.0f * scale, inner_w));
+                                        TextWrapped("%s", run.message.c_str());
+                                        PopTextWrapPos();
+                                        PopStyleColor();
+                                    }
+                                    if (!run.logs.empty())
+                                    {
+                                        const float line_h = GetTextLineHeight() + 3.0f * scale;
+                                        const float log_h =
+                                            ImClamp(static_cast<float>(run.logs.size()) * line_h + 12.0f * scale,
+                                                    30.0f * scale, 112.0f * scale);
+                                        char log_id[64];
+                                        snprintf(log_id, sizeof(log_id), "##inst_log_%llu_%zu",
+                                                 static_cast<unsigned long long>(selected_batch.batchId), idx);
+                                        PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.063f, 0.067f, 0.082f, 1.0f));
+                                        PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * scale, 6.0f * scale));
+                                        if (BeginChild(log_id, ImVec2(ImMax(120.0f * scale, inner_w), log_h), true))
+                                        {
+                                            ImFont* mono =
+                                                GetIO().Fonts->Fonts.Size > 1 ? GetIO().Fonts->Fonts[1] : nullptr;
+                                            if (mono)
+                                                PushFont(mono);
+                                            for (const auto& entry : run.logs)
+                                            {
+                                                std::string line = entry.timestamp.empty()
+                                                                       ? entry.message
+                                                                       : "[" + entry.timestamp + "] " + entry.message;
+                                                PushStyleColor(ImGuiCol_Text, entry.error
+                                                                                  ? ImVec4(0.973f, 0.318f, 0.286f, 1.0f)
+                                                                                  : ImVec4(0.72f, 0.75f, 0.80f, 1.0f));
+                                                TextUnformatted(line.c_str());
+                                                PopStyleColor();
+                                            }
+                                            if (mono)
+                                                PopFont();
+                                        }
+                                        EndChild();
+                                        PopStyleVar();
+                                        PopStyleColor();
+                                    }
+                                    Unindent(14.0f * scale);
+                                    Spacing();
                                 }
-                                CloseCurrentPopup();
                             }
-                            // Close button (top right)
-                            const float xb = 26.0f * scale;
-                            const ImVec2 xp(cmax.x - 16.0f * scale - xb, cmin.y + 16.0f * scale);
-                            SetCursorScreenPos(xp);
-                            if (InvisibleButton("##modal_close", ImVec2(xb, xb)))
-                                CloseCurrentPopup();
-                            const bool xh = IsItemHovered();
-                            if (xh)
-                                m->AddRectFilled(xp, ImVec2(xp.x + xb, xp.y + xb), kRaisedBg, 7.0f * scale);
-                            draw_solar_icon(m, ICON_X, ImVec2(xp.x + xb * 0.5f, xp.y + xb * 0.5f), 14.0f * scale,
-                                            xh ? kTextPrimary : kTextMuted);
                         }
-                        EndPopup();
+                        EndChild();
+                        PopStyleColor(3);
+                        PopStyleVar(2);
                     }
-                }
+                    else
+                    {
+                        // ── Script Browser (ScriptBlox) ──
+                        const float bpad = 20.0f * scale;
+                        ImDrawList* bdl = mdl;
+                        const ImVec2 b_org = m_org;
+                        browser_state_t& bstate = browser_state();
+                        std::vector<browser_script_t> items;
+                        bool loading = false;
+                        std::string error;
+                        int next_page = 1;
+                        int total_pages = 1;
+                        {
+                            std::lock_guard<std::mutex> lock(bstate.mutex);
+                            items = bstate.items;
+                            loading = bstate.loading;
+                            error = bstate.error;
+                            next_page = bstate.next_page;
+                            total_pages = bstate.total_pages;
+                        }
+                        static int script_modal_idx = -1;
+                        static bool script_modal_request = false;
+
+                        SetCursorScreenPos(ImVec2(b_org.x, b_org.y + 8.0f * scale));
+                        PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(bpad, 2.0f * scale));
+                        PushStyleVar(ImGuiStyleVar_ScrollbarSize, 6.0f * scale);
+                        PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                        BeginChild("##browser_scroll", ImVec2(main_w, body_h - 10.0f * scale), false,
+                                   ImGuiWindowFlags_AlwaysUseWindowPadding);
+                        {
+                            ImDrawList* ldl = GetWindowDrawList();
+                            if (browser_scroll_reset)
+                            {
+                                SetScrollY(0.0f);
+                                browser_scroll_reset = false;
+                            }
+                            const float avail_w = GetContentRegionAvail().x;
+                            auto passes_filter = [&](const browser_script_t& item)
+                            {
+                                switch (browser_filter)
+                                {
+                                case 1:
+                                    return item.keyless;
+                                case 2:
+                                    return item.verified;
+                                case 3:
+                                    return item.key;
+                                default:
+                                    return true;
+                                }
+                            };
+                            std::vector<size_t> visible;
+                            visible.reserve(items.size());
+                            for (size_t i = 0; i < items.size(); ++i)
+                                if (passes_filter(items[i]))
+                                    visible.push_back(i);
+                            if (browser_sort_desc)
+                                std::reverse(visible.begin(), visible.end());
+
+                            if (loading && items.empty())
+                            {
+                                const int dots = static_cast<int>(GetTime() * 2.0) % 4;
+                                std::string text = "Searching ScriptBlox";
+                                text.append(static_cast<size_t>(dots), '.');
+                                ldl->AddText(blaze_reg_font(), 13.5f * scale, GetCursorScreenPos(), kTextMuted,
+                                             text.c_str());
+                                Dummy(ImVec2(1.0f, 20.0f * scale));
+                            }
+                            else if (!error.empty() && items.empty())
+                            {
+                                ldl->AddText(blaze_reg_font(), 13.5f * scale, GetCursorScreenPos(), kBlazeDanger,
+                                             error.c_str());
+                                Dummy(ImVec2(1.0f, 22.0f * scale));
+                                if (blaze_btn("##browser_retry", "Retry", 30.0f * scale, scale, blaze_btn_kind::normal,
+                                              ICON_REFRESH))
+                                {
+                                    browser_scroll_reset = true;
+                                    browser_start_search(browser_query);
+                                }
+                            }
+                            else if (items.empty())
+                            {
+                                ldl->AddText(blaze_reg_font(), 13.5f * scale, GetCursorScreenPos(), kTextMuted,
+                                             "No scripts found. Type a query and press Enter.");
+                                Dummy(ImVec2(1.0f, 20.0f * scale));
+                            }
+                            else if (visible.empty())
+                            {
+                                ldl->AddText(blaze_reg_font(), 13.5f * scale, GetCursorScreenPos(), kTextMuted,
+                                             "No scripts match this filter.");
+                                Dummy(ImVec2(1.0f, 22.0f * scale));
+                                if (blaze_btn("##browser_clear_filter", "Clear filter", 30.0f * scale, scale))
+                                {
+                                    browser_filter = 0;
+                                    browser_scroll_reset = true;
+                                    browser_start_search(browser_query);
+                                }
+                            }
+                            else
+                            {
+                                const float gap = 12.0f * scale;
+                                const float card_w = ImFloor((avail_w - gap) * 0.5f);
+                                const float card_h = 68.0f * scale;
+                                const ImVec2 grid_origin = GetCursorScreenPos();
+                                float row_y = grid_origin.y;
+                                const float icon_sz = 22.0f * scale;
+                                const float tile = 44.0f * scale;
+                                const float scale_f = scale;
+                                for (size_t v = 0; v < visible.size(); v += 2)
+                                {
+                                    for (int c = 0; c < 2 && v + static_cast<size_t>(c) < visible.size(); ++c)
+                                    {
+                                        const size_t i = visible[v + static_cast<size_t>(c)];
+                                        const browser_script_t& item = items[i];
+                                        const ImVec2 p(grid_origin.x + c * (card_w + gap), row_y);
+                                        const ImVec2 e(p.x + card_w, p.y + card_h);
+                                        char cid[32];
+                                        snprintf(cid, sizeof(cid), "##script_card_%zu", i);
+                                        SetCursorScreenPos(p);
+                                        const bool clicked = InvisibleButton(cid, ImVec2(card_w, card_h));
+                                        const bool hovered = IsItemHovered();
+                                        const float ht = smooth_value(cid, hovered ? 1.0f : 0.0f, 20.0f);
+                                        ldl->AddRectFilled(
+                                            p, e, mix_color(IM_COL32(28, 29, 38, 204), IM_COL32(38, 40, 52, 224), ht),
+                                            12.0f * scale);
+                                        ldl->AddRect(
+                                            p, e,
+                                            mix_color(IM_COL32(255, 255, 255, 13), IM_COL32(255, 255, 255, 23), ht),
+                                            12.0f * scale, 0, 1.0f);
+                                        // Tile: show the ScriptBlox thumbnail when fetched, else icon fallback.
+                                        const ImVec2 tmin(p.x + 12.0f * scale, p.y + (card_h - tile) * 0.5f);
+                                        const ImVec2 tmax(tmin.x + tile, tmin.y + tile);
+                                        void* thumb_srv = nullptr;
+                                        int thumb_w = 0, thumb_h = 0;
+                                        const bool has_thumb =
+                                            browser_thumb_ready(item.image_url, thumb_srv, thumb_w, thumb_h) &&
+                                            thumb_w > 0 && thumb_h > 0;
+                                        if (has_thumb)
+                                        {
+                                            // Cover-fit UV crop (center) so any banner aspect fills the square tile.
+                                            const float img_ar =
+                                                static_cast<float>(thumb_w) / static_cast<float>(thumb_h);
+                                            const float tile_ar = tile / tile;
+                                            ImVec2 uv0(0.0f, 0.0f), uv1(1.0f, 1.0f);
+                                            if (img_ar > tile_ar)
+                                            {
+                                                const float u = (1.0f - tile_ar / img_ar) * 0.5f;
+                                                uv0.x = u;
+                                                uv1.x = 1.0f - u;
+                                            }
+                                            else
+                                            {
+                                                const float v = (1.0f - img_ar / tile_ar) * 0.5f;
+                                                uv0.y = v;
+                                                uv1.y = 1.0f - v;
+                                            }
+                                            ldl->PushClipRect(tmin, tmax, true);
+                                            ldl->AddImageRounded(reinterpret_cast<ImTextureID>(thumb_srv), tmin, tmax,
+                                                                 uv0, uv1, IM_COL32_WHITE, 9.0f * scale);
+                                            ldl->PopClipRect();
+                                            ldl->AddRect(tmin, tmax, IM_COL32(255, 255, 255, 28), 9.0f * scale, 0,
+                                                         1.0f);
+                                        }
+                                        else
+                                        {
+                                            ldl->AddRectFilled(tmin, tmax, IM_COL32(0x2B, 0x2D, 0x38, 255),
+                                                               9.0f * scale);
+                                            draw_solar_icon(ldl, ICON_SCRIPT,
+                                                            ImVec2(tmin.x + tile * 0.5f, tmin.y + tile * 0.5f), icon_sz,
+                                                            kAccentLight);
+                                        }
+                                        // Meta
+                                        const float mx = tmin.x + tile + 12.0f * scale;
+                                        const float chev_w = 16.0f * scale + 8.0f * scale;
+                                        const float mw = card_w - (mx - p.x) - chev_w - 12.0f * scale;
+                                        const float tsz = 14.0f * scale;
+                                        const float title_y = p.y + 12.0f * scale;
+                                        ldl->PushClipRect(ImVec2(mx, title_y), ImVec2(mx + mw, title_y + 18.0f * scale),
+                                                          true);
+                                        ldl->AddText(GetFont(), tsz, ImVec2(mx, title_y), kTextPrimary,
+                                                     item.title.c_str());
+                                        ldl->PopClipRect();
+                                        // Sub line: game/author + badges
+                                        const float sub_y = p.y + 34.0f * scale;
+                                        ImFont* rf = blaze_reg_font();
+                                        const float ssz = 14.0f * scale;
+                                        float sub_x = mx;
+                                        std::string meta = item.game.empty()
+                                                               ? (item.author.empty() ? "" : "@" + item.author)
+                                                               : item.game;
+                                        if (!meta.empty())
+                                        {
+                                            ldl->PushClipRect(ImVec2(sub_x, sub_y),
+                                                              ImVec2(mx + mw, sub_y + 18.0f * scale), true);
+                                            const float meta_w = rf->CalcTextSizeA(ssz, FLT_MAX, 0.0f, meta.c_str()).x;
+                                            ldl->AddText(rf, ssz, ImVec2(sub_x, sub_y), kTextMuted, meta.c_str());
+                                            ldl->PopClipRect();
+                                            sub_x += ImMin(meta_w, mw * 0.55f) + 6.0f * scale;
+                                        }
+                                        if (sub_x < mx + mw - 20.0f * scale)
+                                        {
+                                            const float bsz = 17.0f * scale;
+                                            if (item.keyless)
+                                                sub_x += blaze_badge(ldl, ImVec2(sub_x, sub_y - 1.0f * scale),
+                                                                     "Keyless", kAccentLight, kAccentSoft, scale_f) +
+                                                         4.0f * scale;
+                                            if (item.key)
+                                                sub_x += blaze_badge(ldl, ImVec2(sub_x, sub_y - 1.0f * scale),
+                                                                     "Key system", kBlazeWarn, kBlazeKeyBg, scale_f) +
+                                                         4.0f * scale;
+                                            if (item.verified && sub_x < mx + mw - 44.0f * scale)
+                                                sub_x +=
+                                                    blaze_badge(ldl, ImVec2(sub_x, sub_y - 1.0f * scale), "Verified",
+                                                                kTextMuted, IM_COL32(0x28, 0x2A, 0x34, 255), scale_f) +
+                                                    4.0f * scale;
+                                            (void)bsz;
+                                        }
+                                        draw_solar_icon(ldl, ICON_CHEV_RIGHT,
+                                                        ImVec2(e.x - 12.0f * scale - 8.0f * scale, p.y + card_h * 0.5f),
+                                                        16.0f * scale, mix_color(kTextMuted, kTextPrimary, ht));
+                                        if (clicked)
+                                        {
+                                            script_modal_idx = static_cast<int>(i);
+                                            script_modal_request = true;
+                                        }
+                                        if (hovered)
+                                            SetTooltip("%s\n%s · %s views", item.title.c_str(),
+                                                       item.game.empty() ? item.author.c_str() : item.game.c_str(),
+                                                       browser_count_label(item.views).c_str());
+                                    }
+                                    row_y += card_h + gap;
+                                }
+                                const bool can_load_more = next_page <= total_pages;
+                                SetCursorScreenPos(ImVec2(grid_origin.x, row_y));
+                                if (can_load_more)
+                                {
+                                    const float lm_w = 120.0f * scale;
+                                    const float lm_h = 30.0f * scale;
+                                    const ImVec2 lm_p(grid_origin.x + (avail_w - lm_w) * 0.5f, row_y + 2.0f * scale);
+                                    if (loading)
+                                    {
+                                        const char* text = "Loading more...";
+                                        const ImVec2 ts = CalcTextSize(text);
+                                        ldl->AddText(
+                                            ImVec2(lm_p.x + (lm_w - ts.x) * 0.5f, lm_p.y + (lm_h - ts.y) * 0.5f),
+                                            kTextMuted, text);
+                                    }
+                                    else
+                                    {
+                                        SetCursorScreenPos(lm_p);
+                                        if (blaze_btn("##load_more", "Load more", lm_h, scale))
+                                            browser_start_load_more();
+                                    }
+                                    row_y += lm_h + 12.0f * scale;
+                                }
+                                else
+                                {
+                                    const char* end_text = "You've reached the end";
+                                    const ImVec2 ts = CalcTextSize(end_text);
+                                    ldl->AddText(ImVec2(grid_origin.x + (avail_w - ts.x) * 0.5f, row_y + 8.0f * scale),
+                                                 kTextMuted, end_text);
+                                    row_y += ts.y + 22.0f * scale;
+                                }
+                                SetCursorScreenPos(ImVec2(grid_origin.x, row_y));
+                                Dummy(ImVec2(1.0f, 1.0f));
+                                const float scroll_max = GetScrollMaxY();
+                                if (!loading && can_load_more && scroll_max > 0.0f &&
+                                    GetScrollY() >= scroll_max - 80.0f * scale)
+                                    browser_start_load_more();
+                            }
+                        }
+                        EndChild();
+                        PopStyleColor();
+                        PopStyleVar(2);
+
+                        // ── Script detail modal (BlazeUI modal card) ──
+                        if (script_modal_request)
+                        {
+                            script_modal_request = false;
+                            OpenPopup("##script_modal");
+                        }
+                        if (BeginPopupModal("##script_modal", nullptr,
+                                            ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                                ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                                                ImGuiWindowFlags_NoSavedSettings))
+                        {
+                            g_blaze_popup_frame = GetFrameCount();
+                            ImDrawList* m = GetWindowDrawList();
+                            const ImVec2 disp = GetIO().DisplaySize;
+                            const ImVec2 wpos = GetWindowPos();
+                            // Fullscreen blurred backdrop + dim
+                            if (c_ui::backdrop_blur_texture)
+                                m->AddImage(reinterpret_cast<ImTextureID>(c_ui::backdrop_blur_texture), wpos,
+                                            ImVec2(wpos.x + disp.x, wpos.y + disp.y), ImVec2(0.0f, 0.0f),
+                                            ImVec2(1.0f, 1.0f), IM_COL32_WHITE);
+                            m->AddRectFilled(wpos, ImVec2(wpos.x + disp.x, wpos.y + disp.y), IM_COL32(8, 8, 12, 133));
+                            const bool valid_item =
+                                script_modal_idx >= 0 && script_modal_idx < static_cast<int>(items.size());
+                            if (!valid_item)
+                            {
+                                CloseCurrentPopup();
+                            }
+                            else
+                            {
+                                const browser_script_t& item = items[script_modal_idx];
+                                const float cw = 560.0f * scale;
+                                const float ch = 392.0f * scale;
+                                const ImVec2 cmin((disp.x - cw) * 0.5f + wpos.x, (disp.y - ch) * 0.5f + wpos.y);
+                                const ImVec2 cmax(cmin.x + cw, cmin.y + ch);
+                                // Card (no drop shadow)
+                                m->AddRectFilled(cmin, cmax, with_alpha(kGlassPopup, 1.0f), 16.0f * scale);
+                                m->AddRect(cmin, cmax, kBorder, 16.0f * scale, 0, 1.0f);
+                                const float pad = 20.0f * scale;
+                                float ty = cmin.y + pad;
+                                // Title + subtitle
+                                ImFont* tf = blaze_bold_font();
+                                const float tsz = 15.0f * scale;
+                                const float th = tf->CalcTextSizeA(tsz, FLT_MAX, 0.0f, item.title.c_str()).y;
+                                m->PushClipRect(ImVec2(cmin.x + pad, ty),
+                                                ImVec2(cmax.x - pad - 34.0f * scale, ty + th + 2.0f * scale), true);
+                                m->AddText(tf, tsz, ImVec2(cmin.x + pad, ty), kTextPrimary, item.title.c_str());
+                                m->PopClipRect();
+                                ty += th + 4.0f * scale;
+                                ImFont* rf = blaze_reg_font();
+                                const float ssz = 14.0f * scale;
+                                const std::string sub = item.game.empty()
+                                                            ? (item.author.empty() ? "ScriptBlox" : "@" + item.author)
+                                                            : item.game;
+                                m->AddText(rf, ssz, ImVec2(cmin.x + pad, ty), kTextMuted, sub.c_str());
+                                ty += ssz * 1.5f + 8.0f * scale;
+                                // Badges row
+                                float bx = cmin.x + pad;
+                                if (item.keyless)
+                                    bx += blaze_badge(m, ImVec2(bx, ty), "Keyless", kAccentLight, kAccentSoft, scale) +
+                                          8.0f * scale;
+                                else
+                                    bx += blaze_badge(m, ImVec2(bx, ty), "Key system", kBlazeWarn, kBlazeKeyBg, scale) +
+                                          8.0f * scale;
+                                bx += blaze_badge(m, ImVec2(bx, ty), "Lua", kTextMuted, IM_COL32(0x28, 0x2A, 0x34, 255),
+                                                  scale) +
+                                      8.0f * scale;
+                                if (item.verified)
+                                    bx += blaze_badge(m, ImVec2(bx, ty), "ScriptBlox verified", kTextMuted,
+                                                      IM_COL32(0x28, 0x2A, 0x34, 255), scale) +
+                                          8.0f * scale;
+                                ty += 17.0f * scale + 12.0f * scale;
+                                // Code preview box
+                                const ImVec2 box_min(cmin.x + pad, ty);
+                                const ImVec2 box_max(cmax.x - pad, ty + 118.0f * scale);
+                                m->AddRectFilled(box_min, box_max, kEditorBg, 10.0f * scale);
+                                m->AddRect(box_min, box_max, kBorder, 10.0f * scale, 0, 1.0f);
+                                ImFont* mf = blaze_mono_font();
+                                const float csz = 13.5f * scale;
+                                const float lh = 19.0f * scale;
+                                float cy2 = box_min.y + 12.0f * scale;
+                                auto code_line = [&](const std::string& prefix, const char* rest, ImU32 prefix_col)
+                                {
+                                    m->AddText(mf, csz, ImVec2(box_min.x + 14.0f * scale, cy2), prefix_col,
+                                               prefix.c_str());
+                                    if (rest && rest[0])
+                                    {
+                                        const float pw = mf->CalcTextSizeA(csz, FLT_MAX, 0.0f, prefix.c_str()).x;
+                                        m->AddText(mf, csz, ImVec2(box_min.x + 14.0f * scale + pw, cy2), kTextSecondary,
+                                                   rest);
+                                    }
+                                    cy2 += lh;
+                                };
+                                code_line("-- " + item.title, "", kTextDim);
+                                code_line("local", " ok, err = pcall(function()", kAccentLight);
+                                code_line("    loadstring", "(game:HttpGet(\"https://api.scriptblox.com/...\"))()",
+                                          kAccentLight);
+                                code_line("end)", " if not ok then warn(err)", kAccentLight);
+                                ty = box_max.y + 16.0f * scale;
+                                // CTA: Execute script
+                                const float cta_h = 38.0f * scale;
+                                const ImVec2 cta_min(cmin.x + pad, ty);
+                                const ImVec2 cta_max(cmax.x - pad, ty + cta_h);
+                                SetCursorScreenPos(cta_min);
+                                if (InvisibleButton("##modal_exec", ImVec2(cta_max.x - cta_min.x, cta_h)))
+                                {
+                                    if (item.source.empty())
+                                        queue_toast("Script browser", "Script source is empty");
+                                    else
+                                    {
+                                        execute_script(item.source);
+                                        queue_toast("Scripts", "Script dispatched to current instance");
+                                    }
+                                    CloseCurrentPopup();
+                                }
+                                const bool exec_hov = IsItemHovered();
+                                const bool exec_held = IsItemActive();
+                                m->AddRectFilled(cta_min, cta_max,
+                                                 exec_held ? kAccentPressed : (exec_hov ? kAccentHover : kAccent),
+                                                 10.0f * scale);
+                                draw_solar_icon(
+                                    m, ICON_CHECK,
+                                    ImVec2(cta_min.x + 14.0f * scale + 8.0f * scale, cta_min.y + cta_h * 0.5f),
+                                    16.0f * scale, kOnAccent);
+                                m->AddText(ImVec2(cta_min.x + 14.0f * scale + 16.0f * scale + 10.0f * scale,
+                                                  cta_min.y + (cta_h - GetFontSize()) * 0.5f),
+                                           kOnAccent, "Execute script");
+                                draw_solar_icon(
+                                    m, ICON_PLAY,
+                                    ImVec2(cta_max.x - 14.0f * scale - 10.0f * scale, cta_min.y + cta_h * 0.5f),
+                                    20.0f * scale, with_alpha(kOnAccent, 0.8f));
+                                ty += cta_h + 14.0f * scale;
+                                // Secondary buttons row
+                                const float bw = (cta_max.x - cta_min.x - 10.0f * scale) * 0.5f;
+                                const float bh = 38.0f * scale;
+                                SetCursorScreenPos(ImVec2(cta_min.x, ty));
+                                if (blaze_btn("##modal_editor", "Open in editor", bh, scale, blaze_btn_kind::normal,
+                                              ICON_CODE) &&
+                                    true)
+                                {
+                                    if (item.source.empty())
+                                        queue_toast("Script browser", "Script source is empty");
+                                    else
+                                    {
+                                        add_tab(browser_tab_name(item.title), item.source);
+                                        active_view = 0;
+                                    }
+                                    CloseCurrentPopup();
+                                }
+                                (void)bw;
+                                SetCursorScreenPos(
+                                    ImVec2(cta_min.x + (cta_max.x - cta_min.x) * 0.5f + 5.0f * scale, ty));
+                                if (blaze_btn("##modal_copy", "Copy source", bh, scale, blaze_btn_kind::normal,
+                                              ICON_COPY))
+                                {
+                                    if (item.source.empty())
+                                        queue_toast("Script browser", "Script source is empty");
+                                    else
+                                    {
+                                        SetClipboardText(item.source.c_str());
+                                        queue_toast("Clipboard", "Script source copied");
+                                    }
+                                    CloseCurrentPopup();
+                                }
+                                // Close button (top right)
+                                const float xb = 26.0f * scale;
+                                const ImVec2 xp(cmax.x - 16.0f * scale - xb, cmin.y + 16.0f * scale);
+                                SetCursorScreenPos(xp);
+                                if (InvisibleButton("##modal_close", ImVec2(xb, xb)))
+                                    CloseCurrentPopup();
+                                const bool xh = IsItemHovered();
+                                if (xh)
+                                    m->AddRectFilled(xp, ImVec2(xp.x + xb, xp.y + xb), kRaisedBg, 7.0f * scale);
+                                draw_solar_icon(m, ICON_X, ImVec2(xp.x + xb * 0.5f, xp.y + xb * 0.5f), 14.0f * scale,
+                                                xh ? kTextPrimary : kTextMuted);
+                            }
+                            EndPopup();
+                        }
+                    }
                 }
                 EndChild();
                 PopStyleColor();
