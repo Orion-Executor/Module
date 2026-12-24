@@ -32,24 +32,53 @@ inline const std::unordered_map<std::string, std::unordered_set<std::string>>& R
                     set.insert(Lower(cls));
             }
         };
-        add({"MarketplaceService", "CreatorStoreService"},
-            {"GetRobuxBalance", "GetBalance", "PerformPurchase", "PerformPurchaseV2", "PerformBulkPurchase",
-             "PerformSubscriptionPurchase", "PerformSubscriptionPurchaseV2", "PerformCancelSubscription",
-             "PerformSubscriptionPurchaseV3Async", "PerformSubscriptionPurchaseWithRobuxAsync",
-             "PerformCreatorStorePurchase", "PromptPurchase", "PromptProductPurchase", "PromptGamePassPurchase",
-             "PromptBundlePurchase", "PromptBulkPurchase", "PromptRobloxPurchase", "PromptThirdPartyPurchase",
-             "PromptPremiumPurchase", "PromptSubscriptionPurchase", "PromptCancelSubscription",
-             "PromptRobloxSubscriptionPurchase", "PromptVIPServerPurchase", "PromptCollectiblesPurchase",
-             "PrepareCollectiblesPurchase", "PromptNativePurchase", "PromptNativePurchaseWithContext",
-             "PromptNativePurchaseWithLocalPlayer", "PromptNativePurchaseWithLocalPlayerWithPaymentSessionId",
-             "PromptNativePurchaseWithPaymentSessionId", "RedeemGamePassFreeTrial", "SetPurchasePromptIsShown",
-             "GetUserSubscriptionPaymentHistoryAsync", "GetUserSubscriptionDetailsInternalAsync",
-             "GetUserSubscriptionStatusAsync", "GetUserAssets", "GetUserAsset", "GetUserAssetAsync",
-             "GetOwnedAssets", "GetAssetIds", "GetUserInventory", "GetInventory", "GetInventoryAsync"});
+        add({"MarketplaceService", "CreatorStoreService"}, {"GetRobuxBalance",
+                                                            "GetBalance",
+                                                            "PerformPurchase",
+                                                            "PerformPurchaseV2",
+                                                            "PerformBulkPurchase",
+                                                            "PerformSubscriptionPurchase",
+                                                            "PerformSubscriptionPurchaseV2",
+                                                            "PerformCancelSubscription",
+                                                            "PerformSubscriptionPurchaseV3Async",
+                                                            "PerformSubscriptionPurchaseWithRobuxAsync",
+                                                            "PerformCreatorStorePurchase",
+                                                            "PromptPurchase",
+                                                            "PromptProductPurchase",
+                                                            "PromptGamePassPurchase",
+                                                            "PromptBundlePurchase",
+                                                            "PromptBulkPurchase",
+                                                            "PromptRobloxPurchase",
+                                                            "PromptThirdPartyPurchase",
+                                                            "PromptPremiumPurchase",
+                                                            "PromptSubscriptionPurchase",
+                                                            "PromptCancelSubscription",
+                                                            "PromptRobloxSubscriptionPurchase",
+                                                            "PromptVIPServerPurchase",
+                                                            "PromptCollectiblesPurchase",
+                                                            "PrepareCollectiblesPurchase",
+                                                            "PromptNativePurchase",
+                                                            "PromptNativePurchaseWithContext",
+                                                            "PromptNativePurchaseWithLocalPlayer",
+                                                            "PromptNativePurchaseWithLocalPlayerWithPaymentSessionId",
+                                                            "PromptNativePurchaseWithPaymentSessionId",
+                                                            "RedeemGamePassFreeTrial",
+                                                            "SetPurchasePromptIsShown",
+                                                            "GetUserSubscriptionPaymentHistoryAsync",
+                                                            "GetUserSubscriptionDetailsInternalAsync",
+                                                            "GetUserSubscriptionStatusAsync",
+                                                            "GetUserAssets",
+                                                            "GetUserAsset",
+                                                            "GetUserAssetAsync",
+                                                            "GetOwnedAssets",
+                                                            "GetAssetIds",
+                                                            "GetUserInventory",
+                                                            "GetInventory",
+                                                            "GetInventoryAsync"});
         add({"MarketplaceService", "PlatformCloudStorageService", "AccountService", "Players"},
             {"GetUserData", "GetAccountInfo", "GetAccountDetails", "GetUserDataAsync"});
-        add({"HttpRbxApiService"}, {"GetAsync", "PostAsync", "GetAsyncFullUrl", "PostAsyncFullUrl",
-                                     "RequestAsync", "RequestLimitedAsync"});
+        add({"HttpRbxApiService"},
+            {"GetAsync", "PostAsync", "GetAsyncFullUrl", "PostAsyncFullUrl", "RequestAsync", "RequestLimitedAsync"});
         add({"HttpService"}, {"RequestInternal", "requestInternal"});
         add({"OpenCloudService"}, {"HttpRequestAsync", "InvokeAsync", "GetApiV1", "RegisterOpenCloud"});
         add({"ContentProvider"}, {"SetBaseUrl", "FetchAssetWithFormat"});
@@ -57,19 +86,20 @@ inline const std::unordered_map<std::string, std::unordered_set<std::string>>& R
             {"OpenUrl", "DetectUrl", "RegisterLuaUrl", "StartLuaUrlDelivery", "StopLuaUrlDelivery", "GetLastLuaUrl",
              "GetAndClearLastPendingUrl", "IsUrlRegistered"});
         add({"MessageBusService"},
-            {"Call", "GetLast", "GetMessageId", "GetProtocolMethodRequestMessageId", "GetProtocolMethodResponseMessageId",
-             "MakeRequest", "Publish", "PublishProtocolMethodRequest", "PublishProtocolMethodResponse", "Subscribe",
-             "SubscribeToProtocolMethodRequest", "SubscribeToProtocolMethodResponse", "SetRequestHandler"});
+            {"Call", "GetLast", "GetMessageId", "GetProtocolMethodRequestMessageId",
+             "GetProtocolMethodResponseMessageId", "MakeRequest", "Publish", "PublishProtocolMethodRequest",
+             "PublishProtocolMethodResponse", "Subscribe", "SubscribeToProtocolMethodRequest",
+             "SubscribeToProtocolMethodResponse", "SetRequestHandler"});
         add({"BrowserService"},
             {"OpenBrowserWindow", "ExecuteJavaScript", "ReturnToJavaScript", "SendCommand", "EmitHybridEvent",
-             "OpenNativeOverlay", "OpenWindow", "OpenWindowV2", "MutateWindow", "CloseWindow",
-             "OpenWeChatAuthWindow"});
+             "OpenNativeOverlay", "OpenWindow", "OpenWindowV2", "MutateWindow", "CloseWindow", "OpenWeChatAuthWindow"});
         add({"GuiService"},
             {"OpenBrowserWindow", "OpenNativeOverlay", "SwitchToSettingsApp", "SupportsSwitchToSettingsApp",
              "BroadcastNotification", "CloseWindow", "OpenWindow", "OpenWindowV2", "MutateWindow"});
         add({"WebViewService"}, {"OpenWindow", "OpenWindowV2", "MutateWindow", "CloseWindow"});
         add({"ScriptProfilerService"}, {"SaveScriptProfilingData"});
-        add({"FileManagerService"}, {"OpenFolder", "OpenFileInWebBrowser", "RevealFileInFolder", "ListFilesInFolderAsync"});
+        add({"FileManagerService"},
+            {"OpenFolder", "OpenFileInWebBrowser", "RevealFileInFolder", "ListFilesInFolderAsync"});
         add({"FilePickerService"}, {"PickFilesAsync"});
         add({"LogService"}, {"ExecuteScript"});
         add({"VirtualFileSystem"}, {"ReadAsync", "WriteAsync", "ListAsync"});
@@ -77,38 +107,85 @@ inline const std::unordered_map<std::string, std::unordered_set<std::string>>& R
         add({"InsertService"}, {"GetLocalFileContents", "LoadLocalAsset"});
         add({"ScriptContext"}, {"AddCoreScriptLocal"});
         add({"AccountService"}, {"GetCredentialsHeaders", "GetDeviceAccessToken", "GetDeviceIntegrityToken",
-                                  "GetDeviceIntegrityTokenYield", "MagicLogin"});
+                                 "GetDeviceIntegrityTokenYield", "MagicLogin"});
         add({"PlatformCloudStorageService"}, {"SetUserDataAsync"});
-        add({"CaptureService"},
-            {"TakeScreenshot", "ToggleRecording", "CaptureScreenshot", "StartVideoCaptureAsync", "CreatePostAsync",
-             "DeleteCapture", "DeleteCapturesAsync", "GetCaptureFilePathAsync", "GetCaptureUploadDataAsync",
-             "GetCaptureSizeAsync", "GetCaptureStorageSizeAsync", "RetrieveCaptures", "SaveCaptureToExternalStorage",
-             "SaveCapturesToExternalStorageAsync", "SaveScreenshotCapture", "PromptSaveCapturesToGallery",
-             "PromptShareCapture", "PostToFeedAsync", "UploadPostAsync", "UploadCaptureAndPostMoment",
-             "DeleteVideoCapture", "DeleteVideoCaptureAsync", "SaveVideoCaptureToExternalStorage",
-             "SaveCaptureObjectToExternalStorage"});
-        add({"AvatarEditorService"},
-            {"SetAllowInventoryReadAccess", "PromptAllowInventoryReadAccess", "NoPromptApplyProfileConfiguration",
-             "NoPromptCreateOutfit", "NoPromptDeleteOutfit", "NoPromptRenameOutfit", "NoPromptSaveAvatar",
-             "NoPromptSaveAvatarThumbnailCustomization", "NoPromptSetFavorite", "NoPromptUpdateOutfit",
-             "PerformCreateOutfitWithDescription", "PerformDeleteOutfit", "PerformRenameOutfit",
-             "PerformSaveAvatarWithDescription", "PerformSetFavorite", "PerformUpdateOutfit", "PromptCreateOutfit",
-             "PromptDeleteOutfit", "PromptRenameOutfit", "PromptSaveAvatar", "PromptSetFavorite", "PromptUpdateOutfit",
-             "SignalCreateOutfitFailed", "SignalCreateOutfitPermissionDenied", "SignalDeleteOutfitFailed",
-             "SignalDeleteOutfitPermissionDenied", "SignalRenameOutfitFailed", "SignalRenameOutfitPermissionDenied",
-             "SignalSaveAvatarPermissionDenied", "SignalSetFavoriteFailed", "SignalSetFavoritePermissionDenied",
-             "SignalUpdateOutfitFailed", "SignalUpdateOutfitPermissionDenied", "GetInventory", "GetInventoryAsync",
-             "GetOutfits", "GetOutfitsAsync", "GetFavorite", "GetFavorites", "GetRecommendedAssets",
-             "GetRecommendedAssetsByAssetType", "GetBatchItemDetails", "GetItemDetails", "GetPermissions"});
+        add({"CaptureService"}, {"TakeScreenshot",
+                                 "ToggleRecording",
+                                 "CaptureScreenshot",
+                                 "StartVideoCaptureAsync",
+                                 "CreatePostAsync",
+                                 "DeleteCapture",
+                                 "DeleteCapturesAsync",
+                                 "GetCaptureFilePathAsync",
+                                 "GetCaptureUploadDataAsync",
+                                 "GetCaptureSizeAsync",
+                                 "GetCaptureStorageSizeAsync",
+                                 "RetrieveCaptures",
+                                 "SaveCaptureToExternalStorage",
+                                 "SaveCapturesToExternalStorageAsync",
+                                 "SaveScreenshotCapture",
+                                 "PromptSaveCapturesToGallery",
+                                 "PromptShareCapture",
+                                 "PostToFeedAsync",
+                                 "UploadPostAsync",
+                                 "UploadCaptureAndPostMoment",
+                                 "DeleteVideoCapture",
+                                 "DeleteVideoCaptureAsync",
+                                 "SaveVideoCaptureToExternalStorage",
+                                 "SaveCaptureObjectToExternalStorage"});
+        add({"AvatarEditorService"}, {"SetAllowInventoryReadAccess",
+                                      "PromptAllowInventoryReadAccess",
+                                      "NoPromptApplyProfileConfiguration",
+                                      "NoPromptCreateOutfit",
+                                      "NoPromptDeleteOutfit",
+                                      "NoPromptRenameOutfit",
+                                      "NoPromptSaveAvatar",
+                                      "NoPromptSaveAvatarThumbnailCustomization",
+                                      "NoPromptSetFavorite",
+                                      "NoPromptUpdateOutfit",
+                                      "PerformCreateOutfitWithDescription",
+                                      "PerformDeleteOutfit",
+                                      "PerformRenameOutfit",
+                                      "PerformSaveAvatarWithDescription",
+                                      "PerformSetFavorite",
+                                      "PerformUpdateOutfit",
+                                      "PromptCreateOutfit",
+                                      "PromptDeleteOutfit",
+                                      "PromptRenameOutfit",
+                                      "PromptSaveAvatar",
+                                      "PromptSetFavorite",
+                                      "PromptUpdateOutfit",
+                                      "SignalCreateOutfitFailed",
+                                      "SignalCreateOutfitPermissionDenied",
+                                      "SignalDeleteOutfitFailed",
+                                      "SignalDeleteOutfitPermissionDenied",
+                                      "SignalRenameOutfitFailed",
+                                      "SignalRenameOutfitPermissionDenied",
+                                      "SignalSaveAvatarPermissionDenied",
+                                      "SignalSetFavoriteFailed",
+                                      "SignalSetFavoritePermissionDenied",
+                                      "SignalUpdateOutfitFailed",
+                                      "SignalUpdateOutfitPermissionDenied",
+                                      "GetInventory",
+                                      "GetInventoryAsync",
+                                      "GetOutfits",
+                                      "GetOutfitsAsync",
+                                      "GetFavorite",
+                                      "GetFavorites",
+                                      "GetRecommendedAssets",
+                                      "GetRecommendedAssetsByAssetType",
+                                      "GetBatchItemDetails",
+                                      "GetItemDetails",
+                                      "GetPermissions"});
         add({"Players", "Player"}, {"ReportAbuse", "ReportAbuseV3", "ReportChatAbuse", "ReportAvatarAbuse"});
         add({"Player"}, {"AddToBlockList", "UpdatePlayerBlocked"});
         add({"PermissionsService"}, {"SetPermissions"});
         add({"TextChatService"}, {"SendInternalAsync", "SendAsync", "SendUniverseChatMessageAsync",
-                                   "SendUniverseChatPresetAsync", "PromptJoinAsync"});
+                                  "SendUniverseChatPresetAsync", "PromptJoinAsync"});
         add({"FriendsCallingService"}, {"StartCall"});
         add({"SocialService"}, {"InvokeIrisInvite", "PromptJoinAsync"});
-        add({"MarketplaceService"}, {"OpenScreenshotsFolder", "OpenVideosFolder", "OpenFileInWebBrowser",
-                                      "OpenFolder", "RevealFileInFolder", "OpenWeChatAuthWindow"});
+        add({"MarketplaceService"}, {"OpenScreenshotsFolder", "OpenVideosFolder", "OpenFileInWebBrowser", "OpenFolder",
+                                     "RevealFileInFolder", "OpenWeChatAuthWindow"});
         return out;
     }();
     return rules;

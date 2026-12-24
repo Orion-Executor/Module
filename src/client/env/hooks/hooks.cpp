@@ -1,12 +1,12 @@
 #include "client/env/hooks/hooks.hpp"
 
+#include "client/env/hooks/blocklist_targets.hpp"
 #include "client/env/libs/actor/actor.hpp"
 #include "client/env/libs/closures/closures.hpp"
 #include "client/env/libs/http/http.hpp"
 #include "client/env/libs/misc/misc.hpp"
 #include "client/env/libs/oth/oth.hpp"
 #include "client/env/libs/reflection/reflection.hpp"
-#include "client/env/hooks/blocklist_targets.hpp"
 #include "client/env/libs/signals/signals.hpp"
 #include "core/globals.hpp"
 
