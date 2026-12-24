@@ -8,6 +8,7 @@
 #include "core/scheduler/scheduler.hpp"
 #include "renderer/render_chain.hpp"
 #include "renderer/ui/blaze_theme.hpp"
+#include "renderer/ui/poppins_fonts.hpp"
 #include "renderer/ui/monaco_host.hpp"
 #include "renderer/ui/ui.hpp"
 
@@ -736,96 +737,80 @@ bool module::core::graphics::c_graphics::initialize_imgui()
         0,
     };
 
-    const float font_size = 13.0f * dpi_scale;
+    // Embedded Poppins (Google Fonts, OFL 1.1) for the internal UI; Segoe UI
+    // fallback if a memory load ever fails. Font order/index stability matters:
+    // 0 = UI semibold, 1 = mono, 2 = bold, 3 = regular, 4-6 = floating windows.
+    const float font_size = 15.0f * dpi_scale;
+    const float mono_size = 13.0f * dpi_scale;
+    const float bold_size = 17.0f * dpi_scale;
 
-    ImFontConfig main_cfg;
-    main_cfg.OversampleH = 3;
-    main_cfg.OversampleV = 2;
-    main_cfg.PixelSnapH = true;
-    main_cfg.RasterizerMultiply = 1.12f;
+    auto load_embedded_font = [&](const unsigned char* data, int size, float px, const ImWchar* ranges,
+                                  float multiply = 1.0f) -> ImFont*
+    {
+        ImFontConfig cfg;
+        cfg.OversampleH = 3;
+        cfg.OversampleV = 2;
+        cfg.PixelSnapH = true;
+        cfg.RasterizerMultiply = multiply;
+        // AddFontFromMemoryTTF takes ownership: hand it a heap copy.
+        void* copy = std::malloc(static_cast<size_t>(size));
+        if (!copy)
+            return nullptr;
+        std::memcpy(copy, data, static_cast<size_t>(size));
+        return io.Fonts->AddFontFromMemoryTTF(copy, size, px, &cfg, ranges);
+    };
 
-    ImFont* ui_font = nullptr;
-    if (font_exists("C:\\Windows\\Fonts\\seguisb.ttf"))
-        ui_font = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", font_size, &main_cfg, ui_ranges);
-    else if (font_exists("C:\\Windows\\Fonts\\segoeui.ttf"))
-        ui_font = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", font_size, &main_cfg, ui_ranges);
-
+    using namespace module::core::graphics::ui::fonts;
+    ImFont* ui_font = load_embedded_font(poppins_semibold, poppins_semibold_size, font_size, ui_ranges, 1.06f);
+    if (!ui_font && font_exists("C://Windows//Fonts//segoeuib.ttf"))
+        ui_font = io.Fonts->AddFontFromFileTTF("C://Windows//Fonts//segoeuib.ttf", font_size, nullptr, ui_ranges);
     if (!ui_font)
         ui_font = io.Fonts->AddFontDefault();
 
-    if (font_exists("C:\\Windows\\Fonts\\segmdl2.ttf"))
+    if (font_exists("C://Windows//Fonts//segmdl2.ttf"))
     {
         ImFontConfig icon_cfg;
         icon_cfg.MergeMode = true;
         icon_cfg.OversampleH = 2;
         icon_cfg.OversampleV = 2;
         icon_cfg.PixelSnapH = true;
-        io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segmdl2.ttf", font_size, &icon_cfg, icon_ranges);
+        io.Fonts->AddFontFromFileTTF("C://Windows//Fonts//segmdl2.ttf", font_size, &icon_cfg, icon_ranges);
     }
 
     ImFont* mono_font = nullptr;
-    if (font_exists("C:\\Windows\\Fonts\\consola.ttf"))
+    if (font_exists("C://Windows//Fonts//consola.ttf"))
     {
         ImFontConfig mono_cfg;
         mono_cfg.OversampleH = 3;
         mono_cfg.OversampleV = 2;
         mono_cfg.PixelSnapH = true;
         mono_font =
-            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\consola.ttf", 12.0f * dpi_scale, &mono_cfg, ui_ranges);
+            io.Fonts->AddFontFromFileTTF("C://Windows//Fonts//consola.ttf", mono_size, &mono_cfg, ui_ranges);
     }
 
-    ImFont* bold_font = nullptr;
-    if (font_exists("C:\\Windows\\Fonts\\segoeuib.ttf"))
-    {
-        ImFontConfig bold_cfg;
-        bold_cfg.OversampleH = 3;
-        bold_cfg.OversampleV = 2;
-        bold_cfg.PixelSnapH = true;
-        bold_cfg.RasterizerMultiply = 1.15f;
-        bold_font =
-            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 15.0f * dpi_scale, &bold_cfg, ui_ranges);
-    }
+    ImFont* bold_font = load_embedded_font(poppins_bold, poppins_bold_size, bold_size, ui_ranges, 1.08f);
+    if (!bold_font)
+        bold_font = ui_font;
 
-    // Appended last so the indices used by the rest of the UI remain stable.
-    // Regular Segoe UI backs the "System" font and, as a substitute for the
-    // unavailable IBM Plex Sans, "Plex" as well.
-    ImFont* system_font = nullptr;
-    if (font_exists("C:\\Windows\\Fonts\\segoeui.ttf"))
-        system_font = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", font_size, &main_cfg, ui_ranges);
+    // Regular Poppins backs the "System" font for labels/rows.
+    ImFont* system_font = load_embedded_font(poppins_regular, poppins_regular_size, font_size, ui_ranges, 1.02f);
+    if (!system_font)
+        system_font = ui_font;
 
-    // Larger fonts used by the floating Properties and script viewer windows.
-    // Appended after the existing fonts so all existing indices stay stable.
-    ImFont* window_title_font = nullptr;
-    if (font_exists("C:\\Windows\\Fonts\\segoeuib.ttf"))
-    {
-        ImFontConfig cfg;
-        cfg.OversampleH = 3;
-        cfg.OversampleV = 2;
-        cfg.PixelSnapH = true;
-        cfg.RasterizerMultiply = 1.15f;
-        window_title_font =
-            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 17.0f * dpi_scale, &cfg, ui_ranges);
-    }
-    ImFont* window_ui_font = nullptr;
-    if (font_exists("C:\\Windows\\Fonts\\segoeui.ttf"))
-    {
-        ImFontConfig cfg;
-        cfg.OversampleH = 3;
-        cfg.OversampleV = 2;
-        cfg.PixelSnapH = true;
-        cfg.RasterizerMultiply = 1.12f;
-        window_ui_font =
-            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 13.0f * dpi_scale, &cfg, ui_ranges);
-    }
+    // Larger fonts for the floating Properties and script viewer windows.
+    ImFont* window_title_font =
+        load_embedded_font(poppins_bold, poppins_bold_size, 19.0f * dpi_scale, ui_ranges, 1.08f);
+    ImFont* window_ui_font =
+        load_embedded_font(poppins_regular, poppins_regular_size, 15.0f * dpi_scale, ui_ranges, 1.02f);
     ImFont* window_mono_font = nullptr;
-    if (font_exists("C:\\Windows\\Fonts\\consola.ttf"))
+    if (font_exists("C://Windows//Fonts//consola.ttf"))
     {
         ImFontConfig cfg;
         cfg.OversampleH = 3;
         cfg.OversampleV = 2;
         cfg.PixelSnapH = true;
         window_mono_font =
-            io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\consola.ttf", 12.5f * dpi_scale, &cfg, ui_ranges);
+            io.Fonts->AddFontFromFileTTF("C://Windows//Fonts//consola.ttf", 13.5f * dpi_scale, &cfg, ui_ranges);
     }
     (void)window_title_font;
     (void)window_ui_font;

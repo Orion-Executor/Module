@@ -257,6 +257,9 @@ namespace ImGui
 	{
 		extern float g_scale;
 		extern float g_win_x, g_win_y, g_win_w, g_win_h;
+		typedef void (*DrawIconFn)(ImDrawList*, int, ImVec2, float, ImU32);
+		extern DrawIconFn g_draw_icon;
+		extern int g_icon_info, g_icon_success, g_icon_warn, g_icon_error;
 	}
 
 	/// <summary>
@@ -306,10 +309,10 @@ namespace ImGui
 		const ImU32 success = IM_COL32(0x4A, 0xDE, 0x80, 255);
 		const ImU32 ok_bg = IM_COL32(0x1E, 0x33, 0x2B, 255);
 
-		const float card_w = 292.0f * s;
+		const float card_w = 316.0f * s;
 		const float pad_l = 13.0f * s, pad_r = 13.0f * s, pad_t = 11.0f * s, pad_b = 14.0f * s;
 		const float tile = 30.0f * s, tile_gap = 11.0f * s;
-		const float title_sz = 12.5f * s, content_sz = 11.5f * s;
+		const float title_sz = 15.0f * s, content_sz = 13.5f * s;
 		const float inner_w = card_w - pad_l - tile - tile_gap - pad_r;
 		const float gap = 9.0f * s;
 		const float round = 11.0f * s;
@@ -368,32 +371,20 @@ namespace ImGui
 			dl->AddRectFilled(tmin, tmax, ToastAlpha(ico_bg, opacity), 8.0f * s);
 			const ImVec2 ic((tmin.x + tmax.x) * 0.5f, (tmin.y + tmax.y) * 0.5f);
 			const ImU32 icc = ToastAlpha(ico_fg, opacity);
-			if (type == ImGuiToastType_Error)
+			if (notify_host::g_draw_icon)
 			{
-				dl->AddLine(ImVec2(ic.x - 4.0f * s, ic.y - 4.0f * s), ImVec2(ic.x + 4.0f * s, ic.y + 4.0f * s), icc,
-					2.0f * s);
-				dl->AddLine(ImVec2(ic.x + 4.0f * s, ic.y - 4.0f * s), ImVec2(ic.x - 4.0f * s, ic.y + 4.0f * s), icc,
-					2.0f * s);
-			}
-			else if (type == ImGuiToastType_Warning)
-			{
-				dl->AddLine(ImVec2(ic.x, ic.y - 5.0f * s), ImVec2(ic.x, ic.y + 1.0f * s), icc, 2.0f * s);
-				dl->AddCircleFilled(ImVec2(ic.x, ic.y + 4.5f * s), 1.2f * s, icc, 8);
-			}
-			else if (type == ImGuiToastType_Success)
-			{
-				dl->AddLine(ImVec2(ic.x - 4.5f * s, ic.y + 0.5f * s), ImVec2(ic.x - 1.2f * s, ic.y + 4.0f * s), icc,
-					2.0f * s);
-				dl->AddLine(ImVec2(ic.x - 1.2f * s, ic.y + 4.0f * s), ImVec2(ic.x + 5.0f * s, ic.y - 4.0f * s), icc,
-					2.0f * s);
+				const int icon_id = type == ImGuiToastType_Error ? notify_host::g_icon_error
+				                  : type == ImGuiToastType_Warning ? notify_host::g_icon_warn
+				                  : type == ImGuiToastType_Success ? notify_host::g_icon_success
+				                                                   : notify_host::g_icon_info;
+				notify_host::g_draw_icon(dl, icon_id, ic, 17.0f * s, icc);
 			}
 			else
 			{
-				dl->AddCircle(ic, 5.5f * s, icc, 16, 1.8f * s);
-				dl->AddLine(ImVec2(ic.x, ic.y - 2.5f * s), ImVec2(ic.x, ic.y + 1.0f * s), icc, 1.8f * s);
-				dl->AddCircleFilled(ImVec2(ic.x, ic.y + 3.4f * s), 1.0f * s, icc, 8);
+				// Clean lowercase 'i' info glyph (dot on top, stem below).
+				dl->AddCircleFilled(ImVec2(ic.x, ic.y - 3.4f * s), 1.15f * s, icc, 8);
+				dl->AddLine(ImVec2(ic.x, ic.y - 1.0f * s), ImVec2(ic.x, ic.y + 3.6f * s), icc, 1.8f * s);
 			}
-
 			const float tx = tmax.x + tile_gap;
 			float ty = pmin.y + pad_t;
 			if (has_title)

@@ -9,6 +9,7 @@
 #include <objbase.h>
 
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <mutex>
@@ -107,7 +108,7 @@ require(['vs/editor/editor.main'], function(){
     'editor.lineHighlightBackground':'#2A2B31','editorCursor.foreground':'#FFFFFF'}});
   var ed = monaco.editor.create(document.getElementById('c'), {
     value:'', language:'lua', theme:'orion', automaticLayout:true, minimap:{enabled:false},
-    fontFamily:'Cascadia Mono, Consolas, monospace', fontSize:13, scrollBeyondLastLine:false,
+    fontFamily:'Cascadia Mono, Consolas, monospace', fontSize:15, lineHeight:22, scrollBeyondLastLine:false,
     renderLineHighlight:'all', padding:{top:8,bottom:8}, tabSize:4, insertSpaces:true
   });
   window.orionSetCode = function(v){ if(ed.getValue()!==v){ suppress=true; ed.setValue(v); suppress=false; } };
@@ -809,28 +810,30 @@ void apply_rect()
     // SetWindowPos can be deferred by the window manager, and an optimistic
     // cache would then never retry and leave the editor stranded.
     const bool animating = GetTickCount64() - s.last_game_move_ms.load() < 120;
+    constexpr int kRectTolerance = 2; // ignore 1-2px jitter so we don't thrash WebView2 composition
     if (want_visible)
     {
         RECT actual{};
         GetWindowRect(s.host, &actual);
-        if (!IsWindowVisible(s.host) || actual.left != target.left || actual.top != target.top ||
-            actual.right != target.right || actual.bottom != target.bottom)
+        const bool was_visible = IsWindowVisible(s.host) != FALSE;
+        const bool rect_ok = actual.left >= target.left - kRectTolerance &&
+                             actual.left <= target.left + kRectTolerance &&
+                             actual.top >= target.top - kRectTolerance &&
+                             actual.top <= target.top + kRectTolerance &&
+                             actual.right >= target.right - kRectTolerance &&
+                             actual.right <= target.right + kRectTolerance &&
+                             actual.bottom >= target.bottom - kRectTolerance &&
+                             actual.bottom <= target.bottom + kRectTolerance;
+        if (!was_visible)
         {
+            // Show once on a visibility transition; don't combine SWP_SHOWWINDOW
+            // into every reposition (that re-triggers WebView2 composition).
             SetWindowPos(s.host, nullptr, target.left, target.top, w, h,
                          SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            RECT after{};
-            GetWindowRect(s.host, &after);
-            static ULONGLONG last_mismatch_log = 0;
-            if (!animating &&
-                (after.left != target.left || after.top != target.top || after.right != target.right ||
-                 after.bottom != target.bottom) &&
-                GetTickCount64() - last_mismatch_log > 1000)
-            {
-                last_mismatch_log = GetTickCount64();
-                LOGF("Monaco", "rect mismatch target=%d,%d %dx%d actual=%d,%d %dx%d game=%p", target.left, target.top,
-                     w, h, after.left, after.top, after.right - after.left, after.bottom - after.top,
-                     reinterpret_cast<void*>(s.game_hwnd.load()));
-            }
+        }
+        else if (!rect_ok)
+        {
+            SetWindowPos(s.host, nullptr, target.left, target.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
         s.applied_screen = target;
     }
@@ -847,7 +850,9 @@ void apply_rect()
     if (s.controller && !animating)
     {
         const RECT want{0, 0, w, h};
-        if ((s.applied.right - s.applied.left != w || s.applied.bottom - s.applied.top != h) &&
+        const int cw = s.applied.right - s.applied.left;
+        const int ch = s.applied.bottom - s.applied.top;
+        if ((std::abs(cw - w) > kRectTolerance || std::abs(ch - h) > kRectTolerance) &&
             SUCCEEDED(s.controller->put_Bounds(want)))
             s.applied = want;
         if (s.applied_visible != want_visible && SUCCEEDED(s.controller->put_IsVisible(want_visible ? TRUE : FALSE)))

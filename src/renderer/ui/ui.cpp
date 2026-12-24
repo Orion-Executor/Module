@@ -1029,8 +1029,19 @@ void module::core::graphics::ui::c_ui::close_tab(int index)
     if (editor_tabs.size() <= 1)
         return;
     editor_tabs.erase(editor_tabs.begin() + index);
+    if (index < active_tab)
+        --active_tab;
     if (active_tab >= (int)editor_tabs.size())
         active_tab = (int)editor_tabs.size() - 1;
+    if (active_tab < 0)
+        active_tab = 0;
+    // Force Monaco to re-sync to the newly active tab's buffer.
+    {
+        std::string sync = editor_tabs[active_tab].editor.GetText();
+        if (!sync.empty() && sync.back() == '\n')
+            sync.pop_back();
+        monaco::PushText(sync);
+    }
     save_editor_tabs_now();
 }
 
@@ -2742,6 +2753,8 @@ namespace ImGui::notify_host
 {
 float g_scale = 1.0f;
 float g_win_x = 0.0f, g_win_y = 0.0f, g_win_w = 0.0f, g_win_h = 0.0f;
+DrawIconFn g_draw_icon = nullptr;
+int g_icon_info = 0, g_icon_success = 0, g_icon_warn = 0, g_icon_error = 0;
 }
 
 namespace
@@ -3365,8 +3378,9 @@ std::unordered_map<std::string, browser_thumb_t>& browser_thumbs()
     return cache;
 }
 
-bool browser_thumb_ready(const std::string& url, void*& srv)
+bool browser_thumb_ready(const std::string& url, void*& srv, int& w, int& h)
 {
+    w = h = 0;
     if (url.empty())
         return false;
     std::lock_guard<std::mutex> lock(browser_thumb_mutex());
@@ -3374,7 +3388,15 @@ bool browser_thumb_ready(const std::string& url, void*& srv)
     if (it == browser_thumbs().end() || it->second.state != 2 || !it->second.srv)
         return false;
     srv = it->second.srv;
+    w = it->second.width;
+    h = it->second.height;
     return true;
+}
+
+bool browser_thumb_ready(const std::string& url, void*& srv)
+{
+    int w = 0, h = 0;
+    return browser_thumb_ready(url, srv, w, h);
 }
 
 void browser_fetch_thumbnails(std::vector<std::string> urls)
@@ -3891,7 +3913,7 @@ bool blaze_dropdown(const char* id, const char* current, const char* const* item
         g_blaze_popup_frame = ImGui::GetFrameCount();
         float max_w = 0.0f;
         ImFont* f = blaze_reg_font();
-        const float ts = 12.5f * scale;
+        const float ts = 13.5f * scale;
         for (int i = 0; i < count; ++i)
             max_w = ImMax(max_w, f->CalcTextSizeA(ts, FLT_MAX, 0.0f, items[i]).x);
         const float pad = 5.0f * scale;
@@ -4059,9 +4081,9 @@ bool blaze_search_box(const char* id, char* buf, size_t buf_sz, const char* hint
 float blaze_badge(ImDrawList* dl, ImVec2 pos, const char* text, ImU32 fg, ImU32 bg, float scale)
 {
     ImFont* font = ImGui::GetFont();
-    const float sz = 10.0f * scale;
+    const float sz = 13.0f * scale;
     const ImVec2 ts = font->CalcTextSizeA(sz, FLT_MAX, 0.0f, text);
-    const float h = 17.0f * scale;
+    const float h = 19.0f * scale;
     const float w = ts.x + 12.0f * scale;
     dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), bg, 5.0f * scale);
     dl->AddText(font, sz, ImVec2(pos.x + 6.0f * scale, pos.y + (h - ts.y) * 0.5f), fg, text);
@@ -4070,7 +4092,7 @@ float blaze_badge(ImDrawList* dl, ImVec2 pos, const char* text, ImU32 fg, ImU32 
 
 float blaze_badge_width(const char* text, float scale)
 {
-    return ImGui::GetFont()->CalcTextSizeA(10.0f * scale, FLT_MAX, 0.0f, text).x + 12.0f * scale;
+    return ImGui::GetFont()->CalcTextSizeA(13.0f * scale, FLT_MAX, 0.0f, text).x + 12.0f * scale;
 }
 
 // .panel-card + .panel-head (34h). Call blaze_panel_head after blaze_panel_card.
@@ -4085,7 +4107,7 @@ void blaze_panel_head(ImDrawList* dl, ImVec2 a, ImVec2 b, const char* title, flo
     const float h = head_h * scale;
     dl->AddRectFilled(a, ImVec2(b.x, a.y + h), kPanelHeadBg, 12.0f * scale, ImDrawFlags_RoundCornersTop);
     dl->AddLine(ImVec2(a.x + 1.0f, a.y + h - 0.5f), ImVec2(b.x - 1.0f, a.y + h - 0.5f), kRowLine, 1.0f);
-    const float tsz = 11.0f * scale;
+    const float tsz = 13.5f * scale;
     blaze_text_tracked(dl, ImGui::GetFont(), tsz, ImVec2(a.x + 12.0f * scale, a.y + (h - tsz) * 0.5f), kTextMuted, title,
                        1.0f * scale);
 }
@@ -6194,7 +6216,7 @@ float draw_window_header(const char* drag_id, const std::string& title, const st
     dl->PushClipRect(ImVec2(tx, wp.y + 1.0f * scale), ImVec2(tr, wp.y + h), true);
     dl->AddText(title_font, title_sz, ImVec2(tx, wp.y + 5.0f * scale), kTextPrimary, title.c_str());
     if (!subtitle.empty())
-        dl->AddText(GetFont(), 11.5f * scale, ImVec2(tx, wp.y + 29.0f * scale), kTextMuted, subtitle.c_str());
+        dl->AddText(GetFont(), 14.0f * scale, ImVec2(tx, wp.y + 29.0f * scale), kTextMuted, subtitle.c_str());
     dl->PopClipRect();
 
     const ImVec2 cp(wp.x + ws.x - close_pad - close_sz, wp.y + (h - close_sz) * 0.5f);
@@ -6236,9 +6258,9 @@ bool explorer_context_menu(const tree_node_t& node, float scale, std::string& se
         const float head_h = 42.0f * scale;
         ImVec2 p = GetCursorScreenPos();
         dl->PushClipRect(ImVec2(p.x, p.y), ImVec2(p.x + item_w, p.y + head_h), true);
-        dl->AddText(bold, 13.0f * scale, ImVec2(p.x + 4.0f * scale, p.y + 2.0f * scale), kTextPrimary,
+        dl->AddText(bold, 14.5f * scale, ImVec2(p.x + 4.0f * scale, p.y + 2.0f * scale), kTextPrimary,
                     node.name.c_str());
-        dl->AddText(GetFont(), 10.5f * scale, ImVec2(p.x + 4.0f * scale, p.y + 21.0f * scale), kTextMuted,
+        dl->AddText(GetFont(), 13.5f * scale, ImVec2(p.x + 4.0f * scale, p.y + 21.0f * scale), kTextMuted,
                     node.class_name.c_str());
         dl->PopClipRect();
         Dummy(ImVec2(item_w, head_h));
@@ -6545,6 +6567,17 @@ bool module::core::graphics::ui::c_ui::floating_window_focused()
 void module::core::graphics::ui::c_ui::draw()
 {
     using namespace ImGui;
+
+    // Wire Solar icons for toast notifications (draw_solar_icon is defined below).
+    if (!notify_host::g_draw_icon)
+    {
+        notify_host::g_draw_icon = [](ImDrawList* dl, int icon, ImVec2 center, float size, ImU32 col)
+        { draw_solar_icon(dl, icon, center, size, col); };
+        notify_host::g_icon_info = ICON_INFO;
+        notify_host::g_icon_success = ICON_CHECK;
+        notify_host::g_icon_warn = ICON_WARN;
+        notify_host::g_icon_error = ICON_X;
+    }
 
     // Eased fade in/out; the renderer scales every vertex's alpha by ui_alpha.
     const float fade_target = c_graphics::show_ui ? 1.0f : 0.0f;
@@ -6886,7 +6919,7 @@ void module::core::graphics::ui::c_ui::draw()
                                 ImVec2(s_org.x + 18.0f * scale + mark_sz * 0.5f, brand_cy), mark_sz, kAccent);
                 {
                     ImFont* bf = blaze_brand_font();
-                    const float bw_sz = 17.0f * scale;
+                    const float bw_sz = 18.5f * scale;
                     const float bw_h = bf->CalcTextSizeA(bw_sz, FLT_MAX, 0.0f, "ORION").y;
                     blaze_text_tracked(sdl, bf, bw_sz,
                                        ImVec2(s_org.x + 18.0f * scale + mark_sz + 10.0f * scale, brand_cy - bw_h * 0.5f),
@@ -6929,7 +6962,7 @@ void module::core::graphics::ui::c_ui::draw()
                     draw_solar_icon(sdl, kNavIcons[i], ImVec2(imin.x + 20.0f * scale, imin.y + item_h * 0.5f),
                                     18.0f * scale, fg);
                     ImFont* nf = active ? GetFont() : blaze_reg_font();
-                    const float nsz = 13.5f * scale;
+                    const float nsz = 15.0f * scale;
                     const float nth = nf->CalcTextSizeA(nsz, FLT_MAX, 0.0f, kNavLabels[i]).y;
                     sdl->AddText(nf, nsz, ImVec2(imin.x + 41.0f * scale, imin.y + (item_h - nth) * 0.5f), fg,
                                  kNavLabels[i]);
@@ -6983,12 +7016,12 @@ void module::core::graphics::ui::c_ui::draw()
                     const float max_tw = s_org.x + sidebar_w - 14.0f * scale - ptx;
                     sdl->PushClipRect(ImVec2(ptx, av_min.y - 2.0f * scale), ImVec2(ptx + max_tw, av_max.y + 2.0f * scale),
                                       true);
-                    const float nsz = 13.0f * scale;
+                    const float nsz = 14.5f * scale;
                     const float nheight = GetFont()->CalcTextSizeA(nsz, FLT_MAX, 0.0f, disp.c_str()).y;
                     sdl->AddText(GetFont(), nsz, ImVec2(ptx, av_min.y + 3.0f * scale), kTextPrimary, disp.c_str());
                     const std::string sub = "@" + uname;
                     ImFont* rf = blaze_reg_font();
-                    const float ssz = 11.5f * scale;
+                    const float ssz = 14.0f * scale;
                     sdl->AddText(rf, ssz, ImVec2(ptx, av_min.y + 3.0f * scale + nheight + 1.0f * scale), kTextMuted,
                                  sub.c_str());
                     sdl->PopClipRect();
@@ -7110,13 +7143,13 @@ void module::core::graphics::ui::c_ui::draw()
                     }
                     char count_buf[32];
                     snprintf(count_buf, sizeof(count_buf), "%d entries", hdr_log_count);
-                    const float csz = 11.0f * scale;
+                    const float csz = 14.0f * scale;
                     const ImVec2 cts = GetFont()->CalcTextSizeA(csz, FLT_MAX, 0.0f, count_buf);
                     const float chip_w = cts.x + 14.0f * scale;
                     const float chip_h = 20.0f * scale;
                     const char* auto_label = "Auto-scroll";
                     ImFont* rf = blaze_reg_font();
-                    const float asz = 12.0f * scale;
+                    const float asz = 13.5f * scale;
                     const float al_w = rf->CalcTextSizeA(asz, FLT_MAX, 0.0f, auto_label).x;
                     const float auto_w = al_w + 8.0f * scale + 32.0f * scale;
                     const float clear_w = blaze_btn_width("Clear", scale, ICON_DELETE);
@@ -7164,7 +7197,7 @@ void module::core::graphics::ui::c_ui::draw()
                     blaze_search_box("##hdr_browser_search", browser_query, sizeof(browser_query),
                                      "Search ScriptBlox...", search_w, search_h, scale, &submit);
                     ImFont* rf = blaze_reg_font();
-                    const float osz = 12.0f * scale;
+                    const float osz = 13.5f * scale;
                     const char* order_text = browser_sort_desc ? "Reverse relevance order" : "In relevance order";
                     const float ots_w = rf->CalcTextSizeA(osz, FLT_MAX, 0.0f, order_text).x;
                     const float pill_w = blaze_pill_width(kBrowserFilterLabels[browser_filter], scale);
@@ -7380,7 +7413,7 @@ void module::core::graphics::ui::c_ui::draw()
                     if (uname.empty())
                         uname = "Player";
                     ImFont* rf = blaze_reg_font();
-                    const float usz = 12.5f * scale;
+                    const float usz = 14.0f * scale;
                     const float u_w = rf->CalcTextSizeA(usz, FLT_MAX, 0.0f, uname.c_str()).x;
                     float rx = right_x;
                     rx -= ib;
@@ -7468,6 +7501,10 @@ void module::core::graphics::ui::c_ui::draw()
                         if (InvisibleButton(tab_id, ImVec2(tab_w, tab_h)))
                             active_tab = i;
                         const bool tab_hov = IsItemHovered();
+                        // The close 'x' button overlaps the tab's right edge;
+                        // without this, ImGui keeps HoveredId on the tab button
+                        // and the close button can never be hovered or clicked.
+                        SetItemAllowOverlap();
                         const float hov_t = smooth_value(tab_id, (tab_hov && !is_active) ? 1.0f : 0.0f, 20.0f);
                         const float round = 9.0f * scale;
                         if (is_active)
@@ -7568,7 +7605,7 @@ void module::core::graphics::ui::c_ui::draw()
                         if (c_graphics::show_ui && can_run && !editor_popup_open)
                         {
                             ImFont* mf = blaze_mono_font();
-                            const float lsz = 13.0f * scale;
+                            const float lsz = 14.0f * scale;
                             mdl->AddText(mf, lsz, ImVec2(ed_pos.x + 16.0f * scale, ed_pos.y + 14.0f * scale), kTextMuted,
                                          "Loading editor...");
                         }
@@ -7620,7 +7657,7 @@ void module::core::graphics::ui::c_ui::draw()
                                 ImDrawList* gdl = GetWindowDrawList();
                                 const ImVec2 g_org = GetWindowPos();
                                 ImFont* mono = blaze_mono_font();
-                                const float row_sz = 12.0f * scale;
+                                const float row_sz = 13.5f * scale;
                                 const float line_h = 19.0f * scale;
                                 const float col_time_w = 66.0f * scale;
                                 const float col_tag_w = 54.0f * scale;
@@ -7628,7 +7665,7 @@ void module::core::graphics::ui::c_ui::draw()
                                 const float wrap_w = ImMax(80.0f * scale, row_w - col_time_w - col_tag_w);
                                 if (entries.empty())
                                 {
-                                    gdl->AddText(blaze_reg_font(), 12.0f * scale,
+                                    gdl->AddText(blaze_reg_font(), 13.5f * scale,
                                                  ImVec2(g_org.x + 12.0f * scale, g_org.y + 6.0f * scale), kTextMuted,
                                                  "Game prints, warnings and errors appear here.");
                                 }
@@ -7713,8 +7750,8 @@ void module::core::graphics::ui::c_ui::draw()
                         const ImVec2 l_org = GetWindowPos();
                         ImFont* mono = blaze_mono_font();
                         ImFont* reg = blaze_reg_font();
-                        const float ts_sz = 12.5f * scale;
-                        const float msg_sz = 13.0f * scale;
+                        const float ts_sz = 13.5f * scale;
+                        const float msg_sz = 14.0f * scale;
                         const float row_pad_l = 12.0f * scale;
                         const float ts_w = 150.0f * scale;
                         const float tag_w = 64.0f * scale;
@@ -7793,18 +7830,18 @@ void module::core::graphics::ui::c_ui::draw()
                                              ts.c_str());
                                 ldl->PopClipRect();
                                 const float tag_x = l_org.x + row_pad_l + ts_w + col_gap;
-                                const ImVec2 tsz = GetFont()->CalcTextSizeA(11.5f * scale, FLT_MAX, 0.0f, tag);
+                                const ImVec2 tsz = GetFont()->CalcTextSizeA(14.0f * scale, FLT_MAX, 0.0f, tag);
                                 const float tag_box_w = ImMax(tag_w, tsz.x + 14.0f * scale);
                                 ldl->AddRectFilled(ImVec2(tag_x, cy - tag_h * 0.5f),
                                                    ImVec2(tag_x + tag_box_w, cy + tag_h * 0.5f), tag_bg, 6.0f * scale);
-                                ldl->AddText(GetFont(), 11.5f * scale,
+                                ldl->AddText(GetFont(), 14.0f * scale,
                                              ImVec2(tag_x + (tag_box_w - tsz.x) * 0.5f, cy - tsz.y * 0.5f), tag_fg,
                                              tag);
                                 if (!l.source.empty())
                                 {
                                     const float sx2 = l_org.x + row_pad_l + ts_w + col_gap + tag_w + col_gap;
                                     ldl->PushClipRect(ImVec2(sx2, y), ImVec2(sx2 + src_w - 4.0f * scale, y + row_h), true);
-                                    ldl->AddText(reg, 12.5f * scale, ImVec2(sx2, cy - 7.0f * scale), kTextSecondary,
+                                    ldl->AddText(reg, 14.0f * scale, ImVec2(sx2, cy - 7.0f * scale), kTextSecondary,
                                                  l.source.c_str());
                                     ldl->PopClipRect();
                                 }
@@ -7819,7 +7856,7 @@ void module::core::graphics::ui::c_ui::draw()
                         {
                             const char* empty_text = log_filter[0] || log_min_level > 0 ? "No log entries match the filter."
                                                                                        : "No log entries yet.";
-                            ldl->AddText(reg, 12.0f * scale, ImVec2(l_org.x + 16.0f * scale, l_org.y + 14.0f * scale),
+                            ldl->AddText(reg, 13.5f * scale, ImVec2(l_org.x + 16.0f * scale, l_org.y + 14.0f * scale),
                                          kTextMuted, empty_text);
                         }
                         SetCursorScreenPos(ImVec2(l_org.x, y + 6.0f * scale));
@@ -7862,7 +7899,7 @@ void module::core::graphics::ui::c_ui::draw()
                         ndl->AddLine(ImVec2(n_org.x + settings_nav_w - 0.5f, n_org.y),
                                      ImVec2(n_org.x + settings_nav_w - 0.5f, n_org.y + body_h), kRowLine, 1.0f);
                         // sd-caption
-                        blaze_text_tracked(ndl, GetFont(), 10.5f * scale,
+                        blaze_text_tracked(ndl, GetFont(), 12.5f * scale,
                                            ImVec2(n_org.x + 16.0f * scale, n_org.y + 14.0f * scale), kTextDim,
                                            "SETTINGS", 1.2f * scale);
                         const float tab_h = 34.0f * scale;
@@ -7896,7 +7933,7 @@ void module::core::graphics::ui::c_ui::draw()
                                                    8.0f * scale);
                             }
                             ImFont* nf = active ? GetFont() : blaze_reg_font();
-                            const float nsz = 13.0f * scale;
+                            const float nsz = 14.5f * scale;
                             const float nth = nf->CalcTextSizeA(nsz, FLT_MAX, 0.0f, kSettingsTabs[i]).y;
                             ndl->AddText(nf, nsz, ImVec2(p.x + 11.0f * scale, p.y + (tab_h - nth) * 0.5f),
                                          active ? kTextPrimary : mix_color(kTextMuted, kTextSecondary, ht),
@@ -7933,10 +7970,10 @@ void module::core::graphics::ui::c_ui::draw()
                         const char* active_title = kSettingsTabs[active_section];
                         const char* active_subtitle = kSettingsSubtitles[active_section];
                         // sec-head: 13px semibold #A8ABB9 title + 11px dim meta
-                        sdl->AddText(GetFont(), 13.0f * scale, ImVec2(x, y + 10.0f * scale), kSecHead, active_title);
+                        sdl->AddText(GetFont(), 14.5f * scale, ImVec2(x, y + 10.0f * scale), kSecHead, active_title);
                         {
                             ImFont* rf = blaze_reg_font();
-                            const float msz = 11.0f * scale;
+                            const float msz = 14.0f * scale;
                             const float mw2 = rf->CalcTextSizeA(msz, FLT_MAX, 0.0f, active_subtitle).x;
                             sdl->AddText(rf, msz, ImVec2(x + w - mw2, y + 11.0f * scale), kTextDim, active_subtitle);
                         }
@@ -7952,7 +7989,7 @@ void module::core::graphics::ui::c_ui::draw()
                         auto section_label = [&](const char* text)
                         {
                             y += 14.0f * scale;
-                            sdl->AddText(GetFont(), 13.0f * scale, ImVec2(x, y + 10.0f * scale), kSecHead, text);
+                            sdl->AddText(GetFont(), 14.5f * scale, ImVec2(x, y + 10.0f * scale), kSecHead, text);
                             y += 34.0f * scale;
                         };
                         auto card = [&](float height) { (void)height; };
@@ -7967,7 +8004,7 @@ void module::core::graphics::ui::c_ui::draw()
                             if (desc && desc[0])
                             {
                                 ImFont* rf = blaze_reg_font();
-                                sdl->AddText(rf, 11.5f * scale, ImVec2(x + card_pad, top + 28.0f * scale), kTextMuted,
+                                sdl->AddText(rf, 13.5f * scale, ImVec2(x + card_pad, top + 28.0f * scale), kTextMuted,
                                              desc);
                             }
                             sdl->PopClipRect();
@@ -7987,11 +8024,11 @@ void module::core::graphics::ui::c_ui::draw()
                         {
                             // ── Color theme showcase (mockup .theme-showcase / .theme-grid) ──
                             {
-                                sdl->AddText(GetFont(), 13.0f * scale, ImVec2(x, y + 10.0f * scale), kSecHead,
+                                sdl->AddText(GetFont(), 14.5f * scale, ImVec2(x, y + 10.0f * scale), kSecHead,
                                              "Color theme");
                                 {
                                     ImFont* rf = blaze_reg_font();
-                                    const float msz = 11.0f * scale;
+                                    const float msz = 14.0f * scale;
                                     const char* curname = blaze::g.name;
                                     const float mw2 = rf->CalcTextSizeA(msz, FLT_MAX, 0.0f, curname).x;
                                     sdl->AddText(rf, msz, ImVec2(x + w - mw2, y + 11.0f * scale), kTextDim, curname);
@@ -8018,7 +8055,7 @@ void module::core::graphics::ui::c_ui::draw()
                                     sdl->AddRect(p, e, active ? th.accent : IM_COL32(255, 255, 255, 18), 10.0f * scale, 0,
                                                  active ? 1.5f * scale : 1.0f * scale);
                                     const float dy = p.y + 12.0f * scale;
-                                    const float dsz = 10.0f * scale;
+                                    const float dsz = 13.0f * scale;
                                     const ImU32 dots[3] = {th.accent, th.accent_light,
                                                            blaze::mix(th.side, th.accent, 0.13f)};
                                     for (int d = 0; d < 3; ++d)
@@ -8030,7 +8067,7 @@ void module::core::graphics::ui::c_ui::draw()
                                         ImVec2(e.x - 9.0f * scale, dy + 2.0f * scale), th.accent, 2.0f * scale);
                                     sdl->PushClipRect(ImVec2(p.x + 9.0f * scale, p.y + 26.0f * scale),
                                                       ImVec2(e.x - 6.0f * scale, e.y - 2.0f * scale), true);
-                                    sdl->AddText(GetFont(), 11.0f * scale, ImVec2(p.x + 9.0f * scale, p.y + 29.0f * scale),
+                                    sdl->AddText(GetFont(), 14.0f * scale, ImVec2(p.x + 9.0f * scale, p.y + 29.0f * scale),
                                                  th.text, th.name);
                                     sdl->PopClipRect();
                                     if (clicked && blaze::g.theme_index != ti)
@@ -8075,7 +8112,7 @@ void module::core::graphics::ui::c_ui::draw()
                             // INTERFACE
                             section_label("INTERFACE");
                             {
-                                const int rows = 8;
+                                const int rows = 7;
                                 const float top = y;
                                 card(rows * row_h + 8.0f * scale);
                                 float ry = top + 4.0f * scale;
@@ -8093,15 +8130,6 @@ void module::core::graphics::ui::c_ui::draw()
                                     FeatureGates::SetAutoExecEnabled(autoexec);
                                 ry += row_h;
 
-                                bool internal = FeatureGates::InternalUI();
-                                const std::string toggle_key_name =
-                                    c_graphics::get_toggle_key_name(c_graphics::get_toggle_key());
-                                const std::string internal_desc = "Show the overlay (" + toggle_key_name + " / End)";
-                                if (toggle_row("##set_internal", "Internal UI", internal_desc.c_str(), &internal, ry,
-                                               false))
-                                    FeatureGates::SetInternalUIEnabled(internal);
-                                ry += row_h;
-
                                 bool fps_overlay = FeatureGates::FpsOverlayEnabled();
                                 if (toggle_row("##set_fps_overlay", "FPS counter",
                                                "Show a small FPS readout in the top-right corner", &fps_overlay, ry,
@@ -8117,6 +8145,8 @@ void module::core::graphics::ui::c_ui::draw()
                                              listening ? "Press any key to bind (Esc to cancel)"
                                                        : "Primary key to show/hide Orion overlay",
                                              ry);
+                                    const std::string toggle_key_name =
+                                        c_graphics::get_toggle_key_name(c_graphics::get_toggle_key());
                                     const std::string btn_label = listening ? "Press key..." : toggle_key_name;
                                     const float kb_w = 96.0f * scale;
                                     const float kb_h = 26.0f * scale;
@@ -9373,7 +9403,7 @@ void module::core::graphics::ui::c_ui::draw()
                     {
                         char cb[24];
                         snprintf(cb, sizeof(cb), "%d", static_cast<int>(spy_remotes.size()));
-                        const float csz = 11.0f * scale;
+                        const float csz = 14.0f * scale;
                         const ImVec2 cts = GetFont()->CalcTextSizeA(csz, FLT_MAX, 0.0f, cb);
                         const float cw = cts.x + 14.0f * scale;
                         const float chh = 20.0f * scale;
@@ -9413,7 +9443,7 @@ void module::core::graphics::ui::c_ui::draw()
                                 ldl->AddRectFilled(imin, imax, kBgHover, 9.0f * scale);
                             const float tx = imin.x + 11.0f * scale;
                             ldl->AddText(ImVec2(tx, imin.y + 8.0f * scale), kTextPrimary, "All remotes");
-                            ldl->AddText(rf, 11.0f * scale, ImVec2(tx, imin.y + 28.0f * scale), kTextMuted,
+                            ldl->AddText(rf, 14.0f * scale, ImVec2(tx, imin.y + 28.0f * scale), kTextMuted,
                                          "Every captured remote call");
                             if (clicked)
                                 spy_selected_remote = 0;
@@ -9452,7 +9482,7 @@ void module::core::graphics::ui::c_ui::draw()
                                      static_cast<unsigned long long>(r.calls));
                             ldl->PushClipRect(ImVec2(tx, imin.y + 26.0f * scale),
                                               ImVec2(tx + tw, imin.y + 44.0f * scale), true);
-                            ldl->AddText(rf, 11.0f * scale, ImVec2(tx, imin.y + 28.0f * scale), kTextMuted, sub);
+                            ldl->AddText(rf, 14.0f * scale, ImVec2(tx, imin.y + 28.0f * scale), kTextMuted, sub);
                             ldl->PopClipRect();
                             if (clicked)
                                 spy_selected_remote = static_cast<int>(r.id);
@@ -9464,7 +9494,7 @@ void module::core::graphics::ui::c_ui::draw()
                         if (spy_remotes.empty())
                         {
                             const float hint_y = l_org.y + 4.0f * scale + item_h + 6.0f * scale + 14.0f * scale;
-                            ldl->AddText(rf, 12.0f * scale, ImVec2(l_org.x + 14.0f * scale, hint_y), kTextMuted,
+                            ldl->AddText(rf, 13.5f * scale, ImVec2(l_org.x + 14.0f * scale, hint_y), kTextMuted,
                                          RemoteSpy::IsEnabled() ? "No remotes captured yet."
                                                                : "Remote Spy is off. Click 'Enable spy' above.");
                         }
@@ -9486,7 +9516,7 @@ void module::core::graphics::ui::c_ui::draw()
                     {
                         const char* nm = has_selected ? (selected.name.empty() ? "(unnamed)" : selected.name.c_str())
                                                       : "Select a remote";
-                        const float nm_sz = 12.5f * scale;
+                        const float nm_sz = 14.0f * scale;
                         const float nth = GetFont()->CalcTextSizeA(nm_sz, FLT_MAX, 0.0f, nm).y;
                         mdl->AddText(GetFont(), nm_sz,
                                      ImVec2(right_min.x + 12.0f * scale, right_min.y + (rhead_h - nth) * 0.5f),
@@ -9523,10 +9553,10 @@ void module::core::graphics::ui::c_ui::draw()
                     mdl->AddLine(ImVec2(th_min.x, th_max.y - 0.5f), ImVec2(th_max.x, th_max.y - 0.5f), kBorder, 1.0f);
                     const float cell_pad = 12.0f * scale;
                     const float col_gap = 8.0f * scale;
-                    const float col_time = 68.0f * scale;
-                    const float col_dir = 52.0f * scale;
-                    const float col_method = 108.0f * scale;
-                    const float col_origin = 120.0f * scale;
+                    const float col_time = 64.0f * scale;
+                    const float col_dir = 38.0f * scale;
+                    const float col_method = 90.0f * scale;
+                    const float col_origin = 68.0f * scale;
                     const float inner_rw = rw - 2.0f * scale;
                     const float col_args =
                         ImMax(40.0f * scale,
@@ -9542,10 +9572,13 @@ void module::core::graphics::ui::c_ui::draw()
                     static const char* const kSpyCols[5] = {"Time", "Dir", "Method", "Arguments", "Origin"};
                     for (int ci = 0; ci < 5; ++ci)
                     {
-                        const float hsz = 11.0f * scale;
+                        const float hsz = 13.5f * scale;
                         const float hth = GetFont()->CalcTextSizeA(hsz, FLT_MAX, 0.0f, kSpyCols[ci]).y;
+                        mdl->PushClipRect(ImVec2(col_x[ci], th_min.y),
+                                          ImVec2(col_x[ci] + col_w[ci], th_max.y), true);
                         mdl->AddText(GetFont(), hsz,
                                      ImVec2(col_x[ci], th_min.y + (thead_h - hth) * 0.5f), kTextMuted, kSpyCols[ci]);
+                        mdl->PopClipRect();
                     }
 
                     const float body_top = table_top + thead_h;
@@ -9560,9 +9593,9 @@ void module::core::graphics::ui::c_ui::draw()
                         ImDrawList* tdl = GetWindowDrawList();
                         const ImVec2 t_org = GetWindowPos();
                         ImFont* mono = blaze_mono_font();
-                        const float row_sz = 12.0f * scale;
+                        const float row_sz = 13.5f * scale;
                         const float row_h = 31.0f * scale;
-                        const float cell_sz = 11.0f * scale;
+                        const float cell_sz = 14.0f * scale;
                         float y = t_org.y + 1.0f * scale - GetScrollY();
                         int row_count = 0;
                         for (const auto& c : spy_calls)
@@ -9618,7 +9651,7 @@ void module::core::graphics::ui::c_ui::draw()
                         if (row_count == 0)
                         {
                             ImFont* rf = blaze_reg_font();
-                            tdl->AddText(rf, 12.0f * scale,
+                            tdl->AddText(rf, 13.5f * scale,
                                          ImVec2(t_org.x + 14.0f * scale, t_org.y + 14.0f * scale), kTextMuted,
                                          !RemoteSpy::IsEnabled()
                                              ? "Remote Spy is disabled. Click 'Enable spy' in the header to enable it."
@@ -9681,7 +9714,7 @@ void module::core::graphics::ui::c_ui::draw()
                             sel_call)
                             SetClipboardText(RemoteSpy::FormatCallForCopy(*sel_call).c_str());
                         ImFont* mono = blaze_mono_font();
-                        const float dsz = 12.0f * scale;
+                        const float dsz = 13.5f * scale;
                         const float dth = mono->CalcTextSizeA(dsz, FLT_MAX, 0.0f, detail.c_str()).y;
                         mdl->PushClipRect(ImVec2(db_min.x + 12.0f * scale, db_min.y),
                                           ImVec2(x_exec - 10.0f * scale, db_max.y), true);
@@ -9881,7 +9914,7 @@ void module::core::graphics::ui::c_ui::draw()
                     if (snapshot && snapshot->valid)
                     {
                         const std::string cnt = tree_format_count(snapshot->nodes.size());
-                        const float csz = 11.0f * scale;
+                        const float csz = 14.0f * scale;
                         const ImVec2 cts = GetFont()->CalcTextSizeA(csz, FLT_MAX, 0.0f, cnt.c_str());
                         const float cw = cts.x + 14.0f * scale;
                         const float chh = 20.0f * scale;
@@ -10153,7 +10186,7 @@ void module::core::graphics::ui::c_ui::draw()
                                          ImVec2(pane_x + props_w - 1.0f * scale, area_y + phead_h - 0.5f), kRowLine,
                                          1.0f);
                             {
-                                const float nsz = 12.5f * scale;
+                                const float nsz = 14.0f * scale;
                                 const float nth = GetFont()->CalcTextSizeA(nsz, FLT_MAX, 0.0f, pnode->name.c_str()).y;
                                 const float name_w = props_w - 24.0f * scale - 40.0f * scale;
                                 xdl->PushClipRect(ImVec2(pane_x + 12.0f * scale, area_y),
@@ -10164,7 +10197,7 @@ void module::core::graphics::ui::c_ui::draw()
                                 xdl->PopClipRect();
                                 const float nm_w = ImMin(name_w, GetFont()->CalcTextSizeA(nsz, FLT_MAX, 0.0f, pnode->name.c_str()).x);
                                 ImFont* rf = blaze_reg_font();
-                                const float csz = 11.0f * scale;
+                                const float csz = 14.0f * scale;
                                 const std::string cls_txt = "[" + pnode->class_name + "]";
                                 const float cth = rf->CalcTextSizeA(csz, FLT_MAX, 0.0f, cls_txt.c_str()).y;
                                 xdl->AddText(rf, csz,
@@ -11012,12 +11045,12 @@ void module::core::graphics::ui::c_ui::draw()
                             const int dots = static_cast<int>(GetTime() * 2.0) % 4;
                             std::string text = "Searching ScriptBlox";
                             text.append(static_cast<size_t>(dots), '.');
-                            ldl->AddText(blaze_reg_font(), 12.0f * scale, GetCursorScreenPos(), kTextMuted, text.c_str());
+                            ldl->AddText(blaze_reg_font(), 13.5f * scale, GetCursorScreenPos(), kTextMuted, text.c_str());
                             Dummy(ImVec2(1.0f, 20.0f * scale));
                         }
                         else if (!error.empty() && items.empty())
                         {
-                            ldl->AddText(blaze_reg_font(), 12.0f * scale, GetCursorScreenPos(), kBlazeDanger, error.c_str());
+                            ldl->AddText(blaze_reg_font(), 13.5f * scale, GetCursorScreenPos(), kBlazeDanger, error.c_str());
                             Dummy(ImVec2(1.0f, 22.0f * scale));
                             if (blaze_btn("##browser_retry", "Retry", 30.0f * scale, scale, blaze_btn_kind::normal, ICON_REFRESH))
                             {
@@ -11027,13 +11060,13 @@ void module::core::graphics::ui::c_ui::draw()
                         }
                         else if (items.empty())
                         {
-                            ldl->AddText(blaze_reg_font(), 12.0f * scale, GetCursorScreenPos(), kTextMuted,
+                            ldl->AddText(blaze_reg_font(), 13.5f * scale, GetCursorScreenPos(), kTextMuted,
                                          "No scripts found. Type a query and press Enter.");
                             Dummy(ImVec2(1.0f, 20.0f * scale));
                         }
                         else if (visible.empty())
                         {
-                            ldl->AddText(blaze_reg_font(), 12.0f * scale, GetCursorScreenPos(), kTextMuted,
+                            ldl->AddText(blaze_reg_font(), 13.5f * scale, GetCursorScreenPos(), kTextMuted,
                                          "No scripts match this filter.");
                             Dummy(ImVec2(1.0f, 22.0f * scale));
                             if (blaze_btn("##browser_clear_filter", "Clear filter", 30.0f * scale, scale))
@@ -11047,11 +11080,11 @@ void module::core::graphics::ui::c_ui::draw()
                         {
                             const float gap = 12.0f * scale;
                             const float card_w = ImFloor((avail_w - gap) * 0.5f);
-                            const float card_h = 66.0f * scale;
+                            const float card_h = 68.0f * scale;
                             const ImVec2 grid_origin = GetCursorScreenPos();
                             float row_y = grid_origin.y;
                             const float icon_sz = 22.0f * scale;
-                            const float tile = 42.0f * scale;
+                            const float tile = 44.0f * scale;
                             const float scale_f = scale;
                             for (size_t v = 0; v < visible.size(); v += 2)
                             {
@@ -11072,18 +11105,50 @@ void module::core::graphics::ui::c_ui::draw()
                                     ldl->AddRect(p, e,
                                                  mix_color(IM_COL32(255, 255, 255, 13), IM_COL32(255, 255, 255, 23), ht),
                                                  12.0f * scale, 0, 1.0f);
-                                    // Tile
+                                    // Tile: show the ScriptBlox thumbnail when fetched, else icon fallback.
                                     const ImVec2 tmin(p.x + 12.0f * scale, p.y + (card_h - tile) * 0.5f);
-                                    ldl->AddRectFilled(tmin, ImVec2(tmin.x + tile, tmin.y + tile), IM_COL32(0x2B, 0x2D, 0x38, 255),
-                                                       9.0f * scale);
-                                    draw_solar_icon(ldl, ICON_SCRIPT,
-                                                    ImVec2(tmin.x + tile * 0.5f, tmin.y + tile * 0.5f), icon_sz,
-                                                    kAccentLight);
+                                    const ImVec2 tmax(tmin.x + tile, tmin.y + tile);
+                                    void* thumb_srv = nullptr;
+                                    int thumb_w = 0, thumb_h = 0;
+                                    const bool has_thumb =
+                                        browser_thumb_ready(item.image_url, thumb_srv, thumb_w, thumb_h) &&
+                                        thumb_w > 0 && thumb_h > 0;
+                                    if (has_thumb)
+                                    {
+                                        // Cover-fit UV crop (center) so any banner aspect fills the square tile.
+                                        const float img_ar = static_cast<float>(thumb_w) / static_cast<float>(thumb_h);
+                                        const float tile_ar = tile / tile;
+                                        ImVec2 uv0(0.0f, 0.0f), uv1(1.0f, 1.0f);
+                                        if (img_ar > tile_ar)
+                                        {
+                                            const float u = (1.0f - tile_ar / img_ar) * 0.5f;
+                                            uv0.x = u;
+                                            uv1.x = 1.0f - u;
+                                        }
+                                        else
+                                        {
+                                            const float v = (1.0f - img_ar / tile_ar) * 0.5f;
+                                            uv0.y = v;
+                                            uv1.y = 1.0f - v;
+                                        }
+                                        ldl->PushClipRect(tmin, tmax, true);
+                                        ldl->AddImageRounded(reinterpret_cast<ImTextureID>(thumb_srv), tmin, tmax,
+                                                             uv0, uv1, IM_COL32_WHITE, 9.0f * scale);
+                                        ldl->PopClipRect();
+                                        ldl->AddRect(tmin, tmax, IM_COL32(255, 255, 255, 28), 9.0f * scale, 0, 1.0f);
+                                    }
+                                    else
+                                    {
+                                        ldl->AddRectFilled(tmin, tmax, IM_COL32(0x2B, 0x2D, 0x38, 255), 9.0f * scale);
+                                        draw_solar_icon(ldl, ICON_SCRIPT,
+                                                        ImVec2(tmin.x + tile * 0.5f, tmin.y + tile * 0.5f), icon_sz,
+                                                        kAccentLight);
+                                    }
                                     // Meta
                                     const float mx = tmin.x + tile + 12.0f * scale;
                                     const float chev_w = 16.0f * scale + 8.0f * scale;
                                     const float mw = card_w - (mx - p.x) - chev_w - 12.0f * scale;
-                                    const float tsz = 13.0f * scale;
+                                    const float tsz = 14.0f * scale;
                                     const float title_y = p.y + 12.0f * scale;
                                     ldl->PushClipRect(ImVec2(mx, title_y), ImVec2(mx + mw, title_y + 18.0f * scale), true);
                                     ldl->AddText(GetFont(), tsz, ImVec2(mx, title_y), kTextPrimary, item.title.c_str());
@@ -11091,7 +11156,7 @@ void module::core::graphics::ui::c_ui::draw()
                                     // Sub line: game/author + badges
                                     const float sub_y = p.y + 34.0f * scale;
                                     ImFont* rf = blaze_reg_font();
-                                    const float ssz = 11.5f * scale;
+                                    const float ssz = 14.0f * scale;
                                     float sub_x = mx;
                                     std::string meta = item.game.empty() ? (item.author.empty() ? "" : "@" + item.author) : item.game;
                                     if (!meta.empty())
@@ -11223,7 +11288,7 @@ void module::core::graphics::ui::c_ui::draw()
                             m->PopClipRect();
                             ty += th + 4.0f * scale;
                             ImFont* rf = blaze_reg_font();
-                            const float ssz = 12.0f * scale;
+                            const float ssz = 14.0f * scale;
                             const std::string sub = item.game.empty() ? (item.author.empty() ? "ScriptBlox" : "@" + item.author) : item.game;
                             m->AddText(rf, ssz, ImVec2(cmin.x + pad, ty), kTextMuted, sub.c_str());
                             ty += ssz * 1.5f + 8.0f * scale;
@@ -11244,7 +11309,7 @@ void module::core::graphics::ui::c_ui::draw()
                             m->AddRectFilled(box_min, box_max, kEditorBg, 10.0f * scale);
                             m->AddRect(box_min, box_max, kBorder, 10.0f * scale, 0, 1.0f);
                             ImFont* mf = blaze_mono_font();
-                            const float csz = 12.0f * scale;
+                            const float csz = 13.5f * scale;
                             const float lh = 19.0f * scale;
                             float cy2 = box_min.y + 12.0f * scale;
                             auto code_line = [&](const std::string& prefix, const char* rest, ImU32 prefix_col)
