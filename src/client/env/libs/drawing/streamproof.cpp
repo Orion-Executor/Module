@@ -3,8 +3,11 @@
 #include "client/env/libs/drawing/drawing.hpp"
 #include "core/diagnostics/log.hpp"
 
-#include <gdiplus.h>
+// clang-format off
+// Gdiplus uses IStream from objbase; objbase must be included first.
 #include <objbase.h>
+#include <gdiplus.h>
+// clang-format on
 
 #include <algorithm>
 #include <cmath>
