@@ -1108,6 +1108,15 @@ int dofile(lua_State* L)
     return lua_gettop(L) - base;
 }
 
+int runfileasync(lua_State* L)
+{
+    if (loadfileasync(L) != 1)
+        lua_error(L);
+    const int base = lua_gettop(L) - 1;
+    lua_call(L, 0, LUA_MULTRET);
+    return lua_gettop(L) - base;
+}
+
 static int PublishCustomAsset(lua_State* L, const wchar_t* path)
 {
     if (IsBlocked(path))
@@ -1298,6 +1307,7 @@ void register_lib(lua_State* L)
     Environment->make_global(L, ("loadfile"), Filesystem::loadfile, Filesystem::funcnameinc++);
     Environment->make_global(L, ("dofile"), Filesystem::dofile, Filesystem::funcnameinc++);
     Environment->make_global(L, ("runfile"), Filesystem::dofile, Filesystem::funcnameinc++);
+    Environment->make_global(L, ("runfileasync"), Filesystem::runfileasync, Filesystem::funcnameinc++);
     Environment->make_global(L, ("getcustomasset"), Filesystem::getcustomasset, Filesystem::funcnameinc++);
     Environment->make_global(L, ("writecustomasset"), Filesystem::writecustomasset, Filesystem::funcnameinc++);
     Environment->make_global(L, ("__fs_dir_snapshot"), fs_dir_snapshot, Filesystem::funcnameinc++);

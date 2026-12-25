@@ -2938,10 +2938,18 @@ int api_meta(lua_State* L)
     return 1;
 }
 
+int is_luau(lua_State* L)
+{
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 void register_lib(lua_State* L)
 {
     Environment->make_global(L, ("getgenv"), getgenv, Miscellaneous::funcnameinc++);
     Environment->make_global(L, ("decompile"), decompile, Miscellaneous::funcnameinc++);
+    Environment->make_aliases(L, decompile, Miscellaneous::funcnameinc++, {("decompile_async"), ("decompileasync")});
+    Environment->make_aliases(L, is_luau, Miscellaneous::funcnameinc++, {("is_luau"), ("isluau")});
     Environment->make_global(L, ("saveinstance"), saveinstance, Miscellaneous::funcnameinc++);
     Environment->make_global(L, ("saveplace"), saveplace, Miscellaneous::funcnameinc++);
     lua_newtable(L);

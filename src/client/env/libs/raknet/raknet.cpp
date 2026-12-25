@@ -2118,6 +2118,36 @@ int raknet_remove_all_receive_hooks(lua_State* L)
     return 0;
 }
 
+int raknet_get_all_send_hooks(lua_State* L)
+{
+    lua_newtable(L);
+    std::lock_guard<std::mutex> lock(hooksMutex);
+    int idx = 1;
+    for (auto& cb : OnSharedSendCallbacks)
+    {
+        if (cb.L != L || cb.ref == LUA_NOREF)
+            continue;
+        lua_getref(L, cb.ref);
+        lua_rawseti(L, -2, idx++);
+    }
+    return 1;
+}
+
+int raknet_get_all_receive_hooks(lua_State* L)
+{
+    lua_newtable(L);
+    std::lock_guard<std::mutex> lock(hooksMutex);
+    int idx = 1;
+    for (auto& cb : OnSharedReceiveCallbacks)
+    {
+        if (cb.L != L || cb.ref == LUA_NOREF)
+            continue;
+        lua_getref(L, cb.ref);
+        lua_rawseti(L, -2, idx++);
+    }
+    return 1;
+}
+
 int raknet_status(lua_State* L)
 {
     size_t sendCount = 0, recvCount = 0, logCount = 0;
@@ -2324,8 +2354,10 @@ void register_lib(lua_State* L)
     Environment->make_table_function(L, ("get_schema"), raknet_get_network_schema, funcnameinc++);
     Environment->make_table_function(L, ("remove_all_send_hooks"), raknet_remove_all_send_hooks, funcnameinc++);
     Environment->make_table_function(L, ("removeallsendhooks"), raknet_remove_all_send_hooks, funcnameinc++);
+    Environment->make_table_function(L, ("get_all_send_hooks"), raknet_get_all_send_hooks, funcnameinc++);
     Environment->make_table_function(L, ("remove_all_receive_hooks"), raknet_remove_all_receive_hooks, funcnameinc++);
     Environment->make_table_function(L, ("removeallreceivehooks"), raknet_remove_all_receive_hooks, funcnameinc++);
+    Environment->make_table_function(L, ("get_all_receive_hooks"), raknet_get_all_receive_hooks, funcnameinc++);
     Environment->make_table_function(L, ("desync"), raknet_desync, funcnameinc++);
     Environment->make_table_function(L, ("add_send_hook"), raknet_add_send_hook, funcnameinc++);
     Environment->make_table_function(L, ("addsendhook"), raknet_add_send_hook, funcnameinc++);
