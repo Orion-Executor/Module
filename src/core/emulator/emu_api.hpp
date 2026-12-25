@@ -14,9 +14,10 @@
 namespace orion::emu_api
 {
 
-// Version 2 appends telemetry queries after the v1 Api prefix. The prefix
-// layout is unchanged so a v1 consumer still reads valid leading fields.
-inline constexpr uint32_t VERSION = 2;
+// Version 2 appends telemetry queries after the v1 Api prefix. Version 3
+// appends the RakNet tap queries after the v2 fields. The prefix layout is
+// unchanged so older consumers still read valid leading fields.
+inline constexpr uint32_t VERSION = 3;
 inline constexpr const char* ATTACH_EXPORT = "orion_emu_attach";
 
 // When a flag actually changes behaviour.
@@ -91,6 +92,7 @@ struct Telemetry
     uint32_t nt_thunk_bad;
 
     // Bit 0: response boost active. Bit 1: ntdll patches intact.
+    // Bit 2: emulator hook/patch records intact.
     uint32_t health_flags;
 
     uint32_t mod_trust_checks;
@@ -118,6 +120,26 @@ struct Telemetry
 
     uint32_t peb_audit_checks;
     uint32_t peb_audit_relinked;
+
+    // v3 (schema 6): passive RakNet datagram tap summary. The tap only reads
+    // caller buffers and never alters Winsock arguments, buffers or results.
+    uint64_t tap_send_bytes;
+    uint64_t tap_recv_bytes;
+    uint32_t tap_send_datagrams;
+    uint32_t tap_recv_datagrams;
+    uint32_t tap_ack_datagrams;
+    uint32_t tap_nak_datagrams;
+    uint32_t tap_data_datagrams;
+    uint32_t tap_other_datagrams;
+    uint32_t tap_malformed_datagrams;
+    uint32_t tap_frames;
+    uint32_t tap_split_frames;
+    uint32_t tap_app_packets;
+    uint32_t tap_overlapped_completed;
+    uint32_t tap_overlapped_skipped;
+    uint32_t tap_pending_overflows;
+    uint32_t tap_top_app_id; // 0xFFFFFFFF when no app packet has been parsed
+    uint32_t tap_top_app_count;
 };
 
 struct TelemetryEvent
@@ -135,6 +157,23 @@ struct TelemetryEvent
     uint32_t seq;
     uint32_t pad;
 };
+
+struct TapEvent
+{
+    uint64_t tick_ms;
+    uint32_t seq;
+    uint32_t datagram_size;
+    uint32_t datagram_seq;
+    uint16_t frame_index;
+    uint16_t app_len;
+    uint8_t direction;   // 0 send, 1 recv
+    uint8_t flags;       // RakNet datagram flags byte
+    uint8_t reliability; // encapsulated frame reliability (0..7)
+    uint8_t app_id;      // inner app packet id (after ID_TIMESTAMP when present)
+    uint8_t split;       // 1 when the frame carried the split header
+    uint8_t reserved[3];
+};
+static_assert(sizeof(TapEvent) == 32);
 
 struct Api
 {
@@ -168,6 +207,12 @@ struct Api
     uint32_t (*recent_events)(TelemetryEvent* out, uint32_t cap);
     // Same ring with a source bitmask (0 = any) and exact kind (0xFFFFFFFF = any).
     uint32_t (*recent_events_filter)(uint32_t source_mask, uint32_t kind, TelemetryEvent* out, uint32_t cap);
+
+    // v3 appended RakNet read-only tap queries. Copies up to cap recent parsed
+    // app-packet events (oldest first, newest kept); returns count copied.
+    uint32_t (*tap_recent)(TapEvent* out, uint32_t cap);
+    // Copies app-id histogram slots [0, min(cap, 256)); returns slots written.
+    uint32_t (*tap_histogram)(uint32_t* out, uint32_t cap);
 };
 
 static_assert(sizeof(TelemetryEvent) == 64);
