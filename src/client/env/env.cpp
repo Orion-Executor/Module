@@ -307,8 +307,8 @@ const std::unordered_map<std::string, ClientFlagLocation>& ClientFlagMap()
         for (uintptr_t Registry : Registries)
         {
             uintptr_t Head = 0;
-            if (!Registry ||
-                !FastReadFlag(Registry + ClientOffsets::Flags::Reg::ListHead, &Head, sizeof(Head)) || !Head)
+            if (!Registry || !FastReadFlag(Registry + ClientOffsets::Flags::Reg::ListHead, &Head, sizeof(Head)) ||
+                !Head)
                 continue;
             uintptr_t Node = 0;
             if (!FastReadFlag(Head + ClientOffsets::Flags::Reg::NodeNext, &Node, sizeof(Node)))

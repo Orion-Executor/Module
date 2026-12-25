@@ -422,8 +422,7 @@ const std::unordered_map<std::string, FlagEntry>& FlagMap()
                     uintptr_t vtable = 0;
                     if (FastRead(node + ClientOffsets::Flags::Reg::NodeEntry, &entry, sizeof(entry)) && entry &&
                         FastRead(entry, &vtable, sizeof(vtable)) &&
-                        FastRead(entry + ClientOffsets::Flags::Reg::EntryStorage, &storage, sizeof(storage)) &&
-                        storage)
+                        FastRead(entry + ClientOffsets::Flags::Reg::EntryStorage, &storage, sizeof(storage)) && storage)
                     {
                         FlagKind kind = FlagKind::Unknown;
                         if (vtable == ClientOffsets::Flags::ValueGetSetBoolVftable ||

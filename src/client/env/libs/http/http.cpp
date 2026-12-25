@@ -248,8 +248,8 @@ std::string ResolveRedirectUrl(const module::core::environment::parsed_url_t& ba
         return target;
 
     std::string origin = base.scheme + ("://") + base.host;
-    const bool default_port = (base.scheme == ("https") && base.port == 443) ||
-                              (base.scheme == ("http") && base.port == 80);
+    const bool default_port =
+        (base.scheme == ("https") && base.port == 443) || (base.scheme == ("http") && base.port == 80);
     if (!default_port)
         origin += (":") + std::to_string(base.port);
 
@@ -273,9 +273,8 @@ void StripSensitiveHeadersOnCrossOrigin(httplib::Headers& headers)
     {
         const char* key = it->first.c_str();
         if (_stricmp(key, "Authorization") == 0 || _stricmp(key, "Proxy-Authorization") == 0 ||
-            _stricmp(key, "Cookie") == 0 || _stricmp(key, "Exploit-Guid") == 0 ||
-            _stricmp(key, "Fingerprint") == 0 || _stricmp(key, "Seliware-Fingerprint") == 0 ||
-            _stricmp(key, "Seliware-User-Identifier") == 0)
+            _stricmp(key, "Cookie") == 0 || _stricmp(key, "Exploit-Guid") == 0 || _stricmp(key, "Fingerprint") == 0 ||
+            _stricmp(key, "Seliware-Fingerprint") == 0 || _stricmp(key, "Seliware-User-Identifier") == 0)
             it = headers.erase(it);
         else
             ++it;
@@ -402,8 +401,7 @@ module::core::environment::http_result_t module::core::environment::c_http::do_r
 
             // Follow redirects manually so every hop (including the redirect
             // target) goes through the protocol and blocked-domain checks.
-            const bool is_redirect =
-                status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+            const bool is_redirect = status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
             if (is_redirect && !location.empty())
             {
                 if (redirect >= kMaxRedirects)
@@ -428,8 +426,8 @@ module::core::environment::http_result_t module::core::environment::c_http::do_r
                     return result;
                 }
 
-                const bool cross_origin = LowerAscii(next.host) != LowerAscii(p.host) || next.port != p.port ||
-                                          next.scheme != p.scheme;
+                const bool cross_origin =
+                    LowerAscii(next.host) != LowerAscii(p.host) || next.port != p.port || next.scheme != p.scheme;
                 if (cross_origin)
                     StripSensitiveHeadersOnCrossOrigin(current_headers);
 
