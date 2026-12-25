@@ -811,8 +811,11 @@ static bool is_executor_state(lua_State* L)
 
     if (Shared::ExploitThread && L == Shared::ExploitThread)
         return true;
-    if (Shared::RobloxState && L->global != Shared::RobloxState->global)
-        return false;
+    // Executor-owned closures keep their MaxCapabilities proto marker even
+    // after the script lowers its identity, and threads spawned from them run
+    // against an executor global instead of RobloxState->global. Walk the
+    // stack before the global-table check so a lowered-identity executor
+    // thread still hits the block list.
     if (L->ci && L->base_ci)
     {
         std::shared_lock<std::shared_mutex> lk(Shared::ExecutorClosuresMutex, std::defer_lock);
@@ -823,7 +826,7 @@ static bool is_executor_state(lua_State* L)
             Closure* cl = clvalue(ci->func);
             if (!cl->isC)
             {
-                if (cl->l.p && cl->l.p->userdata == &Shared::MaxCapabilities)
+                if (cl->l.p && cl->l.p->userdata == &MaxCapabilities)
                     return true;
             }
             else
