@@ -147,8 +147,7 @@ void ExpireStaleThreadPerfLocked(lua_State* live)
     const uint64_t generation = Shared::StateGeneration.load(std::memory_order_acquire);
     for (auto it = g_threadPerf.begin(); it != g_threadPerf.end();)
     {
-        if (it->second.generation != generation ||
-            (it->first != live && !IsLiveStateInVM(live, it->first)))
+        if (it->second.generation != generation || (it->first != live && !IsLiveStateInVM(live, it->first)))
             it = g_threadPerf.erase(it);
         else
             ++it;
@@ -654,8 +653,7 @@ int Execution::LuaGetPerf(lua_State* L)
         {
             if (!g_threadPerf.empty())
                 ExpireStaleThreadPerfLocked(L);
-            if (g_hasLastPerf &&
-                g_lastPerf.generation == Shared::StateGeneration.load(std::memory_order_acquire))
+            if (g_hasLastPerf && g_lastPerf.generation == Shared::StateGeneration.load(std::memory_order_acquire))
             {
                 record = g_lastPerf;
                 hasRecord = true;

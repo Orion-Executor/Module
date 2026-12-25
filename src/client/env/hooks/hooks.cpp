@@ -45,8 +45,7 @@ static std::string AsciiLowerCopy(std::string_view value)
 // Lowercases into a stack buffer for names that fit (every blocklist entry is
 // well under 128 bytes), falling back to the caller's scratch string only for
 // oversized input so the hot path never touches the heap.
-static std::string_view AsciiLowerInto(std::string_view value, char* buffer, size_t bufferSize,
-                                       std::string& overflow)
+static std::string_view AsciiLowerInto(std::string_view value, char* buffer, size_t bufferSize, std::string& overflow)
 {
     if (value.size() <= bufferSize)
     {

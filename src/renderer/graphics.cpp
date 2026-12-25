@@ -62,8 +62,7 @@ bool toggle_ui_shown()
 
 int vsync_override_value()
 {
-    return std::atomic_ref<int>(module::core::graphics::c_graphics::vsync_override)
-        .load(std::memory_order_acquire);
+    return std::atomic_ref<int>(module::core::graphics::c_graphics::vsync_override).load(std::memory_order_acquire);
 }
 
 float dpi_scale_value()
@@ -835,8 +834,7 @@ bool module::core::graphics::c_graphics::initialize_imgui()
         system_font = ui_font;
 
     // Larger fonts for the floating Properties and script viewer windows.
-    ImFont* window_title_font =
-        load_embedded_font(poppins_bold, poppins_bold_size, 19.0f * ui_scale, ui_ranges, 1.08f);
+    ImFont* window_title_font = load_embedded_font(poppins_bold, poppins_bold_size, 19.0f * ui_scale, ui_ranges, 1.08f);
     ImFont* window_ui_font =
         load_embedded_font(poppins_regular, poppins_regular_size, 15.0f * ui_scale, ui_ranges, 1.02f);
     ImFont* window_mono_font = nullptr;

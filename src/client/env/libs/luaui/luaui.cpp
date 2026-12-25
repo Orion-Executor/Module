@@ -576,8 +576,7 @@ int imgui_create(lua_State* L)
 int imgui_setvsync(lua_State* L)
 {
     const int value = lua_isnoneornil(L, 1) ? -1 : (lua_toboolean(L, 1) ? 1 : 0);
-    std::atomic_ref<int>(module::core::graphics::c_graphics::vsync_override)
-        .store(value, std::memory_order_release);
+    std::atomic_ref<int>(module::core::graphics::c_graphics::vsync_override).store(value, std::memory_order_release);
     return 0;
 }
 

@@ -8,6 +8,7 @@
 #include "utils/utils.hpp"
 
 #include <lapi.h>
+
 #include <mutex>
 namespace Debug
 {

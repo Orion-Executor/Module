@@ -165,8 +165,7 @@ bool IsSharedOwnerGlobal(global_State* global)
         return true;
     global_State* robloxGlobal = nullptr;
     lua_State* robloxMain = nullptr;
-    if (Shared::RobloxState && ReadThreadState(Shared::RobloxState, robloxGlobal, robloxMain) &&
-        robloxGlobal == global)
+    if (Shared::RobloxState && ReadThreadState(Shared::RobloxState, robloxGlobal, robloxMain) && robloxGlobal == global)
         return true;
     return false;
 }
@@ -672,8 +671,7 @@ static bool IsReadableThreadState(lua_State* state)
 int L_Proxy_Execute(lua_State* L)
 {
     ProxyData* pd = GetProxy(L, lua_upvalueindex(1));
-    if (!pd || !pd->state ||
-        !IsLiveThreadState(pd->state, pd->isActorState, pd->actorPtr, false) ||
+    if (!pd || !pd->state || !IsLiveThreadState(pd->state, pd->isActorState, pd->actorPtr, false) ||
         !IsReadableThreadState(pd->state))
     {
         luaL_error(L, ("Execute: invalid or nil state"));
@@ -690,9 +688,8 @@ int L_Proxy_Execute(lua_State* L)
     }
     global_State* robloxGlobal = nullptr;
     lua_State* robloxMain = nullptr;
-    const bool isRobloxState =
-        Shared::RobloxState && ReadThreadState(Shared::RobloxState, robloxGlobal, robloxMain) &&
-        (target == Shared::RobloxState || targetGlobal == robloxGlobal);
+    const bool isRobloxState = Shared::RobloxState && ReadThreadState(Shared::RobloxState, robloxGlobal, robloxMain) &&
+                               (target == Shared::RobloxState || targetGlobal == robloxGlobal);
     const bool isGameMainState = (target == gameMain) || isRobloxState;
     if (!pd->isActorState && isGameMainState)
     {

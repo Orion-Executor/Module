@@ -1046,8 +1046,7 @@ static int connection_index(lua_State* L)
     if (trackedFuncRef == LUA_NOREF && con && con->connection)
     {
         auto found = Signals::TrackedConnectionsByConn.find(con->connection);
-        if (found != Signals::TrackedConnectionsByConn.end() &&
-            found->second.OwnerGlobal == L->global)
+        if (found != Signals::TrackedConnectionsByConn.end() && found->second.OwnerGlobal == L->global)
         {
             trackedFuncRef = found->second.FunctionRef;
             trackedThreadRef = found->second.ThreadRef;
@@ -3730,8 +3729,8 @@ void ResetLibraryState()
         for (const auto& entry : g_disabled_slot_funcs)
         {
             const DisabledSlotState& state = entry.second;
-            if (ownerGlobal && state.thread && state.noopFuncId > LUA_REFNIL &&
-                lua_thread_looks_alive(state.thread) && state.thread->global == ownerGlobal)
+            if (ownerGlobal && state.thread && state.noopFuncId > LUA_REFNIL && lua_thread_looks_alive(state.thread) &&
+                state.thread->global == ownerGlobal)
             {
                 foreignThreadRefs.emplace_back(state.thread, state.noopFuncId);
             }

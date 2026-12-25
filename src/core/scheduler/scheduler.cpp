@@ -1,6 +1,7 @@
 #include "core/scheduler/scheduler.hpp"
 
 #include "client/env/env.hpp"
+#include "client/env/hooks/hooks.hpp"
 #include "client/env/libs/actor/actor.hpp"
 #include "client/env/libs/closures/closures.hpp"
 #include "client/env/libs/drawing/drawing.hpp"
@@ -14,7 +15,6 @@
 #include "client/env/libs/reflection/reflection.hpp"
 #include "client/env/libs/signals/signals.hpp"
 #include "client/env/libs/websocket/websocket.hpp"
-#include "client/env/hooks/hooks.hpp"
 #include "client/env/yielding/yielding.hpp"
 #include "core/autoexec/autoexec.hpp"
 #include "core/diagnostics/health.hpp"
@@ -157,8 +157,7 @@ uintptr_t LookupScriptContextUncached(uintptr_t DataModel)
         ReportSchedulerError("ScriptContext lookup: job context is null");
         return 0;
     }
-    if (ContextDataModel != DataModel &&
-        ContextDataModel + ClientOffsets::DataModel::InstanceSubobject != DataModel)
+    if (ContextDataModel != DataModel && ContextDataModel + ClientOffsets::DataModel::InstanceSubobject != DataModel)
     {
         char Message[256]{};
         snprintf(Message, sizeof(Message),

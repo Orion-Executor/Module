@@ -312,7 +312,10 @@ struct ScopedLuaRef
     int ref = LUA_NOREF;
 
     ScopedLuaRef(lua_State* state, int value) : L(state), ref(value) {}
-    ~ScopedLuaRef() { reset(); }
+    ~ScopedLuaRef()
+    {
+        reset();
+    }
     ScopedLuaRef(const ScopedLuaRef&) = delete;
     ScopedLuaRef& operator=(const ScopedLuaRef&) = delete;
 
