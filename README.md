@@ -15,7 +15,7 @@
   <img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue">
 </p>
 
-> **Module version:** `1.6.5`
+> **Module version:** `1.6.6`
 > **Target client:** `0.751.0.7511605` (`version-52ce6b53b208434f supported`)
 > **Repository:** [Orion-Executor/Module](https://github.com/Orion-Executor/Module)
 
@@ -461,7 +461,7 @@ Override the toolset or version when needed:
 msbuild Orion.sln /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v145 /m /v:minimal
 
 # Custom version (default comes from src/core/module_info.hpp)
-msbuild Orion.sln /p:Configuration=Release /p:Platform=x64 /p:OrionVersion=1.6.5 /m /v:minimal
+msbuild Orion.sln /p:Configuration=Release /p:Platform=x64 /p:OrionVersion=1.6.6 /m /v:minimal
 ```
 
 `ORION_VERSION` in `src/core/module_info.hpp` is the single source of truth for the module version. `Orion.vcxproj` and `.github/workflows/release.yml` read it from there.

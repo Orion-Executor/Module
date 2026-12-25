@@ -161,7 +161,6 @@
     <ClCompile Include="src\renderer\graphics.cpp" />
     <ClCompile Include="src\renderer\ui\ui.cpp" />
     <ClCompile Include="src\renderer\ui\explorer_scan.cpp" />
-    <ClCompile Include="src\renderer\ui\monaco_host.cpp" />
     <ClCompile Include="third_party\cpr\src\*.cpp" />
     <ClCompile Include="third_party\imgui\addons\TextEditor.cpp" />
     <ClCompile Include="third_party\imgui\backends\imgui_impl_dx11.cpp" />
@@ -248,7 +247,6 @@
     <ClInclude Include="src\renderer\render_chain.hpp" />
     <ClInclude Include="src\renderer\ui\solar_icons.hpp" />
     <ClInclude Include="src\renderer\ui\explorer_scan.hpp" />
-    <ClInclude Include="src\renderer\ui\monaco_host.hpp" />
     <ClInclude Include="src\renderer\ui\ui.hpp" />
     <ClInclude Include="src\utils\utils.hpp" />
     <ClInclude Include="third_party\cpp-httplib\httplib.h" />

@@ -1199,6 +1199,15 @@ bool push_property_value_direct(lua_State* L, uintptr_t instance, uintptr_t prop
         lua_pushlstring(L, strResult.data(), strResult.size());
         return true;
     }
+    if (typeName == "binarystring" && prop_type == 30)
+    {
+        // Some binarystring descriptors (e.g. Fire.ValuesAndTimes) are
+        // serialization-only and are not valid members of the instance. The
+        // raw getter throws for them, and that throw commits tens of GB of
+        // process memory in Roblox before unwinding. Let the normal protected
+        // getter reject them instead.
+        return false;
+    }
     if (typeName == "string" || typeName == "binarystring" || typeName == "protectedstring" || prop_type == 6 ||
         prop_type == 30)
     {

@@ -15,6 +15,7 @@ inline HANDLE ConsoleInputHandle = INVALID_HANDLE_VALUE;
 inline HMENU ConsoleMenu = nullptr;
 inline bool ConsoleVisible = true;
 inline bool ConsoleTopmost = false;
+inline HWND PreviousForeground = nullptr;
 
 // Registration
 int rconsolecreate(lua_State* L);

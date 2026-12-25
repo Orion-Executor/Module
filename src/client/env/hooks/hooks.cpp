@@ -948,13 +948,17 @@ static bool SafeReadPtr(uintptr_t addr, uintptr_t& out)
 {
     if (!addr || addr < 0x10000)
         return false;
-    MEMORY_BASIC_INFORMATION mbi{};
-    if (VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof(mbi)) != sizeof(mbi))
+    // SEH-only read: VirtualQuery is a kernel transition and this runs for
+    // every element checked by the hidden-GUI filters in index/namecall hooks.
+    __try
+    {
+        out = *reinterpret_cast<const uintptr_t*>(addr);
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
         return false;
-    if ((mbi.State & MEM_COMMIT) == 0 || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0)
-        return false;
-    out = *reinterpret_cast<const uintptr_t*>(addr);
-    return true;
+    }
 }
 
 static uintptr_t InstancePtrFromValue(lua_State* L, int idx)
@@ -1248,7 +1252,15 @@ int index_hook(lua_State* L)
         const int res = original_index(L);
         if (res == 1)
         {
-            if (Shared::HiddenGuiPtr.load(std::memory_order_acquire) != 0 && IsHiddenGuiOrDescendant(L, -1))
+            // Fast path for normal game scripts: only filter the hidden GUI
+            // root itself here. Walking the parent chain (and touching every
+            // returned userdata) on every index call made the whole game drop
+            // to a few FPS once gethui() had created OrionHiddenGui. Children
+            // are still filtered by namecall/GetChildren/GetDescendants and
+            // PreloadAsync hooks, so game scripts never get a reference to the
+            // hidden GUI or its descendants.
+            const uintptr_t hiddenGui = Shared::HiddenGuiPtr.load(std::memory_order_acquire);
+            if (hiddenGui != 0 && InstancePtrFromValue(L, -1) == hiddenGui)
             {
                 lua_pop(L, 1);
                 lua_pushnil(L);

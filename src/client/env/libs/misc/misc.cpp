@@ -1,4 +1,4 @@
-#include "client/env/libs/misc/misc.hpp"
+﻿#include "client/env/libs/misc/misc.hpp"
 
 #include "client/env/env.hpp"
 #include "client/env/libs/closures/closures.hpp"
@@ -265,14 +265,31 @@ inline bool SafeWrite(uintptr_t addr, const void* in, size_t size)
         return false;
     }
 }
+// SEH-only read for scanning the flag registry: VirtualQuery is a kernel
+// transition and scanning ~37k nodes with it stalls the game thread for
+// seconds. Invalid nodes are rare and handled by the exception path.
+inline bool FastRead(uintptr_t addr, void* out, size_t size)
+{
+    if (!addr || !out || !size)
+        return false;
+    __try
+    {
+        memcpy(out, reinterpret_cast<void*>(addr), size);
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
 
 // MSVC std::string layout (x64): buf/ptr +16, size +24 capacity.
 inline bool ReadStdString(uintptr_t addr, std::string& out)
 {
     size_t size = 0, capacity = 0;
-    if (!SafeRead(addr + 16, &size, sizeof(size)))
+    if (!FastRead(addr + 16, &size, sizeof(size)))
         return false;
-    if (!SafeRead(addr + 24, &capacity, sizeof(capacity)))
+    if (!FastRead(addr + 24, &capacity, sizeof(capacity)))
         return false;
     if (size > 0x10000 || capacity > 0x10000 || size > capacity)
         return false;
@@ -280,17 +297,17 @@ inline bool ReadStdString(uintptr_t addr, std::string& out)
     // SSO: bytes live inline
     {
         char buffer[17] = {};
-        if (!SafeRead(addr, buffer, size ? size : 1))
+        if (!FastRead(addr, buffer, size ? size : 1))
             return false;
         buffer[size] = '\0';
         out.assign(buffer, size);
         return true;
     }
     uintptr_t ptr = 0;
-    if (!SafeRead(addr, &ptr, sizeof(ptr)) || !ptr)
+    if (!FastRead(addr, &ptr, sizeof(ptr)) || !ptr)
         return false;
     out.resize(size);
-    if (size && !SafeRead(ptr, out.data(), size))
+    if (size && !FastRead(ptr, out.data(), size))
         return false;
     return true;
 }
@@ -347,10 +364,10 @@ inline bool ReadNodeName(uintptr_t node, std::string& out)
         if (ReadStdString(nameAddr, out) && LooksLikeFlagName(out))
             return true;
         uintptr_t asCString = 0;
-        if (SafeRead(nameAddr, &asCString, sizeof(asCString)) && asCString)
+        if (FastRead(nameAddr, &asCString, sizeof(asCString)) && asCString)
         {
             char buffer[129] = {};
-            if (SafeRead(asCString, buffer, 128))
+            if (FastRead(asCString, buffer, 128))
             {
                 buffer[128] = '\0';
                 out.assign(buffer);
@@ -361,68 +378,6 @@ inline bool ReadNodeName(uintptr_t node, std::string& out)
     }
     return false;
 }
-inline uintptr_t FindFlagNodeExact(const std::string& name)
-{
-    uintptr_t head = 0;
-    uintptr_t headAddr = 0;
-    uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
-    if (!base)
-        return 0;
-    headAddr = ClientOffsets::Flags::Registry;
-    uintptr_t indirectRegistry = 0;
-    SafeRead(headAddr, &indirectRegistry, sizeof(indirectRegistry));
-    for (uintptr_t registry : {headAddr, indirectRegistry})
-    {
-        if (!registry || !SafeRead(registry + ClientOffsets::Flags::Reg::ListHead, &head, sizeof(head)) || !head)
-            continue;
-        uintptr_t node = 0;
-        if (!SafeRead(head + ClientOffsets::Flags::Reg::NodeNext, &node, sizeof(node)))
-            continue;
-        std::string nodeName;
-        for (size_t steps = 0; node && node != head && steps < ClientOffsets::Flags::Reg::MaxFlags; ++steps)
-        {
-            if (ReadNodeName(node, nodeName) && nodeName == name)
-                return node;
-            uintptr_t next = 0;
-            if (!SafeRead(node + ClientOffsets::Flags::Reg::NodeNext, &next, sizeof(next)))
-                break;
-            if (next == node)
-                break;
-            node = next;
-        }
-    }
-    return 0;
-}
-
-// The registry may be stored directly or behind its singleton pointer.
-// Callers sometimes pass prefixed names ("DFIntFoo") when the registry
-// stores the bare name ("Foo"), so fall back to stripping known prefixes.
-inline uintptr_t FindFlagNode(const std::string& name)
-{
-    if (uintptr_t exact = FindFlagNodeExact(name))
-        return exact;
-    static constexpr const char* kPrefixes[] = {"DFFlag",  "FFlag",  "DFInt", "FInt",    "DFString",
-                                                "FString", "SFFlag", "SFInt", "SFString"};
-    for (const char* prefix : kPrefixes)
-    {
-        const size_t len = strlen(prefix);
-        if (name.size() > len && name.compare(0, len, prefix) == 0)
-        {
-            if (uintptr_t stripped = FindFlagNodeExact(name.substr(len)))
-                return stripped;
-        }
-    }
-    return 0;
-}
-inline uintptr_t ValueAddr(uintptr_t node)
-{
-    uintptr_t entry = 0;
-    uintptr_t storage = 0;
-    if (!node || !SafeRead(node + ClientOffsets::Flags::Reg::NodeEntry, &entry, sizeof(entry)) || !entry ||
-        !SafeRead(entry + ClientOffsets::Flags::Reg::EntryStorage, &storage, sizeof(storage)))
-        return 0;
-    return storage;
-}
 enum class FlagKind
 {
     Unknown,
@@ -430,78 +385,139 @@ enum class FlagKind
     Integer,
     String
 };
-inline FlagKind GetFlagKind(uintptr_t node)
+struct FlagEntry
 {
-    uintptr_t entry = 0;
-    uintptr_t vtable = 0;
-    if (!SafeRead(node + ClientOffsets::Flags::Reg::NodeEntry, &entry, sizeof(entry)) || !entry ||
-        !SafeRead(entry, &vtable, sizeof(vtable)))
-        return FlagKind::Unknown;
-    if (vtable == ClientOffsets::Flags::ValueGetSetBoolVftable ||
-        vtable == ClientOffsets::Flags::ValueGetSetDynamicBoolVftable)
-        return FlagKind::Boolean;
-    if (vtable == ClientOffsets::Flags::ValueGetSetIntVftable ||
-        vtable == ClientOffsets::Flags::ValueGetSetDynamicIntVftable)
-        return FlagKind::Integer;
-    if (vtable == ClientOffsets::Flags::ValueGetSetStringVftable)
-        return FlagKind::String;
-    return FlagKind::Unknown;
+    uintptr_t Storage = 0;
+    FlagKind Kind = FlagKind::Unknown;
+};
+
+// Walk the client's FFlag registry once and cache name -> value storage.
+// The registry holds tens of thousands of nodes; scanning it on every
+// getfflag/setfflag call blocked the Lua thread for over ten seconds and
+// made unrelated debUNC tests time out.
+const std::unordered_map<std::string, FlagEntry>& FlagMap()
+{
+    static const auto* map = []()
+    {
+        auto* result = new std::unordered_map<std::string, FlagEntry>();
+        result->reserve(40000);
+        const uintptr_t headAddr = ClientOffsets::Flags::Registry;
+        uintptr_t indirectRegistry = 0;
+        FastRead(headAddr, &indirectRegistry, sizeof(indirectRegistry));
+        for (uintptr_t registry : {headAddr, indirectRegistry})
+        {
+            uintptr_t head = 0;
+            if (!registry || !FastRead(registry + ClientOffsets::Flags::Reg::ListHead, &head, sizeof(head)) || !head)
+                continue;
+            uintptr_t node = 0;
+            if (!FastRead(head + ClientOffsets::Flags::Reg::NodeNext, &node, sizeof(node)))
+                continue;
+            std::string nodeName;
+            for (size_t steps = 0; node && node != head && steps < ClientOffsets::Flags::Reg::MaxFlags; ++steps)
+            {
+                if (ReadNodeName(node, nodeName) && result->find(nodeName) == result->end())
+                {
+                    uintptr_t entry = 0;
+                    uintptr_t storage = 0;
+                    uintptr_t vtable = 0;
+                    if (FastRead(node + ClientOffsets::Flags::Reg::NodeEntry, &entry, sizeof(entry)) && entry &&
+                        FastRead(entry, &vtable, sizeof(vtable)) &&
+                        FastRead(entry + ClientOffsets::Flags::Reg::EntryStorage, &storage, sizeof(storage)) &&
+                        storage)
+                    {
+                        FlagKind kind = FlagKind::Unknown;
+                        if (vtable == ClientOffsets::Flags::ValueGetSetBoolVftable ||
+                            vtable == ClientOffsets::Flags::ValueGetSetDynamicBoolVftable)
+                            kind = FlagKind::Boolean;
+                        else if (vtable == ClientOffsets::Flags::ValueGetSetIntVftable ||
+                                 vtable == ClientOffsets::Flags::ValueGetSetDynamicIntVftable)
+                            kind = FlagKind::Integer;
+                        else if (vtable == ClientOffsets::Flags::ValueGetSetStringVftable)
+                            kind = FlagKind::String;
+                        result->emplace(nodeName, FlagEntry{storage, kind});
+                    }
+                }
+                uintptr_t next = 0;
+                if (!FastRead(node + ClientOffsets::Flags::Reg::NodeNext, &next, sizeof(next)) || next == node)
+                    break;
+                node = next;
+            }
+        }
+        return result;
+    }();
+    return *map;
+}
+
+// The registry may be stored directly or behind its singleton pointer.
+// Callers sometimes pass prefixed names ("DFIntFoo") when the registry
+// stores the bare name ("Foo"), so fall back to stripping known prefixes.
+inline bool FindFlagEntry(const std::string& name, FlagEntry& out)
+{
+    const auto& map = FlagMap();
+    auto it = map.find(name);
+    if (it != map.end())
+    {
+        out = it->second;
+        return out.Storage != 0 && out.Kind != FlagKind::Unknown;
+    }
+    static constexpr const char* kPrefixes[] = {"DFFlag",  "FFlag",  "DFInt", "FInt",    "DFString",
+                                                "FString", "SFFlag", "SFInt", "SFString"};
+    for (const char* prefix : kPrefixes)
+    {
+        const size_t len = strlen(prefix);
+        if (name.size() > len && name.compare(0, len, prefix) == 0)
+        {
+            it = map.find(name.substr(len));
+            if (it != map.end())
+            {
+                out = it->second;
+                return out.Storage != 0 && out.Kind != FlagKind::Unknown;
+            }
+        }
+    }
+    return false;
 }
 
 // Registry vtables identify storage types independently of name prefixes.
-inline bool ReadValueAsString(uintptr_t node, const std::string& name, std::string& out)
+inline bool ReadValueAsString(const FlagEntry& entry, std::string& out)
 {
-    const uintptr_t valueAddr = ValueAddr(node);
-    if (!valueAddr)
+    if (!entry.Storage)
         return false;
-    const FlagKind kind = GetFlagKind(node);
-    const bool boolFlag = kind == FlagKind::Boolean;
-    const bool intFlag = kind == FlagKind::Integer;
-
-    // std::string header can false-positive on small values
-    if (boolFlag)
+    if (entry.Kind == FlagKind::Boolean)
     {
         unsigned char b = 0;
-        if (SafeRead(valueAddr, &b, sizeof(b)))
+        if (FastRead(entry.Storage, &b, sizeof(b)))
         {
             out = b ? "true" : "false";
             return true;
         }
         return false;
     }
-    if (intFlag)
+    if (entry.Kind == FlagKind::Integer)
     {
         int32_t v = 0;
-        if (SafeRead(valueAddr, &v, sizeof(v)))
+        if (FastRead(entry.Storage, &v, sizeof(v)))
         {
             out = std::to_string(v);
             return true;
         }
         return false;
     }
-
-    // FString / string-form registry entries
-    if (kind == FlagKind::String && ReadStdString(valueAddr, out))
-        return true;
-    return false;
+    return entry.Kind == FlagKind::String && ReadStdString(entry.Storage, out);
 }
-inline bool WriteValueFromString(uintptr_t node, const std::string& name, const std::string& value)
+inline bool WriteValueFromString(const FlagEntry& entry, const std::string& value)
 {
-    const uintptr_t valueAddr = ValueAddr(node);
-    if (!valueAddr)
+    if (!entry.Storage)
         return false;
-    const FlagKind kind = GetFlagKind(node);
-    const bool boolFlag = kind == FlagKind::Boolean;
-    const bool intFlag = kind == FlagKind::Integer;
-    if (boolFlag)
+    if (entry.Kind == FlagKind::Boolean)
     {
         if (_stricmp(value.c_str(), "true") != 0 && _stricmp(value.c_str(), "false") != 0 && value != "0" &&
             value != "1")
             return false;
         unsigned char b = (_stricmp(value.c_str(), "true") == 0 || value == "1") ? 1 : 0;
-        return SafeWrite(valueAddr, &b, sizeof(b));
+        return SafeWrite(entry.Storage, &b, sizeof(b));
     }
-    if (intFlag)
+    if (entry.Kind == FlagKind::Integer)
     {
         char* end = nullptr;
         errno = 0;
@@ -510,11 +526,9 @@ inline bool WriteValueFromString(uintptr_t node, const std::string& name, const 
             parsed > INT32_MAX)
             return false;
         int32_t v32 = static_cast<int32_t>(parsed);
-        return SafeWrite(valueAddr, &v32, sizeof(v32));
+        return SafeWrite(entry.Storage, &v32, sizeof(v32));
     }
-
-    // FString / string-form entries: write through the existing
-    return kind == FlagKind::String && WriteStdString(valueAddr, value);
+    return entry.Kind == FlagKind::String && WriteStdString(entry.Storage, value);
 }
 
 } // namespace FFlagAccess
@@ -541,9 +555,9 @@ inline const DirectFFlag* FindDirectFFlag(const std::string& rawName)
         }
     }
     static const DirectFFlag kDirectFlags[] = {
-        {"S2PhysicsSenderRate", false, FFlagOffsets::FFlags::S2PhysicsSenderRate},
-        {"FallHeightToggle", true, FFlagOffsets::FFlags::FallHeightToggle},
-        {"TaskSchedulerTargetFps", false, FFlagOffsets::FFlags::TaskSchedulerTargetFps},
+        {"S2PhysicsSenderRate", false, FFlagOffsets::FFlags::FFlag_S2PhysicsSenderRate},
+        {"FallHeightToggle", true, FFlagOffsets::FFlags::FFlag_FallHeightToggle},
+        {"TaskSchedulerTargetFps", false, FFlagOffsets::FFlags::FFlag_TaskSchedulerTargetFps},
     };
     for (const auto& entry : kDirectFlags)
     {
@@ -558,117 +572,111 @@ int setfflag(lua_State* L)
 {
     const char* name = luaL_checkstring(L, 1);
     const char* value = lua_isboolean(L, 2) ? (lua_toboolean(L, 2) ? "true" : "false") : luaL_checkstring(L, 2);
-    const uintptr_t node = FFlagAccess::FindFlagNode(name);
-    if (!node || FFlagAccess::GetFlagKind(node) == FFlagAccess::FlagKind::Unknown)
+    FFlagAccess::FlagEntry entry{};
+    if (FFlagAccess::FindFlagEntry(name, entry))
     {
-        if (const auto* direct = FFlagAccess::FindDirectFFlag(name))
+        lua_pushboolean(L, FFlagAccess::WriteValueFromString(entry, value) ? 1 : 0);
+        return 1;
+    }
+    if (const auto* direct = FFlagAccess::FindDirectFFlag(name))
+    {
+        if (direct->isBool)
         {
-            if (direct->isBool)
-            {
-                if (_stricmp(value, "true") != 0 && _stricmp(value, "false") != 0 && strcmp(value, "0") != 0 &&
-                    strcmp(value, "1") != 0)
-                {
-                    lua_pushboolean(L, 0);
-                    return 1;
-                }
-                const unsigned char b = (_stricmp(value, "true") == 0 || strcmp(value, "1") == 0) ? 1 : 0;
-                lua_pushboolean(L, FFlagAccess::SafeWrite(direct->addr, &b, sizeof(b)) ? 1 : 0);
-                return 1;
-            }
-            char* end = nullptr;
-            errno = 0;
-            const long long parsed = _strtoi64(value, &end, 10);
-            if (errno == ERANGE || end == value || *end != '\0' || parsed < INT32_MIN || parsed > INT32_MAX)
+            if (_stricmp(value, "true") != 0 && _stricmp(value, "false") != 0 && strcmp(value, "0") != 0 &&
+                strcmp(value, "1") != 0)
             {
                 lua_pushboolean(L, 0);
                 return 1;
             }
-            const int32_t v32 = static_cast<int32_t>(parsed);
-            lua_pushboolean(L, FFlagAccess::SafeWrite(direct->addr, &v32, sizeof(v32)) ? 1 : 0);
+            const unsigned char b = (_stricmp(value, "true") == 0 || strcmp(value, "1") == 0) ? 1 : 0;
+            lua_pushboolean(L, FFlagAccess::SafeWrite(direct->addr, &b, sizeof(b)) ? 1 : 0);
             return 1;
         }
-        if (!node)
+        char* end = nullptr;
+        errno = 0;
+        const long long parsed = _strtoi64(value, &end, 10);
+        if (errno == ERANGE || end == value || *end != '\0' || parsed < INT32_MIN || parsed > INT32_MAX)
         {
             lua_pushboolean(L, 0);
             return 1;
         }
+        const int32_t v32 = static_cast<int32_t>(parsed);
+        lua_pushboolean(L, FFlagAccess::SafeWrite(direct->addr, &v32, sizeof(v32)) ? 1 : 0);
+        return 1;
     }
-    lua_pushboolean(L, FFlagAccess::WriteValueFromString(node, name, value) ? 1 : 0);
+    lua_pushboolean(L, 0);
     return 1;
 }
 int getfflag(lua_State* L)
 {
     const char* name = luaL_checkstring(L, 1);
-    const uintptr_t node = FFlagAccess::FindFlagNode(name);
-    if (!node || FFlagAccess::GetFlagKind(node) == FFlagAccess::FlagKind::Unknown)
+    FFlagAccess::FlagEntry entry{};
+    if (FFlagAccess::FindFlagEntry(name, entry))
     {
-        if (const auto* direct = FFlagAccess::FindDirectFFlag(name))
-        {
-            if (direct->isBool)
-            {
-                unsigned char b = 0;
-                if (!FFlagAccess::SafeRead(direct->addr, &b, sizeof(b)))
-                {
-                    lua_pushnil(L);
-                    return 1;
-                }
-                lua_pushstring(L, b ? "true" : "false");
-                return 1;
-            }
-            int32_t v32 = 0;
-            if (!FFlagAccess::SafeRead(direct->addr, &v32, sizeof(v32)))
-            {
-                lua_pushnil(L);
-                return 1;
-            }
-            const std::string out = std::to_string(v32);
-            lua_pushlstring(L, out.data(), out.size());
-            return 1;
-        }
-        if (!node)
+        std::string value;
+        if (!FFlagAccess::ReadValueAsString(entry, value))
         {
             lua_pushnil(L);
             return 1;
         }
-    }
-    std::string value;
-    if (!FFlagAccess::ReadValueAsString(node, name, value))
-    {
-        lua_pushnil(L);
+        lua_pushlstring(L, value.data(), value.size());
         return 1;
     }
-    lua_pushlstring(L, value.data(), value.size());
+    if (const auto* direct = FFlagAccess::FindDirectFFlag(name))
+    {
+        if (direct->isBool)
+        {
+            unsigned char b = 0;
+            if (!FFlagAccess::SafeRead(direct->addr, &b, sizeof(b)))
+            {
+                lua_pushnil(L);
+                return 1;
+            }
+            lua_pushstring(L, b ? "true" : "false");
+            return 1;
+        }
+        int32_t v32 = 0;
+        if (!FFlagAccess::SafeRead(direct->addr, &v32, sizeof(v32)))
+        {
+            lua_pushnil(L);
+            return 1;
+        }
+        const std::string out = std::to_string(v32);
+        lua_pushlstring(L, out.data(), out.size());
+        return 1;
+    }
+    lua_pushnil(L);
     return 1;
 }
 int getfflagtype(lua_State* L)
 {
     const char* name = luaL_checkstring(L, 1);
-    const uintptr_t node = FFlagAccess::FindFlagNode(name);
-    if (!node || FFlagAccess::GetFlagKind(node) == FFlagAccess::FlagKind::Unknown)
+    FFlagAccess::FlagEntry entry{};
+    if (FFlagAccess::FindFlagEntry(name, entry))
     {
-        if (const auto* direct = FFlagAccess::FindDirectFFlag(name))
+        switch (entry.Kind)
         {
-            lua_pushstring(L, direct->isBool ? "bool" : "int");
+        case FFlagAccess::FlagKind::Boolean:
+            lua_pushstring(L, "bool");
+            return 1;
+        case FFlagAccess::FlagKind::Integer:
+            lua_pushstring(L, "int");
+            return 1;
+        case FFlagAccess::FlagKind::String:
+            lua_pushstring(L, "string");
+            return 1;
+        default:
+            lua_pushstring(L, "unknown");
             return 1;
         }
-        lua_pushstring(L, "unknown");
-        return 1;
     }
-    switch (FFlagAccess::GetFlagKind(node))
+    if (const auto* direct = FFlagAccess::FindDirectFFlag(name))
     {
-    case FFlagAccess::FlagKind::Boolean:
-        lua_pushstring(L, "bool");
-        return 1;
-    case FFlagAccess::FlagKind::Integer:
-        lua_pushstring(L, "int");
-        return 1;
-    case FFlagAccess::FlagKind::String:
-        lua_pushstring(L, "string");
-        return 1;
-    default:
-        lua_pushstring(L, "unknown");
+        lua_pushstring(L, direct->isBool ? "bool" : "int");
         return 1;
     }
+    lua_pushstring(L, "unknown");
+    return 1;
 }
 int getexecutorversion(lua_State* L)
 {

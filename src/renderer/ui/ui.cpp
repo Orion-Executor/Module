@@ -22,7 +22,6 @@
 #include "renderer/graphics.hpp"
 #include "renderer/ui/blaze_theme.hpp"
 #include "renderer/ui/explorer_scan.hpp"
-#include "renderer/ui/monaco_host.hpp"
 
 #include <Windows.h>
 
@@ -1064,13 +1063,6 @@ void module::core::graphics::ui::c_ui::close_tab(int index)
         active_tab = (int)editor_tabs.size() - 1;
     if (active_tab < 0)
         active_tab = 0;
-    // Force Monaco to re-sync to the newly active tab's buffer.
-    {
-        std::string sync = editor_tabs[active_tab].editor.GetText();
-        if (!sync.empty() && sync.back() == '\n')
-            sync.pop_back();
-        monaco::PushText(sync);
-    }
     save_editor_tabs_now();
 }
 
@@ -1349,7 +1341,6 @@ void module::core::graphics::ui::c_ui::apply_blaze_style()
     c[ImGuiCol_DockingEmptyBg] = ImVec4(0, 0, 0, 0);
     c[ImGuiCol_NavHighlight] = col(d.accent);
     c[ImGuiCol_ModalWindowDimBg] = ImVec4(8.0f / 255.0f, 8.0f / 255.0f, 12.0f / 255.0f, 0.52f);
-    module::core::graphics::ui::monaco::SetTheme(blaze::monaco_theme_json());
 }
 
 void module::core::graphics::ui::c_ui::initialize()
@@ -7399,9 +7390,6 @@ void module::core::graphics::ui::c_ui::draw()
                                   can_run) &&
                         can_run)
                     {
-                        std::string incoming;
-                        if (monaco::Ready() && monaco::PollText(incoming))
-                            editor_tabs[active_tab].editor.SetText(incoming);
                         execute_script(editor_tabs[active_tab].editor.GetText());
                     }
                     SetCursorScreenPos(ImVec2(x_open, ib_y));
@@ -7823,9 +7811,6 @@ void module::core::graphics::ui::c_ui::draw()
                     ImDrawList* mdl = GetWindowDrawList();
                     const ImVec2 m_org = GetWindowPos();
 
-                    if (active_view != 0)
-                        monaco::SetEditorRect(false, 0, 0, 0, 0);
-
                     if (active_view == 0)
                     {
                         game_console_poll_async();
@@ -7915,61 +7900,23 @@ void module::core::graphics::ui::c_ui::draw()
                         mdl->AddRectFilled(ed_min, ed_max, kGlassEditor, ed_round);
                         mdl->AddRect(ed_min, ed_max, IM_COL32(255, 255, 255, 15), ed_round, 0, 1.0f);
 
-                        const float ed_pad = 1.0f * scale;
+                        const float ed_pad = 8.0f * scale;
                         const ImVec2 ed_pos(ed_min.x + ed_pad, ed_min.y + ed_pad);
-                        const ImVec2 ed_size(ed_max.x - ed_min.x - ed_pad * 2.0f, ed_max.y - ed_min.y - ed_pad * 2.0f);
+                        const ImVec2 ed_size(ImMax(80.0f * scale, ed_max.x - ed_min.x - ed_pad * 2.0f),
+                                             ImMax(60.0f * scale, ed_max.y - ed_min.y - ed_pad * 2.0f));
 
-                        monaco::EnsureStarted();
-                        const bool editor_popup_open =
-                            g_blaze_popup_frame == GetFrameCount() ||
-                            ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
-                        if (ui_panel_shown() && can_run && monaco::Ready() && !editor_popup_open)
+                        if (ui_panel_shown() && can_run)
                         {
-                            static int s_last_synced_tab = -1;
-                            static bool s_needs_monaco_push = true;
-                            static uint64_t s_last_synced_tab_count = 0;
-
-                            // Monaco owns the view; the TextEditor keeps the buffer
-                            // so every caller of GetText() keeps working.
-                            std::string incoming;
-                            if (monaco::PollText(incoming))
-                            {
-                                editor_tabs[active_tab].editor.SetText(incoming);
+                            SetCursorScreenPos(ed_pos);
+                            ImFont* mono = blaze_mono_font();
+                            if (mono)
+                                PushFont(mono);
+                            editor_tabs[active_tab].editor.Render("##main_editor", ed_size, false);
+                            if (mono)
+                                PopFont();
+                            if (editor_tabs[active_tab].editor.IsTextChanged())
                                 mark_tabs_dirty();
-                                s_last_synced_tab = active_tab;
-                                s_last_synced_tab_count = editor_tabs.size();
-                                s_needs_monaco_push = false;
-                            }
-                            if (s_last_synced_tab != active_tab || s_last_synced_tab_count != editor_tabs.size() ||
-                                s_needs_monaco_push || editor_tabs[active_tab].editor.IsTextChanged())
-                            {
-                                // TextEditor::GetText() returns the lines joined by '\n'
-                                // plus one extra trailing '\n'; strip exactly one so
-                                // Monaco does not gain a blank line every round-trip.
-                                std::string outgoing = editor_tabs[active_tab].editor.GetText();
-                                if (!outgoing.empty() && outgoing.back() == '\n')
-                                    outgoing.pop_back();
-                                monaco::PushText(outgoing);
-                                s_last_synced_tab = active_tab;
-                                s_last_synced_tab_count = editor_tabs.size();
-                                s_needs_monaco_push = false;
-                            }
-                            monaco::SetEditorRect(true, static_cast<int>(ed_pos.x), static_cast<int>(ed_pos.y),
-                                                  static_cast<int>(ed_size.x), static_cast<int>(ed_size.y));
-                            if (IsMouseHoveringRect(ed_pos, ImVec2(ed_pos.x + ed_size.x, ed_pos.y + ed_size.y)))
-                                SetMouseCursor(ImGuiMouseCursor_TextInput);
                             maybe_autosave_editor_tabs();
-                        }
-                        else
-                        {
-                            monaco::SetEditorRect(false, 0, 0, 0, 0);
-                            if (ui_panel_shown() && can_run && !editor_popup_open)
-                            {
-                                ImFont* mf = blaze_mono_font();
-                                const float lsz = 14.0f * scale;
-                                mdl->AddText(mf, lsz, ImVec2(ed_pos.x + 16.0f * scale, ed_pos.y + 14.0f * scale),
-                                             kTextMuted, "Loading editor...");
-                            }
                         }
 
                         // ── OUTPUT panel (game console) ──

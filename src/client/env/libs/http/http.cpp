@@ -226,6 +226,70 @@ module::core::environment::parsed_url_t module::core::environment::c_http::parse
     return p;
 }
 
+namespace
+{
+std::string ResolveRedirectUrl(const module::core::environment::parsed_url_t& base, const std::string& location)
+{
+    if (location.empty())
+        return {};
+
+    const size_t begin = location.find_first_not_of(" \t\r\n");
+    if (begin == std::string::npos)
+        return {};
+    const size_t end = location.find_last_not_of(" \t\r\n");
+    const std::string target = location.substr(begin, end - begin + 1);
+
+    const auto has_prefix = [&](const char* prefix)
+    {
+        const size_t len = strlen(prefix);
+        return target.size() >= len && _strnicmp(target.c_str(), prefix, len) == 0;
+    };
+    if (has_prefix("http://") || has_prefix("https://"))
+        return target;
+
+    std::string origin = base.scheme + ("://") + base.host;
+    const bool default_port = (base.scheme == ("https") && base.port == 443) ||
+                              (base.scheme == ("http") && base.port == 80);
+    if (!default_port)
+        origin += (":") + std::to_string(base.port);
+
+    if (target.size() >= 2 && target[0] == '/' && target[1] == '/')
+        return base.scheme + (":") + target;
+    if (target[0] == '/')
+        return origin + target;
+
+    std::string path = base.path;
+    const size_t cut = path.find_first_of("?#");
+    if (cut != std::string::npos)
+        path.resize(cut);
+    const size_t slash = path.rfind('/');
+    const std::string dir = slash == std::string::npos ? ("/") : path.substr(0, slash + 1);
+    return origin + dir + target;
+}
+
+void StripSensitiveHeadersOnCrossOrigin(httplib::Headers& headers)
+{
+    for (auto it = headers.begin(); it != headers.end();)
+    {
+        const char* key = it->first.c_str();
+        if (_stricmp(key, "Authorization") == 0 || _stricmp(key, "Proxy-Authorization") == 0 ||
+            _stricmp(key, "Cookie") == 0 || _stricmp(key, "Exploit-Guid") == 0 ||
+            _stricmp(key, "Fingerprint") == 0 || _stricmp(key, "Seliware-Fingerprint") == 0 ||
+            _stricmp(key, "Seliware-User-Identifier") == 0)
+            it = headers.erase(it);
+        else
+            ++it;
+    }
+}
+
+std::string LowerAscii(std::string text)
+{
+    std::transform(text.begin(), text.end(), text.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return text;
+}
+} // namespace
+
 module::core::environment::http_result_t module::core::environment::c_http::do_request(request_method_t method,
                                                                                        const std::string& url,
                                                                                        const httplib::Headers& headers,
@@ -234,97 +298,173 @@ module::core::environment::http_result_t module::core::environment::c_http::do_r
 {
     http_result_t result{};
 
-    parsed_url_t p = parse_url(url);
-    if (p.host.empty())
-    {
-        result.error = ("invalid url");
-        return result;
-    }
-
-    std::string scheme_host = p.scheme + ("://") + p.host + (":") + std::to_string(p.port);
-    std::string ct = content_type.empty() ? ("application/octet-stream") : content_type;
+    constexpr int kMaxRedirects = 8;
+    std::string current_url = url;
+    request_method_t current_method = method;
+    std::string current_body = body;
+    std::string current_content_type = content_type;
+    httplib::Headers current_headers = headers;
 
     const auto startTime = std::chrono::steady_clock::now();
     try
     {
-        httplib::Headers reqHeaders = headers;
-        bool hasAcceptEncoding = false;
-        for (const auto& h : reqHeaders)
+        for (int redirect = 0;; ++redirect)
         {
-            if (_stricmp(h.first.c_str(), "Accept-Encoding") == 0)
+            parsed_url_t p = parse_url(current_url);
+            if (p.host.empty())
             {
-                hasAcceptEncoding = true;
-                break;
+                result.success = false;
+                result.error = ("invalid url");
+                return result;
             }
-        }
-        if (!hasAcceptEncoding)
-            reqHeaders.insert({"Accept-Encoding", "gzip"});
-
-        const bool isHttps = (p.scheme == ("https"));
-        auto sendOnce = [&](httplib::Client& cli) -> httplib::Result
-        {
-            switch (method)
+            if (p.scheme != ("http") && p.scheme != ("https"))
             {
-            case H_GET:
-                return cli.Get(p.path, reqHeaders);
-            case H_HEAD:
-                return cli.Head(p.path, reqHeaders);
-            case H_POST:
-                return cli.Post(p.path, reqHeaders, body, ct.c_str());
-            case H_PUT:
-                return cli.Put(p.path, reqHeaders, body, ct.c_str());
-            case H_DELETE:
-                return cli.Delete(p.path, reqHeaders, body, ct.c_str());
-            case H_OPTIONS:
-                return cli.Options(p.path, reqHeaders);
-            case H_PATCH:
-                return cli.Patch(p.path, reqHeaders, body, ct.c_str());
-            default:
-                return httplib::Result{};
+                result.success = false;
+                result.error = ("invalid protocol");
+                return result;
             }
-        };
+            if (is_url_blocked(current_url))
+            {
+                result.success = false;
+                result.error = ("url is blocked");
+                return result;
+            }
 
-        bool reused = false;
-        auto cli = AcquireHttpClient(scheme_host, isHttps, reused);
-        httplib::Result res = sendOnce(*cli);
+            std::string scheme_host = p.scheme + ("://") + p.host + (":") + std::to_string(p.port);
+            std::string ct = current_content_type.empty() ? ("application/octet-stream") : current_content_type;
 
-        // If a pooled keep-alive socket was closed by the remote server, retry once on a fresh connection.
-        if (!res && reused)
-        {
-            cli.reset();
-            bool freshReused = false;
-            cli = AcquireHttpClient(scheme_host, isHttps, freshReused);
-            res = sendOnce(*cli);
-        }
+            httplib::Headers reqHeaders = current_headers;
+            bool hasAcceptEncoding = false;
+            for (const auto& h : reqHeaders)
+            {
+                if (_stricmp(h.first.c_str(), "Accept-Encoding") == 0)
+                {
+                    hasAcceptEncoding = true;
+                    break;
+                }
+            }
+            if (!hasAcceptEncoding)
+                reqHeaders.insert({"Accept-Encoding", "gzip"});
 
-        if (!res)
-        {
-            result.error = ("request failed: ") + httplib::to_string(res.error());
-            return result;
-        }
+            const bool isHttps = (p.scheme == ("https"));
+            auto sendOnce = [&](httplib::Client& cli) -> httplib::Result
+            {
+                switch (current_method)
+                {
+                case H_GET:
+                    return cli.Get(p.path, reqHeaders);
+                case H_HEAD:
+                    return cli.Head(p.path, reqHeaders);
+                case H_POST:
+                    return cli.Post(p.path, reqHeaders, current_body, ct.c_str());
+                case H_PUT:
+                    return cli.Put(p.path, reqHeaders, current_body, ct.c_str());
+                case H_DELETE:
+                    return cli.Delete(p.path, reqHeaders, current_body, ct.c_str());
+                case H_OPTIONS:
+                    return cli.Options(p.path, reqHeaders);
+                case H_PATCH:
+                    return cli.Patch(p.path, reqHeaders, current_body, ct.c_str());
+                default:
+                    return httplib::Result{};
+                }
+            };
 
-        result.success = true;
-        result.status_code = res->status;
-        result.body = res->body;
-        result.headers = res->headers;
+            bool reused = false;
+            auto cli = AcquireHttpClient(scheme_host, isHttps, reused);
+            httplib::Result res = sendOnce(*cli);
 
-        ReleaseHttpClient(scheme_host, std::move(cli));
+            // If a pooled keep-alive socket was closed by the remote server, retry once on a fresh connection.
+            if (!res && reused)
+            {
+                cli.reset();
+                bool freshReused = false;
+                cli = AcquireHttpClient(scheme_host, isHttps, freshReused);
+                res = sendOnce(*cli);
+            }
 
-        // Servers may gzip the body; decode it so scripts see plain text.
-        const bool gzipEncoded = res->get_header_value("Content-Encoding") == "gzip";
-        if (gzipEncoded || Gzip::LooksGzipped(result.body))
-        {
-            std::string decoded;
-            if (Gzip::Decompress(result.body, decoded))
-                result.body = std::move(decoded);
+            if (!res)
+            {
+                result.success = false;
+                result.error = ("request failed: ") + httplib::to_string(res.error());
+                return result;
+            }
+
+            const int status = res->status;
+            const std::string location = res->get_header_value("Location");
+
+            result.success = true;
+            result.status_code = status;
+            result.body = res->body;
+            result.headers = res->headers;
+
+            ReleaseHttpClient(scheme_host, std::move(cli));
+
+            // Follow redirects manually so every hop (including the redirect
+            // target) goes through the protocol and blocked-domain checks.
+            const bool is_redirect =
+                status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+            if (is_redirect && !location.empty())
+            {
+                if (redirect >= kMaxRedirects)
+                {
+                    result.success = false;
+                    result.error = ("too many redirects");
+                    return result;
+                }
+
+                const std::string next_url = ResolveRedirectUrl(p, location);
+                const parsed_url_t next = parse_url(next_url);
+                if (next.host.empty() || (next.scheme != ("http") && next.scheme != ("https")))
+                {
+                    result.success = false;
+                    result.error = ("invalid redirect url");
+                    return result;
+                }
+                if (is_url_blocked(next_url))
+                {
+                    result.success = false;
+                    result.error = ("url is blocked");
+                    return result;
+                }
+
+                const bool cross_origin = LowerAscii(next.host) != LowerAscii(p.host) || next.port != p.port ||
+                                          next.scheme != p.scheme;
+                if (cross_origin)
+                    StripSensitiveHeadersOnCrossOrigin(current_headers);
+
+                const bool switch_to_get =
+                    status == 303 || ((status == 301 || status == 302) && current_method == H_POST);
+                if (switch_to_get)
+                {
+                    current_method = H_GET;
+                    current_body.clear();
+                    current_content_type.clear();
+                }
+
+                current_url = next_url;
+                continue;
+            }
+
+            // Servers may gzip the body; decode it so scripts see plain text.
+            const bool gzipEncoded = res->get_header_value("Content-Encoding") == "gzip";
+            if (gzipEncoded || Gzip::LooksGzipped(result.body))
+            {
+                std::string decoded;
+                if (Gzip::Decompress(result.body, decoded))
+                    result.body = std::move(decoded);
+            }
+            break;
         }
     }
     catch (const std::exception& ex)
     {
+        result.success = false;
         result.error = std::string(("request failed: ")) + ex.what();
     }
     catch (...)
     {
+        result.success = false;
         result.error = ("request failed: unknown exception");
     }
 

@@ -12,6 +12,8 @@
 #include "utils/utils.hpp"
 
 #include <cstring>
+#include <string>
+#include <unordered_map>
 
 // Global EnvironmentAPI instance
 EnvironmentAPI _g_Environment;
@@ -244,6 +246,24 @@ bool SafeReadFlag(uintptr_t Address, void* Out, size_t Size)
         return false;
     }
 }
+
+// Hot-path variant for walking the FFlag registry: VirtualQuery is a kernel
+// transition and doing it several times per node across ~37k nodes stalled
+// the game thread for ~17 seconds. SEH handles the rare bad pointer instead.
+bool FastReadFlag(uintptr_t Address, void* Out, size_t Size)
+{
+    if (!Address || !Out || !Size)
+        return false;
+    __try
+    {
+        memcpy(Out, reinterpret_cast<void*>(Address), Size);
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
 // The registry stores each flag name as an MSVC std::string at NodeKey.
 bool ReadFlagKey(uintptr_t Node, char* Out, size_t OutSize)
 {
@@ -252,65 +272,94 @@ bool ReadFlagKey(uintptr_t Node, char* Out, size_t OutSize)
     const uintptr_t Key = Node + ClientOffsets::Flags::Reg::NodeKey;
     size_t Size = 0;
     size_t Capacity = 0;
-    if (!SafeReadFlag(Key + 16, &Size, sizeof(Size)) || !SafeReadFlag(Key + 24, &Capacity, sizeof(Capacity)))
+    if (!FastReadFlag(Key + 16, &Size, sizeof(Size)) || !FastReadFlag(Key + 24, &Capacity, sizeof(Capacity)))
         return false;
     if (Size == 0 || Size >= OutSize || Size > 0x10000 || Capacity > 0x10000 || Size > Capacity)
         return false;
     uintptr_t Data = Key;
-    if (Capacity >= 16 && (!SafeReadFlag(Key, &Data, sizeof(Data)) || !Data))
+    if (Capacity >= 16 && (!FastReadFlag(Key, &Data, sizeof(Data)) || !Data))
         return false;
-    if (!SafeReadFlag(Data, Out, Size))
+    if (!FastReadFlag(Data, Out, Size))
         return false;
     Out[Size] = '\0';
     return true;
 }
-// Walks the client's FFlag registry (the same structure getfflag reads) and
-// resolves a flag name to the address of its value storage.
+struct ClientFlagLocation
+{
+    uintptr_t Storage;
+    ClientFlagKind Kind;
+};
+
+// The client FFlag registry holds tens of thousands of nodes. Walking it from
+// scratch for every lookup froze the game for ~30 seconds during environment
+// startup (18 flags x ~37k nodes, each read validated through VirtualQuery).
+// Walk it once and cache name -> value storage instead.
+const std::unordered_map<std::string, ClientFlagLocation>& ClientFlagMap()
+{
+    static const auto* map = []()
+    {
+        auto* result = new std::unordered_map<std::string, ClientFlagLocation>();
+        result->reserve(40000);
+
+        uintptr_t IndirectRegistry = 0;
+        FastReadFlag(ClientOffsets::Flags::Registry, &IndirectRegistry, sizeof(IndirectRegistry));
+        const uintptr_t Registries[2] = {ClientOffsets::Flags::Registry, IndirectRegistry};
+        for (uintptr_t Registry : Registries)
+        {
+            uintptr_t Head = 0;
+            if (!Registry ||
+                !FastReadFlag(Registry + ClientOffsets::Flags::Reg::ListHead, &Head, sizeof(Head)) || !Head)
+                continue;
+            uintptr_t Node = 0;
+            if (!FastReadFlag(Head + ClientOffsets::Flags::Reg::NodeNext, &Node, sizeof(Node)))
+                continue;
+            for (size_t Step = 0; Node && Node != Head && Step < ClientOffsets::Flags::Reg::MaxFlags; ++Step)
+            {
+                char Key[128]{};
+                if (ReadFlagKey(Node, Key, sizeof(Key)))
+                {
+                    uintptr_t Entry = 0;
+                    uintptr_t Storage = 0;
+                    uintptr_t Vtable = 0;
+                    if (FastReadFlag(Node + ClientOffsets::Flags::Reg::NodeEntry, &Entry, sizeof(Entry)) && Entry &&
+                        FastReadFlag(Entry, &Vtable, sizeof(Vtable)) &&
+                        FastReadFlag(Entry + ClientOffsets::Flags::Reg::EntryStorage, &Storage, sizeof(Storage)) &&
+                        Storage)
+                    {
+                        ClientFlagKind Kind = ClientFlagKind::Unknown;
+                        if (Vtable == ClientOffsets::Flags::ValueGetSetBoolVftable ||
+                            Vtable == ClientOffsets::Flags::ValueGetSetDynamicBoolVftable)
+                            Kind = ClientFlagKind::Boolean;
+                        else if (Vtable == ClientOffsets::Flags::ValueGetSetIntVftable ||
+                                 Vtable == ClientOffsets::Flags::ValueGetSetDynamicIntVftable)
+                            Kind = ClientFlagKind::Integer;
+                        if (result->find(Key) == result->end())
+                            result->emplace(Key, ClientFlagLocation{Storage, Kind});
+                    }
+                }
+                uintptr_t Next = 0;
+                if (!FastReadFlag(Node + ClientOffsets::Flags::Reg::NodeNext, &Next, sizeof(Next)) || Next == Node)
+                    break;
+                Node = Next;
+            }
+        }
+        return result;
+    }();
+    return *map;
+}
+
+// Resolves a client FFlag name to the address of its value storage.
 uintptr_t FindClientFlagStorage(const char* Name, ClientFlagKind& Kind)
 {
     Kind = ClientFlagKind::Unknown;
-    const size_t NameLength = strlen(Name);
-    uintptr_t IndirectRegistry = 0;
-    SafeReadFlag(ClientOffsets::Flags::Registry, &IndirectRegistry, sizeof(IndirectRegistry));
-    const uintptr_t Registries[2] = {ClientOffsets::Flags::Registry, IndirectRegistry};
-    for (uintptr_t Registry : Registries)
-    {
-        uintptr_t Head = 0;
-        if (!Registry || !SafeReadFlag(Registry + ClientOffsets::Flags::Reg::ListHead, &Head, sizeof(Head)) || !Head)
-            continue;
-        uintptr_t Node = 0;
-        if (!SafeReadFlag(Head + ClientOffsets::Flags::Reg::NodeNext, &Node, sizeof(Node)))
-            continue;
-        for (size_t Step = 0; Node && Node != Head && Step < ClientOffsets::Flags::Reg::MaxFlags; ++Step)
-        {
-            char Key[128]{};
-            if (ReadFlagKey(Node, Key, sizeof(Key)) && strncmp(Key, Name, NameLength + 1) == 0)
-            {
-                uintptr_t Entry = 0;
-                uintptr_t Storage = 0;
-                uintptr_t Vtable = 0;
-                if (!SafeReadFlag(Node + ClientOffsets::Flags::Reg::NodeEntry, &Entry, sizeof(Entry)) || !Entry)
-                    return 0;
-                if (!SafeReadFlag(Entry, &Vtable, sizeof(Vtable)))
-                    return 0;
-                if (!SafeReadFlag(Entry + ClientOffsets::Flags::Reg::EntryStorage, &Storage, sizeof(Storage)) ||
-                    !Storage)
-                    return 0;
-                if (Vtable == ClientOffsets::Flags::ValueGetSetBoolVftable ||
-                    Vtable == ClientOffsets::Flags::ValueGetSetDynamicBoolVftable)
-                    Kind = ClientFlagKind::Boolean;
-                else if (Vtable == ClientOffsets::Flags::ValueGetSetIntVftable ||
-                         Vtable == ClientOffsets::Flags::ValueGetSetDynamicIntVftable)
-                    Kind = ClientFlagKind::Integer;
-                return Storage;
-            }
-            uintptr_t Next = 0;
-            if (!SafeReadFlag(Node + ClientOffsets::Flags::Reg::NodeNext, &Next, sizeof(Next)) || Next == Node)
-                break;
-            Node = Next;
-        }
-    }
-    return 0;
+    if (!Name)
+        return 0;
+    const auto& map = ClientFlagMap();
+    const auto it = map.find(Name);
+    if (it == map.end())
+        return 0;
+    Kind = it->second.Kind;
+    return it->second.Storage;
 }
 } // namespace
 // Direct flag storage in the client image. The registry scan below cannot
@@ -318,22 +367,23 @@ uintptr_t FindClientFlagStorage(const char* Name, ClientFlagKind& Kind)
 // critical ones are read from their storage bytes instead.
 namespace LuauClientFlags
 {
-// 0.751.0.7511602 (version-c1f9d027352b4852) Luau fast-flag storage bytes.
+// 0.751.0.7511605 (version-52ce6b53b208434f) Luau fast-flag storage bytes.
 // In this build each flag value sits at the start of its record with the name
-// pointer at +0x8 (the previous 0.751 build's storage addresses were 0x10
-// lower). SaltedInterningTable is enabled in the client; the module's string
-// code must use the same salted string-table path or name lookups against
-// client-created tables (globals such as task/game) fail nondeterministically.
+// pointer at +0x8. The registry lookup above is preferred; these addresses are
+// only a fallback when a flag is missing from the registry.
+// SaltedInterningTable is enabled in the client; the module's string code must
+// use the same salted string-table path or name lookups against client-created
+// tables (globals such as task/game) fail nondeterministically.
 // IsYieldableSimplify / LoadExplicitGcDisable are not exposed by the 0.751
 // dumps; keep them at their compile defaults instead of reading stale 0.750
 // addresses.
-static uintptr_t SaltedInterningTable = REBASE(0x872A970);
-static uintptr_t BufferCage = REBASE(0x8729B00);
+static uintptr_t SaltedInterningTable = REBASE(0x872A9C0);
+static uintptr_t BufferCage = REBASE(0x8729B30);
 static uintptr_t IsYieldableSimplify = 0;
 static uintptr_t LoadExplicitGcDisable = 0;
-static uintptr_t GcTraceUdata = REBASE(0x8729B60);
-static uintptr_t RuntimeFeedback = REBASE(0x8729B40);
-static uintptr_t GcHeapShrinkFix = REBASE(0x8729B20);
+static uintptr_t GcTraceUdata = REBASE(0x8729B90);
+static uintptr_t RuntimeFeedback = REBASE(0x8729B70);
+static uintptr_t GcHeapShrinkFix = REBASE(0x8729B50);
 } // namespace LuauClientFlags
 
 static bool ReadLuauClientFlag(uintptr_t Address)
@@ -660,8 +710,8 @@ static void RegisterSnakeCaseAliases(lua_State* L)
         {"replace_closure", "replaceclosure"},
         {"restore_closure", "restorefunction"},
         {"replicate_signal", "replicatesignal"},
-        {"restore_func", "restorefunc"},
         {"restore_signal", "restoresignal"},
+        {"restore_func", "restorefunc"},
         {"restore_function", "restorefunction"},
         {"save_instance", "saveinstance"},
         {"save_place", "saveinstance"},

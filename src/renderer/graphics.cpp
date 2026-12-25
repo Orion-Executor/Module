@@ -8,7 +8,6 @@
 #include "core/scheduler/scheduler.hpp"
 #include "renderer/render_chain.hpp"
 #include "renderer/ui/blaze_theme.hpp"
-#include "renderer/ui/monaco_host.hpp"
 #include "renderer/ui/poppins_fonts.hpp"
 #include "renderer/ui/ui.hpp"
 
@@ -1665,16 +1664,6 @@ void module::core::graphics::c_graphics::set_ui_visible(bool visible)
 
 LRESULT CALLBACK module::core::graphics::c_graphics::hk_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
-    if (msg == WM_MOUSEACTIVATE && ui_shown())
-    {
-        POINT cursor{};
-        if (GetCursorPos(&cursor) && module::core::graphics::ui::monaco::ContainsScreenPoint(cursor))
-            return MA_NOACTIVATE;
-    }
-
-    if (msg == WM_MOVE || msg == WM_WINDOWPOSCHANGED || msg == WM_SIZE || msg == WM_DPICHANGED)
-        module::core::graphics::ui::monaco::NotifyGameWindowChanged(hwnd);
-
     if (msg == WM_KEYDOWN)
     {
         if (capturing_toggle_key.load(std::memory_order_acquire))
@@ -1714,10 +1703,6 @@ LRESULT CALLBACK module::core::graphics::c_graphics::hk_wndproc(HWND hwnd, UINT 
 
         if (ui_open)
         {
-            // The Monaco editor view is a WebView2 surface fed by raw window
-            // messages; it decides which ones it wants.
-            module::core::graphics::ui::monaco::OnWindowMessage(hwnd, msg, wparam, lparam);
-
             switch (msg)
             {
             case WM_KEYDOWN:

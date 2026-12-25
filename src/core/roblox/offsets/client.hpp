@@ -196,7 +196,7 @@ namespace Slot_wrapper
 {
 constexpr uintptr_t weak_object_ref = 0x68;
 constexpr uintptr_t thread = 0x28;
-constexpr uintptr_t weak_object_ref_candidates[] = {0x60, 0x28, 0x38, 0x80, 0x68, 0x88};
+constexpr uintptr_t weak_object_ref_candidates[] = {0x68, 0x90, 0xA0, 0x60, 0x28, 0x38, 0x80, 0x88};
 } // namespace Slot_wrapper
 
 namespace Connection
@@ -322,27 +322,27 @@ const uintptr_t GetSetVftGetter = 0x18;
 const uintptr_t GetSetVftSetter = 0x20;
 const uintptr_t RefDescriptorVftGetValue = 0x100;
 const uintptr_t EnumDescriptorVftGetValue = 0x110;
-const uintptr_t ValueGetUnavailable = REBASE(0xCA2C70);
-const uintptr_t ValueSetUnavailable = REBASE(0x7F9950);
-const uintptr_t OptionalCoordinateFrameDtor = REBASE(0x1DCF490);
-const uintptr_t IdentityCoordinateFrame = REBASE(0x6BB84D8);
+const uintptr_t ValueGetUnavailable = REBASE(0xCA2C90);
+const uintptr_t ValueSetUnavailable = REBASE(0x7F9970);
+const uintptr_t OptionalCoordinateFrameDtor = REBASE(0x1DCFAE0);
+const uintptr_t IdentityCoordinateFrame = REBASE(0x6BB8538);
 const uintptr_t OptionalCoordinateFrameEngaged = 0x2;
 const uintptr_t OptionalCoordinateFrameTagMask = 0x3;
-const uintptr_t NetAssetRefRelease = REBASE(0x1DDF0A0);
+const uintptr_t NetAssetRefRelease = REBASE(0x1DDF6F0);
 const uintptr_t NetAssetRefHandleGuid = 0x10;
 const uintptr_t NetAssetRefHandleType = 0x20;
-const uintptr_t NetAssetManagerGet = REBASE(0x1DDF600);
+const uintptr_t NetAssetManagerGet = REBASE(0x1DDFC50);
 const uintptr_t NetAssetProxyHolder = 0x8;
-const uintptr_t NetAssetProxyVftSolidMesh = REBASE(0x74415A8);
-const uintptr_t SolidMeshSize = REBASE(0x3643AD0);
-const uintptr_t SolidMeshWrite = REBASE(0x3643BB0);
+const uintptr_t NetAssetProxyVftSolidMesh = REBASE(0x74415E8);
+const uintptr_t SolidMeshSize = REBASE(0x3644230);
+const uintptr_t SolidMeshWrite = REBASE(0x3644310);
 const uintptr_t SharedRepWeakCount = 0xC;
-const uintptr_t PushContent = REBASE(0x1FC6DF0);
+const uintptr_t PushContent = REBASE(0x1FC7440);
 const uintptr_t ContentSourcePayload = 0x10;
 const uintptr_t FacsControlsVector = 0x20;
-const uintptr_t StringTidy = REBASE(0x76FAB0);
-const uintptr_t FloatVectorTidy = REBASE(0x76E690);
-const uintptr_t SharedCountRelease = REBASE(0x751F90);
+const uintptr_t StringTidy = REBASE(0x76FAD0);
+const uintptr_t FloatVectorTidy = REBASE(0x76E6B0);
+const uintptr_t SharedCountRelease = REBASE(0x751FB0);
 constexpr uint32_t ContentSourceTypeMax = 4;
 constexpr uint32_t FlagScriptable = 0x10;
 } // namespace Property
@@ -479,8 +479,8 @@ const uint32_t InterfaceVPtrOff = 0x98;
 const int InterfaceSlotCount = 11;
 const int OnReceiveSlot = 2;
 const uintptr_t OnReceive = REBASE(0x4D23DD0);
-const uint32_t OwnerConnOff = 0x3FF0;
-const uint32_t OwnerConnScanLimit = 0x11E0;
+const uint32_t OwnerConnOff = 0xF78;
+const uint32_t OwnerConnScanLimit = 0x1200;
 } // namespace Client
 } // namespace RbxTransport
 
@@ -495,7 +495,7 @@ namespace SharedString
 {
 const uintptr_t NodeString = 0x18;
 const uintptr_t NodeRefCount = 0x40;
-const uintptr_t Release = REBASE(0x830090);
+const uintptr_t Release = REBASE(0x8300B0);
 } // namespace SharedString
 
 namespace Flags
@@ -528,7 +528,7 @@ namespace Luau
 {
 const uintptr_t NewUserdataTagged = REBASE(0x24C5A70);
 const uintptr_t Throw = REBASE(0x24C7860);
-const uintptr_t CallInternal = REBASE(0x24C3070);
+const uintptr_t CallInternal = REBASE(0x24C3D20);
 const uintptr_t CallYieldable = REBASE(0x24C7940);
 const uintptr_t Execute = REBASE(0x25052F0);
 const uintptr_t ExecuteSingleStep = REBASE(0x24F8790);

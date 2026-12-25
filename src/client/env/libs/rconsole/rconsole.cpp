@@ -61,6 +61,17 @@ bool EnsureConsole()
     if (ConsoleHandle != INVALID_HANDLE_VALUE)
         return true;
 
+    // Remember the game window before AllocConsole activates its new console
+    // window so rconsoledestroy can hand focus back (background Roblox drops
+    // to ~25 FPS while unfocused).
+    if (HWND foreground = GetForegroundWindow())
+    {
+        char className[64]{};
+        if (GetClassNameA(foreground, className, sizeof(className)) == 0 ||
+            _stricmp(className, "ConsoleWindowClass") != 0)
+            PreviousForeground = foreground;
+    }
+
     if (!AllocConsole())
         return false;
 
@@ -131,6 +142,9 @@ int rconsoledestroy(lua_State* L)
 {
     std::lock_guard<std::mutex> lock(ConsoleMutex);
 
+    const HWND restore = PreviousForeground;
+    PreviousForeground = nullptr;
+
     if (ConsoleHandle != INVALID_HANDLE_VALUE)
     {
         FreeConsole();
@@ -140,6 +154,8 @@ int rconsoledestroy(lua_State* L)
 
     ConsoleVisible = true;
     ConsoleTopmost = false;
+    if (restore && IsWindow(restore))
+        SetForegroundWindow(restore);
     return 0;
 }
 

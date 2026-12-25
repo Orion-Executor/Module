@@ -74,6 +74,26 @@ static bool IsExecutableAddress(uintptr_t Address)
     return (Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
 }
 
+// Only active while the module is executing game code on the script thread.
+// Roblox also raises execute faults internally (for example its perf-monitor
+// timer callback calls a null pointer that its own exception handling deals
+// with). Swallowing those as if a Lua JIT target had been freed leaves the
+// thread-pool worker in a broken state and crashes ntdll!TppWorkerThread.
+thread_local bool g_ExecuteFaultSkipArmed = false;
+
+struct ScopedExecuteFaultSkip
+{
+    bool previous;
+    ScopedExecuteFaultSkip() : previous(g_ExecuteFaultSkipArmed)
+    {
+        g_ExecuteFaultSkipArmed = true;
+    }
+    ~ScopedExecuteFaultSkip()
+    {
+        g_ExecuteFaultSkipArmed = previous;
+    }
+};
+
 // Heavy hooking (e.g. spy tooling) can make the client's Luau JIT call a
 // native target that has since been freed, which faults as an execute access
 // violation. Instead of taking the whole game down, emulate a return from that
@@ -85,6 +105,8 @@ static LONG CALLBACK SkipExecuteFault(PEXCEPTION_POINTERS Info)
     if (!Rec || !Ctx || Rec->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
         return EXCEPTION_CONTINUE_SEARCH;
     if (Rec->NumberParameters < 2 || Rec->ExceptionInformation[0] != 8) // 8 == execute fault
+        return EXCEPTION_CONTINUE_SEARCH;
+    if (!g_ExecuteFaultSkipArmed)
         return EXCEPTION_CONTINUE_SEARCH;
     if (g_skippedExecuteFaults.load(std::memory_order_relaxed) > 512)
         return EXCEPTION_CONTINUE_SEARCH;
@@ -1312,6 +1334,9 @@ static uintptr_t stepHook(uintptr_t Job, uintptr_t Stats)
 
     if (!Shared::JobStepLocked)
     {
+        // Arm the execute-fault shield only for the module's own game/script
+        // work, never for Roblox's unrelated thread-pool/timer callbacks.
+        ScopedExecuteFaultSkip executeFaultSkip;
         g_StepPhase.store("wait_StepHookMutex", std::memory_order_release);
         std::lock_guard<std::mutex> stepLock(g_StepHookMutex);
         if (!Shared::JobStepLocked)
