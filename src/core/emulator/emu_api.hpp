@@ -22,7 +22,7 @@ inline constexpr const char* ATTACH_EXPORT = "orion_emu_attach";
 // When a flag actually changes behaviour.
 enum class Effect : int32_t
 {
-    Live = 0,      // takes effect the moment it is set
+    Live = 0,       // takes effect the moment it is set
     NextAttach = 1, // stored now, applied when the client is launched again
 };
 
