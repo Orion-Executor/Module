@@ -16,7 +16,7 @@
 </p>
 
 > **Module version:** `1.6.4`
-> **Target client:** `0.751.0.7511602` (`version-c1f9d027352b4852 supported`)
+> **Target client:** `0.751.0.7511605` (`version-52ce6b53b208434f supported`)
 > **Repository:** [Orion-Executor/Module](https://github.com/Orion-Executor/Module)
 
 ---
@@ -429,7 +429,7 @@ close
 - **C++ Standard:** C++20 (`/std:c++20`)
 - **Python:** Python 3.12 (smoke checks and release tooling)
 - **Dependencies:** All third-party libraries are vendored under `third_party/` (`cpp-httplib`, `cpr`, `curl`, `imgui`, `ixwebsocket`, `luau`, `mbedtls`, `monaco`, `nlohmann`, `psa`, `tovek`, `webview2`, `zstd`). No separate `vcpkg` install is required.
-- **Target client:** `0.751.0.7511602` (`version-c1f9d027352b4852 supported`). Offsets must match the installed client version.
+- **Target client:** `0.751.0.7511605` (`version-52ce6b53b208434f supported`). Offsets must match the installed client version.
 
 ### Toolset Matrix
 
