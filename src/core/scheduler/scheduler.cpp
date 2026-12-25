@@ -28,8 +28,6 @@
 #include "renderer/ui/ui.hpp"
 #include "utils/utils.hpp"
 
-#include <condition_variable>
-#include <deque>
 #include <Windows.h>
 
 #include <TlHelp32.h>
@@ -43,6 +41,8 @@
 #include <imgui/imgui_internal.h>
 
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <exception>
 #include <string>
 #include <thread>

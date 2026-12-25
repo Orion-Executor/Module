@@ -2479,8 +2479,7 @@ int replicatesignal(lua_State* luaState)
         !IsPointerValid(owningInstance) ||
         !signal_safe_read(reinterpret_cast<void*>(owningInstance), &owningVTable, sizeof(owningVTable)) ||
         !IsPointerValid(owningVTable + 0x18) ||
-        !signal_safe_read(reinterpret_cast<void*>(owningVTable + 0x18), &raisePtr, sizeof(raisePtr)) ||
-        !raisePtr)
+        !signal_safe_read(reinterpret_cast<void*>(owningVTable + 0x18), &raisePtr, sizeof(raisePtr)) || !raisePtr)
         luaL_error(luaState, ("signal could not be raised"));
 
     const auto raiseEventInvocation =

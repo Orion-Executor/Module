@@ -102,10 +102,9 @@ static void drain_proto_unrefs(lua_State* L)
         if (pending.first == L && pending.second > LUA_REFNIL)
             lua_unref(L, pending.second);
     }
-    g_PendingProtoUnrefs.erase(
-        std::remove_if(g_PendingProtoUnrefs.begin(), g_PendingProtoUnrefs.end(),
-                       [L](const auto& p) { return p.first == L; }),
-        g_PendingProtoUnrefs.end());
+    g_PendingProtoUnrefs.erase(std::remove_if(g_PendingProtoUnrefs.begin(), g_PendingProtoUnrefs.end(),
+                                              [L](const auto& p) { return p.first == L; }),
+                               g_PendingProtoUnrefs.end());
 }
 
 static void proto_proxy_dtor(lua_State* L, void* userdata)

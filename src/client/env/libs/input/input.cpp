@@ -301,17 +301,17 @@ int Input::messagebox(lua_State* L)
     std::string sText = text ? text : "";
     std::string sCaption = caption ? caption : "";
 
-    return Yielding::YieldExecution(
-        L,
-        [sText, sCaption, flags]()
-        {
-            const int result = MessageBoxA(nullptr, sText.c_str(), sCaption.c_str(), flags);
-            return Yielded([result](lua_State* state) -> int
-                           {
-                               lua_pushinteger(state, result);
-                               return 1;
-                           });
-        });
+    return Yielding::YieldExecution(L,
+                                    [sText, sCaption, flags]()
+                                    {
+                                        const int result = MessageBoxA(nullptr, sText.c_str(), sCaption.c_str(), flags);
+                                        return Yielded(
+                                            [result](lua_State* state) -> int
+                                            {
+                                                lua_pushinteger(state, result);
+                                                return 1;
+                                            });
+                                    });
 }
 
 int Input::isrbxactive(lua_State* L)
