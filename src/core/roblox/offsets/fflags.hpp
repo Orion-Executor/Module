@@ -7,7 +7,7 @@
 /* -------------------------------------------------------------
 /*  Dumped With     : RbxDumperV2
 /*  Source code     : https://git.imtheo.lol/theo/RbxDumperV2
-/*  Roblox Version  : version-c1f9d027352b4852
+/*  Roblox Version  : version-52ce6b53b208434f
 /*  Dumper Version  : 2.2.5
 /*  Dumped At       : 19:53 01/12/2026 (GMT)
 /*  Total Offsets   : 15261
@@ -21,7 +21,7 @@
 #include <string>
 namespace FFlagOffsets
 {
-inline std::string ClientVersion = "version-c1f9d027352b4852"; // remaining entries are the 0.750 RbxDumperV2 table;
+inline std::string ClientVersion = "version-52ce6b53b208434f"; // remaining entries are the 0.750 RbxDumperV2 table;
                                                                // only the direct flags below were refreshed for 0.751
 
 namespace FFlagList

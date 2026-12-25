@@ -18,8 +18,8 @@ inline constexpr const char* VersionLabel = "v" ORION_VERSION;
 // Roblox client this offset set was dumped against (see offsets/client.hpp).
 // VersionGuard compares RobloxPlayerBeta.exe's file version against this value
 // before the scheduler initializes the game environment.
-inline constexpr const char* SupportedClientVersion = "0.751.0.7511602";
-inline constexpr const char* SupportedClientTag = "version-c1f9d027352b4852";
+inline constexpr const char* SupportedClientVersion = "0.751.0.7511605";
+inline constexpr const char* SupportedClientTag = "version-52ce6b53b208434f";
 
 // Build & release artifacts
 inline constexpr const char* ModuleAssetName = "Module.dll";
