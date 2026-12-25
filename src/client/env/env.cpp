@@ -355,13 +355,28 @@ void SyncClientLuauFlags()
         return;
     AlreadySynced = true;
 
-    FFlag::LuauSaltedInterningTable.value = ReadLuauClientFlag(LuauClientFlags::SaltedInterningTable);
-    FFlag::LuauBufferCage.value = ReadLuauClientFlag(LuauClientFlags::BufferCage);
-    FFlag::LuauIsYieldableSimplify.value = ReadLuauClientFlag(LuauClientFlags::IsYieldableSimplify);
-    FFlag::LuauLoadExplicitGcDisable.value = ReadLuauClientFlag(LuauClientFlags::LoadExplicitGcDisable);
-    FFlag::LuauGcTraceUdata.value = ReadLuauClientFlag(LuauClientFlags::GcTraceUdata);
-    FFlag::LuauRuntimeFeedback.value = ReadLuauClientFlag(LuauClientFlags::RuntimeFeedback);
-    DFFlag::LuauGcHeapShrinkFix.value = ReadLuauClientFlag(LuauClientFlags::GcHeapShrinkFix);
+    auto Resolve = [](const char* name, uintptr_t fallback) -> uintptr_t
+    {
+        ClientFlagKind kind = ClientFlagKind::Unknown;
+        const uintptr_t storage = FindClientFlagStorage(name, kind);
+        if (storage && kind == ClientFlagKind::Boolean)
+            return storage;
+        return fallback;
+    };
+    const uintptr_t fSalted = Resolve("LuauSaltedInterningTable", LuauClientFlags::SaltedInterningTable);
+    const uintptr_t fBufferCage = Resolve("LuauBufferCage", LuauClientFlags::BufferCage);
+    const uintptr_t fYieldable = Resolve("LuauIsYieldableSimplify", LuauClientFlags::IsYieldableSimplify);
+    const uintptr_t fLoadGc = Resolve("LuauLoadExplicitGcDisable", LuauClientFlags::LoadExplicitGcDisable);
+    const uintptr_t fGcTrace = Resolve("LuauGcTraceUdata5", LuauClientFlags::GcTraceUdata);
+    const uintptr_t fFeedback = Resolve("LuauRuntimeFeedback2", LuauClientFlags::RuntimeFeedback);
+    const uintptr_t fGcShrink = Resolve("LuauGcHeapShrinkFix", LuauClientFlags::GcHeapShrinkFix);
+    FFlag::LuauSaltedInterningTable.value = ReadLuauClientFlag(fSalted);
+    FFlag::LuauBufferCage.value = ReadLuauClientFlag(fBufferCage);
+    FFlag::LuauIsYieldableSimplify.value = ReadLuauClientFlag(fYieldable);
+    FFlag::LuauLoadExplicitGcDisable.value = ReadLuauClientFlag(fLoadGc);
+    FFlag::LuauGcTraceUdata.value = ReadLuauClientFlag(fGcTrace);
+    FFlag::LuauRuntimeFeedback.value = ReadLuauClientFlag(fFeedback);
+    DFFlag::LuauGcHeapShrinkFix.value = ReadLuauClientFlag(fGcShrink);
 
     LOGF("Environment",
          "Luau VM flags: salted=%d buffcage=%d yieldable=%d gcdisable=%d gcudata=%d feedback=%d gcshrink=%d",
