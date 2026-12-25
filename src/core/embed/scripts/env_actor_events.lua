@@ -4,8 +4,8 @@ do
     local added = Instance.new("BindableEvent")
     added.Name = "on_actor_added"
     genv.on_actor_added = added
-    local createdPublic, created = Signal.newReadOnly()
-    genv.on_actor_state_created = createdPublic
+    local created = Signal.new()
+    genv.on_actor_state_created = created
     local seen = {}
     local function markAdded(actor)
         if seen[actor] then return false end

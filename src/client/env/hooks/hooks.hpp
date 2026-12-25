@@ -15,6 +15,11 @@ bool IsInstanceNamecallFunction(lua_CFunction function);
 bool IsInstanceMetamethodFunction(lua_CFunction function);
 void EnsureExtraIndexHook(lua_State* L, int udIndex);
 
+namespace Hooks
+{
+void ResetHookState();
+}
+
 namespace BlockList
 {
 struct Status

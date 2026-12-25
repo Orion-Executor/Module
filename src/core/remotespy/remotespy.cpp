@@ -465,25 +465,60 @@ int spy_callback_handler(lua_State* L)
     return lua_gettop(L);
 }
 
+// Registry key of the table that roots every RBXScriptConnection the spy holds.
+// The connections stay alive only while that table does, so it is only ever
+// replaced together with a state swap, never while handlers are active.
 char g_spy_conn_table_key = 0;
+// Field inside that table holding the next free slot. lua_objlen rescans the
+// table on every append, so the length is kept here instead: O(1) per attach.
+char g_spy_conn_count_key = 0;
+
+constexpr int kSpyConnInitialSlots = 8;
+
+void spy_conn_rebind(lua_State* L)
+{
+    if (!L)
+        return;
+    lua_createtable(L, kSpyConnInitialSlots, 1);
+    lua_pushlightuserdata(L, &g_spy_conn_count_key);
+    lua_pushinteger(L, 0);
+    lua_rawset(L, -3);
+    lua_pushlightuserdata(L, &g_spy_conn_table_key);
+    lua_pushvalue(L, -2);
+    lua_settable(L, LUA_REGISTRYINDEX);
+    lua_pop(L, 1);
+}
 
 void spy_keep_userdata(lua_State* L, int idx)
 {
-    char& table_key = g_spy_conn_table_key;
+    if (!L)
+        return;
     idx = lua_absindex(L, idx);
-    lua_pushlightuserdata(L, &table_key);
+    lua_pushlightuserdata(L, &g_spy_conn_table_key);
     lua_gettable(L, LUA_REGISTRYINDEX);
     if (!lua_istable(L, -1))
     {
         lua_pop(L, 1);
-        lua_newtable(L);
-        lua_pushlightuserdata(L, &table_key);
-        lua_pushvalue(L, -2);
-        lua_settable(L, LUA_REGISTRYINDEX);
+        spy_conn_rebind(L);
+        lua_pushlightuserdata(L, &g_spy_conn_table_key);
+        lua_gettable(L, LUA_REGISTRYINDEX);
+        if (!lua_istable(L, -1))
+        {
+            lua_pop(L, 1);
+            return;
+        }
     }
-    const int n = static_cast<int>(lua_objlen(L, -1));
+    lua_pushlightuserdata(L, &g_spy_conn_count_key);
+    lua_rawget(L, -2);
+    lua_Integer n = lua_tointeger(L, -1);
+    if (n < 0)
+        n = 0;
+    lua_pop(L, 1);
     lua_pushvalue(L, idx);
-    lua_rawseti(L, -2, n + 1);
+    lua_rawseti(L, -2, static_cast<int>(n) + 1);
+    lua_pushlightuserdata(L, &g_spy_conn_count_key);
+    lua_pushinteger(L, n + 1);
+    lua_rawset(L, -3);
     lua_pop(L, 1);
 }
 
@@ -835,13 +870,11 @@ void Tick(lua_State* L)
         if (st.watcher_lua != nullptr && st.watcher_lua != L)
         {
             std::lock_guard<std::mutex> lock(st.mutex);
+            // The handlers belonged to the previous state, which is gone; the
+            // fresh state gets its own empty table and its own attach set, so
+            // no live handler on this state ever loses its anchor.
             st.attached_instances.clear();
-            // Drop the old state's retained connection userdata table.
-            lua_newtable(L);
-            lua_pushlightuserdata(L, &g_spy_conn_table_key);
-            lua_pushvalue(L, -2);
-            lua_settable(L, LUA_REGISTRYINDEX);
-            lua_pop(L, 1);
+            spy_conn_rebind(L);
         }
         st.watcher_installed = true;
         st.watcher_lua = L;

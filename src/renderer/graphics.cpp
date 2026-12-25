@@ -40,6 +40,42 @@ std::atomic<bool> module::core::graphics::c_graphics::capturing_toggle_key{false
 
 namespace
 {
+bool ui_shown()
+{
+    return std::atomic_ref<bool>(module::core::graphics::c_graphics::show_ui).load(std::memory_order_acquire);
+}
+
+void set_ui_shown(bool value)
+{
+    std::atomic_ref<bool>(module::core::graphics::c_graphics::show_ui).store(value, std::memory_order_release);
+}
+
+bool toggle_ui_shown()
+{
+    std::atomic_ref<bool> flag(module::core::graphics::c_graphics::show_ui);
+    bool expected = flag.load(std::memory_order_acquire);
+    while (!flag.compare_exchange_weak(expected, !expected, std::memory_order_acq_rel))
+    {
+    }
+    return !expected;
+}
+
+int vsync_override_value()
+{
+    return std::atomic_ref<int>(module::core::graphics::c_graphics::vsync_override)
+        .load(std::memory_order_acquire);
+}
+
+float dpi_scale_value()
+{
+    return std::atomic_ref<float>(module::core::graphics::c_graphics::dpi_scale).load(std::memory_order_acquire);
+}
+
+void set_dpi_scale(float value)
+{
+    std::atomic_ref<float>(module::core::graphics::c_graphics::dpi_scale).store(value, std::memory_order_release);
+}
+
 std::atomic<UINT> g_toggle_key{VK_INSERT};
 std::atomic<bool> g_toggle_key_loaded{false};
 
@@ -693,7 +729,7 @@ bool module::core::graphics::c_graphics::initialize_imgui()
     HDC hdc = GetDC(window_handle);
     int dpi = GetDeviceCaps(hdc, LOGPIXELSX);
     ReleaseDC(window_handle, hdc);
-    dpi_scale = dpi / 96.0f;
+    set_dpi_scale(dpi / 96.0f);
 
     if (!d3d11_rendertargetview)
     {
@@ -741,9 +777,10 @@ bool module::core::graphics::c_graphics::initialize_imgui()
     // Embedded Poppins (Google Fonts, OFL 1.1) for the internal UI; Segoe UI
     // fallback if a memory load ever fails. Font order/index stability matters:
     // 0 = UI semibold, 1 = mono, 2 = bold, 3 = regular, 4-6 = floating windows.
-    const float font_size = 15.0f * dpi_scale;
-    const float mono_size = 13.0f * dpi_scale;
-    const float bold_size = 17.0f * dpi_scale;
+    const float ui_scale = dpi_scale_value();
+    const float font_size = 15.0f * ui_scale;
+    const float mono_size = 13.0f * ui_scale;
+    const float bold_size = 17.0f * ui_scale;
 
     auto load_embedded_font = [&](const unsigned char* data, int size, float px, const ImWchar* ranges,
                                   float multiply = 1.0f) -> ImFont*
@@ -799,9 +836,9 @@ bool module::core::graphics::c_graphics::initialize_imgui()
 
     // Larger fonts for the floating Properties and script viewer windows.
     ImFont* window_title_font =
-        load_embedded_font(poppins_bold, poppins_bold_size, 19.0f * dpi_scale, ui_ranges, 1.08f);
+        load_embedded_font(poppins_bold, poppins_bold_size, 19.0f * ui_scale, ui_ranges, 1.08f);
     ImFont* window_ui_font =
-        load_embedded_font(poppins_regular, poppins_regular_size, 15.0f * dpi_scale, ui_ranges, 1.02f);
+        load_embedded_font(poppins_regular, poppins_regular_size, 15.0f * ui_scale, ui_ranges, 1.02f);
     ImFont* window_mono_font = nullptr;
     if (font_exists("C://Windows//Fonts//consola.ttf"))
     {
@@ -810,7 +847,7 @@ bool module::core::graphics::c_graphics::initialize_imgui()
         cfg.OversampleV = 2;
         cfg.PixelSnapH = true;
         window_mono_font =
-            io.Fonts->AddFontFromFileTTF("C://Windows//Fonts//consola.ttf", 13.5f * dpi_scale, &cfg, ui_ranges);
+            io.Fonts->AddFontFromFileTTF("C://Windows//Fonts//consola.ttf", 13.5f * ui_scale, &cfg, ui_ranges);
     }
     (void)window_title_font;
     (void)window_ui_font;
@@ -922,7 +959,7 @@ bool module::core::graphics::c_graphics::initialize_imgui()
     colors[ImGuiCol_NavWindowingDimBg] = ImVec4(0.05f, 0.05f, 0.05f, 0.40f);
     colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0.05f, 0.05f, 0.05f, 0.55f);
 
-    style.ScaleAllSizes(dpi_scale);
+    style.ScaleAllSizes(ui_scale);
 
     // One texture for the whole Solar bold-duotone icon set. Rendered once by
     // tools/generate_solar_icons.py; the module never needs a font or network.
@@ -1011,14 +1048,15 @@ bool module::core::graphics::c_graphics::initialize_imgui()
 HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* swapchain, UINT sync, UINT flags)
 {
     // Toast layout reads this even when the internal main panel never opens.
-    ImGui::notify_host::g_scale = dpi_scale > 0.0f ? dpi_scale : 1.0f;
+    const float present_dpi = dpi_scale_value();
+    ImGui::notify_host::g_scale = present_dpi > 0.0f ? present_dpi : 1.0f;
 
     // External UI mode owns the interface: the internal main panel must never
     // render or be reopened while external mode is active (or when the
     // Internal UI gate is off).
     const bool internal_ui_enabled = FeatureGates::InternalUI();
     if (!internal_ui_enabled || module::core::graphics::ui::IsExternalUIMode())
-        show_ui = false;
+        set_ui_shown(false);
 
     // Toasts queued by game-thread code are inserted here, the only thread
     // that touches ImGui. flush_toasts() is a cheap atomic check when empty.
@@ -1026,7 +1064,7 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
 
     // Idle fast path: while no overlay/notification/script can be visible there
     // is no reason to pay for a full ImGui + DX11 frame on every Present.
-    const bool main_panel_active = internal_ui_enabled && (show_ui || ui::c_ui::ui_alpha > 0.001f);
+    const bool main_panel_active = internal_ui_enabled && (ui_shown() || ui::c_ui::ui_alpha > 0.001f);
     const bool persistent_overlay = ui::c_ui::has_persistent_overlay();
     const bool lua_windows = internal_ui_enabled && ui::c_ui::has_lua_ui_windows();
     const bool notifications_active = !ImGui::notifications.empty();
@@ -1038,8 +1076,9 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
         !drawing_active && !immediate_active && !script_input_active)
     {
         ui::c_ui::backdrop_blur_texture = nullptr;
-        if (c_graphics::vsync_override >= 0)
-            sync = static_cast<UINT>(c_graphics::vsync_override);
+        const int vsync_override = vsync_override_value();
+        if (vsync_override >= 0)
+            sync = static_cast<UINT>(vsync_override);
         return graphics->org_present(swapchain, sync, flags);
     }
 
@@ -1051,8 +1090,9 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
     if (!graphics->is_imgui_initialized)
     {
         fontLock.unlock();
-        if (c_graphics::vsync_override >= 0)
-            sync = static_cast<UINT>(c_graphics::vsync_override);
+        const int vsync_override = vsync_override_value();
+        if (vsync_override >= 0)
+            sync = static_cast<UINT>(vsync_override);
         return graphics->org_present(swapchain, sync, flags);
     }
 
@@ -1082,15 +1122,15 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
     DrawingImmediate::RenderOverlay();
 
     if (fps_overlay_active)
-        draw_fps_overlay(dpi_scale > 0.0f ? dpi_scale : 1.0f);
+        draw_fps_overlay(dpi_scale_value() > 0.0f ? dpi_scale_value() : 1.0f);
 
     const bool panel_allowed = internal_ui_enabled && !module::core::graphics::ui::IsExternalUIMode();
     if (!panel_allowed)
-        show_ui = false;
+        set_ui_shown(false);
 
     // Compile the blur pipeline (shaders + render targets) while the game is
     // still loading so opening the panel does not pay the one-time cost.
-    if (!show_ui && ui::c_ui::ui_alpha <= 0.001f)
+    if (!ui_shown() && ui::c_ui::ui_alpha <= 0.001f)
     {
         static std::atomic_bool blur_prewarmed{false};
         if (!blur_prewarmed.load(std::memory_order_acquire))
@@ -1112,7 +1152,7 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
     // Frosted glass backdrop: blur the game back buffer (quarter-res separable
     // Gaussian) only while the main panel is visible or fading.
     ui::c_ui::backdrop_blur_texture = nullptr;
-    if (panel_allowed && (show_ui || ui::c_ui::ui_alpha > 0.001f))
+    if (panel_allowed && (ui_shown() || ui::c_ui::ui_alpha > 0.001f))
     {
         static ULONGLONG last_blur_tick = 0;
         static UINT last_blur_w = 0;
@@ -1163,7 +1203,7 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
     // Cursor stays visible through the whole overlay lifetime (including persistent tool/script
     // windows when the main UI is hidden). Roblox focus, however, is only taken away while the full
     // internal UI is open: when it is closed, the game gets keyboard focus so WASD works.
-    const bool cursor_active = show_ui || ui::c_ui::has_persistent_overlay();
+    const bool cursor_active = ui_shown() || ui::c_ui::has_persistent_overlay();
     static bool last_cursor_active = false;
     if (cursor_active != last_cursor_active)
     {
@@ -1171,10 +1211,11 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
         set_overlay_cursor(cursor_active);
     }
     static bool last_ui_capture = false;
-    if (show_ui != last_ui_capture && graphics->org_window_proc && graphics->window_handle)
+    const bool ui_capture = ui_shown();
+    if (ui_capture != last_ui_capture && graphics->org_window_proc && graphics->window_handle)
     {
-        last_ui_capture = show_ui;
-        if (show_ui)
+        last_ui_capture = ui_capture;
+        if (ui_capture)
             CallWindowProc(graphics->org_window_proc, graphics->window_handle, WM_KILLFOCUS, 0, 0);
         else
             CallWindowProc(graphics->org_window_proc, graphics->window_handle, WM_SETFOCUS, 0, 0);
@@ -1224,8 +1265,9 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
         ImGui_ImplDX11_RenderDrawData(draw_data);
 
     fontLock.unlock();
-    if (c_graphics::vsync_override >= 0)
-        sync = static_cast<UINT>(c_graphics::vsync_override);
+    const int vsync_override = vsync_override_value();
+    if (vsync_override >= 0)
+        sync = static_cast<UINT>(vsync_override);
     return graphics->org_present(swapchain, sync, flags);
 }
 
@@ -1269,7 +1311,7 @@ __forceinline bool caller_is_overlay()
 // steps and keystrokes land in ImGui and never reach the game.
 __forceinline bool tool_only_input_mode()
 {
-    return !module::core::graphics::c_graphics::show_ui && module::core::graphics::ui::c_ui::has_persistent_overlay();
+    return !ui_shown() && module::core::graphics::ui::c_ui::has_persistent_overlay();
 }
 
 __forceinline bool is_mouse_vk(int vk)
@@ -1292,7 +1334,7 @@ UINT WINAPI hk_get_raw_input_data(HRAWINPUT raw_input, UINT command, LPVOID data
     if (!caller_is_overlay())
     {
         // Full UI open: the overlay captures everything.
-        if (module::core::graphics::c_graphics::show_ui)
+        if (ui_shown())
         {
             if (size)
                 *size = 0;
@@ -1343,7 +1385,7 @@ UINT WINAPI hk_get_raw_input_buffer(PRAWINPUT data, PUINT size, UINT header_size
 {
     if (!caller_is_overlay())
     {
-        if (module::core::graphics::c_graphics::show_ui)
+        if (ui_shown())
         {
             if (size)
                 *size = 0;
@@ -1395,7 +1437,7 @@ SHORT WINAPI hk_get_async_key_state(int vk)
 {
     if (!caller_is_overlay())
     {
-        if (module::core::graphics::c_graphics::show_ui)
+        if (ui_shown())
             return 0;
         if (tool_only_input_mode() && is_mouse_vk(vk) && (vk != VK_RBUTTON || imgui_mouse_hovered()))
             return 0;
@@ -1407,7 +1449,7 @@ SHORT WINAPI hk_get_key_state(int vk)
 {
     if (!caller_is_overlay())
     {
-        if (module::core::graphics::c_graphics::show_ui)
+        if (ui_shown())
             return 0;
         if (tool_only_input_mode() && is_mouse_vk(vk) && (vk != VK_RBUTTON || imgui_mouse_hovered()))
             return 0;
@@ -1584,20 +1626,20 @@ void toggle_ui_now(HWND hwnd, WNDPROC org_proc)
 {
     if (!FeatureGates::InternalUI() || module::core::graphics::ui::IsExternalUIMode())
         return;
-    module::core::graphics::c_graphics::show_ui = !module::core::graphics::c_graphics::show_ui;
-    if (module::core::graphics::c_graphics::show_ui || module::core::graphics::ui::c_ui::has_persistent_overlay())
+    const bool now_open = toggle_ui_shown();
+    if (now_open || module::core::graphics::ui::c_ui::has_persistent_overlay())
         release_held_game_inputs(hwnd, org_proc);
-    if (!module::core::graphics::c_graphics::show_ui && org_proc)
+    if (!now_open && org_proc)
         CallWindowProc(org_proc, hwnd, WM_SETFOCUS, 0, 0);
 }
 } // namespace
 
 void module::core::graphics::c_graphics::toggle_ui_from_webview()
 {
-    const bool was_open = show_ui;
+    const bool was_open = ui_shown();
     HWND game = graphics->window_handle;
     toggle_ui_now(game, graphics->org_window_proc);
-    if (was_open && !show_ui && game)
+    if (was_open && !ui_shown() && game)
         SetForegroundWindow(game);
 }
 
@@ -1607,25 +1649,25 @@ void module::core::graphics::c_graphics::set_ui_visible(bool visible)
     WNDPROC org = graphics->org_window_proc;
     if (visible)
     {
-        if (!FeatureGates::InternalUI() || module::core::graphics::ui::IsExternalUIMode() || show_ui)
+        if (!FeatureGates::InternalUI() || module::core::graphics::ui::IsExternalUIMode() || ui_shown())
             return;
-        show_ui = true;
+        set_ui_shown(true);
         if (game || module::core::graphics::ui::c_ui::has_persistent_overlay())
             release_held_game_inputs(game, org);
         if (game)
             SetForegroundWindow(game);
         return;
     }
-    if (!show_ui)
+    if (!ui_shown())
         return;
-    show_ui = false;
+    set_ui_shown(false);
     if (game && org)
         CallWindowProc(org, game, WM_SETFOCUS, 0, 0);
 }
 
 LRESULT CALLBACK module::core::graphics::c_graphics::hk_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
-    if (msg == WM_MOUSEACTIVATE && show_ui)
+    if (msg == WM_MOUSEACTIVATE && ui_shown())
     {
         POINT cursor{};
         if (GetCursorPos(&cursor) && module::core::graphics::ui::monaco::ContainsScreenPoint(cursor))
@@ -1663,15 +1705,16 @@ LRESULT CALLBACK module::core::graphics::c_graphics::hk_wndproc(HWND hwnd, UINT 
 
     if (msg == WM_DPICHANGED)
     {
-        dpi_scale = LOWORD(wparam) / 96.0f;
+        set_dpi_scale(LOWORD(wparam) / 96.0f);
     }
 
     const bool persistent_mode = module::core::graphics::ui::c_ui::has_persistent_overlay();
-    if ((show_ui || persistent_mode) && ImGui::GetCurrentContext())
+    const bool ui_open = ui_shown();
+    if ((ui_open || persistent_mode) && ImGui::GetCurrentContext())
     {
         ImGui_ImplWin32_WndProcHandler(hwnd, msg, wparam, lparam);
 
-        if (show_ui)
+        if (ui_open)
         {
             // The Monaco editor view is a WebView2 surface fed by raw window
             // messages; it decides which ones it wants.

@@ -236,6 +236,36 @@ bool CheckMemory(uintptr_t address)
     return true;
 }
 
+// Validates that idx is a real Instance userdata before any raw pointer read.
+// luaL_typename alone is not trusted for the class: the class name comes from
+// the object's ClassDescriptor, never from a metamethod __index field.
+static bool GetValidatedInstance(lua_State* L, int idx, uintptr_t& outPtr, std::string* outClass)
+{
+    outPtr = 0;
+    if (outClass)
+        outClass->clear();
+    if (!L || !lua_isuserdata(L, idx))
+        return false;
+    const char* typeName = luaL_typename(L, idx);
+    if (!typeName || strcmp(typeName, "Instance") != 0)
+        return false;
+    if (lua_objlen(L, idx) < sizeof(uintptr_t))
+        return false;
+    void* userdata = lua_touserdata(L, idx);
+    if (!userdata)
+        return false;
+    uintptr_t ptr = 0;
+    if (!signal_safe_read(userdata, &ptr, sizeof(ptr)) || !ptr || !CheckMemory(ptr))
+        return false;
+    if (outClass)
+    {
+        if (!Reflection::get_object_class_name(L, idx, *outClass))
+            return false;
+    }
+    outPtr = ptr;
+    return true;
+}
+
 // __try cannot share a function frame with C++ objects that require
 // unwinding (C2712), so the guarded read lives in its own function.
 bool ReadParallelFlag(uintptr_t actorPtr)
@@ -274,28 +304,54 @@ int isparallel(lua_State* L)
     lua_pushboolean(L, parallel ? 1 : 0);
     return 1;
 }
+namespace
+{
+struct ScopedLuaRef
+{
+    lua_State* L = nullptr;
+    int ref = LUA_NOREF;
+
+    ScopedLuaRef(lua_State* state, int value) : L(state), ref(value) {}
+    ~ScopedLuaRef() { reset(); }
+    ScopedLuaRef(const ScopedLuaRef&) = delete;
+    ScopedLuaRef& operator=(const ScopedLuaRef&) = delete;
+
+    void reset()
+    {
+        if (L && ref > LUA_REFNIL)
+            lua_unref(L, ref);
+        ref = LUA_NOREF;
+    }
+};
+} // namespace
+
 int run_on_actor(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TUSERDATA);
-    luaL_checktype(L, 2, LUA_TSTRING);
 
-    lua_getfield(L, 1, "ClassName");
-    const auto class_name = std::string_view(lua_tolstring(L, -1, nullptr));
-    lua_pop(L, 1);
-
-    if (class_name != "Actor")
+    uintptr_t actorPtr = 0;
+    std::string class_name;
+    if (!GetValidatedInstance(L, 1, actorPtr, &class_name) || class_name != "Actor")
     {
-        luaL_argerror(L, 1, "Actor expected");
+        luaL_error(L, "run_on_actor: Actor expected");
         return 0;
     }
+
+    size_t codeLen = 0;
+    const char* codeData = luaL_checklstring(L, 2, &codeLen);
+    if (!codeData)
+    {
+        luaL_error(L, "run_on_actor: code expected");
+        return 0;
+    }
+    std::string Code(codeData, codeLen);
+    void* actorUd = lua_touserdata(L, 1);
 
     const uintptr_t ScriptContext = task_scheduler::GetScriptContext(Shared::LastDataModel);
     if (!ScriptContext)
         luaL_error(L, "run_on_actor: active ScriptContext is unavailable");
-    void* actorUd = lua_touserdata(L, 1);
-    const uintptr_t actorPtr = *reinterpret_cast<uintptr_t*>(actorUd);
-    const int actorRef = lua_ref(L, 1);
-    const std::string Code = lua_tostring(L, 2);
+    ScopedLuaRef actorRefGuard(L, lua_ref(L, 1));
+    const int actorRef = actorRefGuard.ref;
 
     lua_remove(L, 2);
     lua_remove(L, 1);
@@ -381,7 +437,7 @@ int run_on_actor(lua_State* L)
         lua_settop(L, fallbackTop);
     }
 
-    lua_unref(L, actorRef);
+    actorRefGuard.reset();
 
     if (!ActorState || !CheckMemory(reinterpret_cast<uintptr_t>(ActorState)) || ActorState->tt != LUA_TTHREAD)
         luaL_error(L, "run_on_actor: Actor has no valid Lua state");
@@ -433,8 +489,22 @@ int run_on_actor(lua_State* L)
         lua_pushvalue(NL, LUA_GLOBALSINDEX);
         const int envRef = lua_ref(NL, -1);
         lua_pop(NL, 1);
-        std::lock_guard<std::mutex> lock(g_actorMapMutex);
-        g_actorExecEnvRefs[ActorState->global] = envRef;
+        int previousRef = LUA_NOREF;
+        {
+            std::lock_guard<std::mutex> lock(g_actorMapMutex);
+            auto it = g_actorExecEnvRefs.find(ActorState->global);
+            if (it != g_actorExecEnvRefs.end())
+            {
+                previousRef = it->second;
+                it->second = envRef;
+            }
+            else
+            {
+                g_actorExecEnvRefs.emplace(ActorState->global, envRef);
+            }
+        }
+        if (previousRef > LUA_REFNIL)
+            lua_unref(ActorState, previousRef);
     }
 
     // Inject isparallel Lua wrapper (overrides C-level with coroutine-aware version)
@@ -563,6 +633,9 @@ int run_on_actor(lua_State* L)
     }
     else
     {
+        for (int ref : copiedTableRefs)
+            lua_unref(NL, ref);
+        copiedTableRefs.clear();
         const char* err = lua_tostring(NL, -1);
         lua_unref(ActorState, threadRef);
         lua_pop(NL, 1);
@@ -1408,13 +1481,32 @@ void register_lib(lua_State* L)
 
 void ResetLibraryState()
 {
+    std::vector<std::pair<lua_State*, int>> envRefsToDispose;
     {
         std::lock_guard<std::mutex> lock(g_actorMapMutex);
+        envRefsToDispose.reserve(g_actorExecEnvRefs.size());
+        for (const auto& kv : g_actorExecEnvRefs)
+        {
+            if (kv.second <= LUA_REFNIL)
+                continue;
+            lua_State* owner = nullptr;
+            auto it = g_actorMainThread.find(kv.first);
+            if (it != g_actorMainThread.end())
+                owner = it->second;
+            else if (Shared::ExploitThread && Shared::ExploitThread->global == kv.first)
+                owner = Shared::ExploitThread;
+            else if (Shared::RobloxState && Shared::RobloxState->global == kv.first)
+                owner = Shared::RobloxState;
+            if (owner && CheckMemory(reinterpret_cast<uintptr_t>(owner)) && owner->tt == LUA_TTHREAD)
+                envRefsToDispose.emplace_back(owner, kv.second);
+        }
         g_actorPtrByGlobal.clear();
         g_actorMainThread.clear();
         g_actorStateByPtr.clear();
         g_actorExecEnvRefs.clear();
     }
+    for (const auto& entry : envRefsToDispose)
+        lua_unref(entry.first, entry.second);
     {
         std::lock_guard<std::mutex> lock(commMutex);
         commIdToData.clear();

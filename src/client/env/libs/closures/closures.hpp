@@ -104,6 +104,7 @@ extern int funcnameinc;
 extern std::unordered_map<Closure*, HookRecord> HookRecords;
 extern std::shared_mutex HookRecordsMutex;
 extern std::atomic<int> HookedCClosureCount;
+extern std::atomic<uint64_t> HookRecordsVersion;
 extern std::unordered_map<Proto*, int> HookProtoRecords;
 extern std::unordered_map<Proto*, ProtoHookBackup> HookedProtos;
 extern std::unordered_map<Proto*, Proto*> ClonedProtoOrigins;

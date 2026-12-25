@@ -47,13 +47,15 @@ std::unique_ptr<httplib::Client> AcquireHttpClient(const std::string& scheme_hos
     cli->set_address_family(AF_INET);
     cli->set_tcp_nodelay(true);
     cli->set_keep_alive(true);
-    cli->set_follow_location(true);
+    // Do not auto-follow redirects: a blocked host could redirect to a second hop
+    // that the request-time guard never saw. The 3xx is returned to the caller.
+    cli->set_follow_location(false);
     cli->set_connection_timeout(3, 0);
     cli->set_read_timeout(15, 0);
     cli->set_write_timeout(15, 0);
     cli->set_decompress(false);
     if (isHttps)
-        cli->enable_server_certificate_verification(false);
+        cli->enable_server_certificate_verification(true);
     return cli;
 }
 
@@ -65,6 +67,11 @@ void ReleaseHttpClient(const std::string& scheme_host, std::unique_ptr<httplib::
     auto& bucket = g_HttpClientPool[scheme_host];
     if (bucket.size() < kMaxPooledClientsPerHost)
         bucket.push_back({std::move(cli), std::chrono::steady_clock::now()});
+}
+
+bool HasCrlf(const std::string& value)
+{
+    return value.find('\r') != std::string::npos || value.find('\n') != std::string::npos;
 }
 
 bool IsLuarmorUrl(const std::string& url)
@@ -576,8 +583,6 @@ inline int module::core::environment::c_http::http_get(lua_State* L)
     std::string place_id;
     read_game_ids(L, game_id, place_id);
 
-    std::string hwid = get_hwid();
-
     using Json = nlohmann::json;
     httplib::Headers headers;
     Json session_id_json;
@@ -591,17 +596,15 @@ inline int module::core::environment::c_http::http_get(lua_State* L)
     headers.insert({("Roblox-Place-Id"), place_id});
     headers.insert({("Roblox-Game-Id"), game_id});
     headers.insert({("Exploit-Identifier"), luarmorTarget ? ("Seliware") : ModuleInfo::ExecutorName});
-    headers.insert({("Exploit-Guid"), hwid});
-    headers.insert({("Fingerprint"), hwid});
+    // HWID/fingerprint headers go only to the allowlisted Luarmor host path,
+    // never to an arbitrary script-chosen URL.
     if (luarmorTarget)
     {
+        const std::string hwid = get_hwid();
+        headers.insert({("Exploit-Guid"), hwid});
+        headers.insert({("Fingerprint"), hwid});
         headers.insert({("Seliware-Fingerprint"), hwid});
         headers.insert({("Seliware-User-Identifier"), hwid});
-    }
-    else
-    {
-        headers.insert({ModuleInfo::FingerprintHeader, hwid});
-        headers.insert({ModuleInfo::UserIdentifierHeader, hwid});
     }
     headers.insert({("Accept"), ("*/*")});
 
@@ -689,10 +692,13 @@ inline int module::core::environment::c_http::request(lua_State* L)
                 luaL_error(L, ("'Headers' must have string keys/values"));
 
             std::string key = lua_tostring(L, -2);
+            std::string value = lua_tostring(L, -1);
             if (_stricmp(key.c_str(), ("Content-Length")) == 0)
                 luaL_error(L, ("'Content-Length' cannot be overwritten"));
+            if (HasCrlf(key) || HasCrlf(value))
+                luaL_error(L, ("'Headers' must not contain CR or LF"));
 
-            headers.insert({key, lua_tostring(L, -1)});
+            headers.insert({key, value});
             lua_pop(L, 1);
         }
     }
@@ -708,11 +714,16 @@ inline int module::core::environment::c_http::request(lua_State* L)
             if (!lua_isstring(L, -2) || !lua_isstring(L, -1))
                 luaL_error(L, ("'Cookies' must have string keys/values"));
 
+            const std::string cookie_key = lua_tostring(L, -2);
+            const std::string cookie_value = lua_tostring(L, -1);
+            if (HasCrlf(cookie_key) || HasCrlf(cookie_value))
+                luaL_error(L, ("'Cookies' must not contain CR or LF"));
+
             if (!cookie_header.empty())
                 cookie_header += ("; ");
-            cookie_header += lua_tostring(L, -2);
+            cookie_header += cookie_key;
             cookie_header += ("=");
-            cookie_header += lua_tostring(L, -1);
+            cookie_header += cookie_value;
             lua_pop(L, 1);
         }
     }
@@ -739,8 +750,6 @@ inline int module::core::environment::c_http::request(lua_State* L)
     std::string place_id;
     read_game_ids(L, game_id, place_id);
 
-    std::string hwid = get_hwid();
-
     nlohmann::json session_id_json;
     session_id_json[("GameId")] = game_id;
     session_id_json[("PlaceId")] = place_id;
@@ -764,23 +773,19 @@ inline int module::core::environment::c_http::request(lua_State* L)
         headers.insert({("Roblox-Game-Id"), game_id});
     if (!has_header(("Exploit-Identifier")))
         headers.insert({("Exploit-Identifier"), luarmorTarget ? ("Seliware") : ModuleInfo::ExecutorName});
-    if (!has_header(("Exploit-Guid")))
-        headers.insert({("Exploit-Guid"), hwid});
-    if (!has_header(("Fingerprint")))
-        headers.insert({("Fingerprint"), hwid});
+    // HWID/fingerprint headers are opt-in for the allowlisted Luarmor host path only;
+    // arbitrary request() targets must not receive them by default.
     if (luarmorTarget)
     {
+        const std::string hwid = get_hwid();
+        if (!has_header(("Exploit-Guid")))
+            headers.insert({("Exploit-Guid"), hwid});
+        if (!has_header(("Fingerprint")))
+            headers.insert({("Fingerprint"), hwid});
         if (!has_header(("Seliware-Fingerprint")))
             headers.insert({("Seliware-Fingerprint"), hwid});
         if (!has_header(("Seliware-User-Identifier")))
             headers.insert({("Seliware-User-Identifier"), hwid});
-    }
-    else
-    {
-        if (!has_header((ModuleInfo::FingerprintHeader)))
-            headers.insert({(ModuleInfo::FingerprintHeader), hwid});
-        if (!has_header((ModuleInfo::UserIdentifierHeader)))
-            headers.insert({(ModuleInfo::UserIdentifierHeader), hwid});
     }
     if (!has_header(("Accept")))
         headers.insert({("Accept"), ("*/*")});
@@ -925,8 +930,6 @@ inline int module::core::environment::c_http::http_post(lua_State* L)
     std::string place_id;
     read_game_ids(L, game_id, place_id);
 
-    std::string hwid = get_hwid();
-
     using Json = nlohmann::json;
     httplib::Headers headers;
     Json session_id_json;
@@ -940,17 +943,15 @@ inline int module::core::environment::c_http::http_post(lua_State* L)
     headers.insert({("Roblox-Place-Id"), place_id});
     headers.insert({("Roblox-Game-Id"), game_id});
     headers.insert({("Exploit-Identifier"), luarmorTarget ? ("Seliware") : ModuleInfo::ExecutorName});
-    headers.insert({("Exploit-Guid"), hwid});
-    headers.insert({("Fingerprint"), hwid});
+    // HWID/fingerprint headers go only to the allowlisted Luarmor host path,
+    // never to an arbitrary script-chosen URL.
     if (luarmorTarget)
     {
+        const std::string hwid = get_hwid();
+        headers.insert({("Exploit-Guid"), hwid});
+        headers.insert({("Fingerprint"), hwid});
         headers.insert({("Seliware-Fingerprint"), hwid});
         headers.insert({("Seliware-User-Identifier"), hwid});
-    }
-    else
-    {
-        headers.insert({ModuleInfo::FingerprintHeader, hwid});
-        headers.insert({ModuleInfo::UserIdentifierHeader, hwid});
     }
     headers.insert({("Accept"), ("*/*")});
 

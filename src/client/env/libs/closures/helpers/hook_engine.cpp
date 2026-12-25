@@ -35,6 +35,7 @@ int funcnameinc = 0;
 std::unordered_map<Closure*, HookRecord> HookRecords;
 std::shared_mutex HookRecordsMutex;
 std::atomic<int> HookedCClosureCount{0};
+std::atomic<uint64_t> HookRecordsVersion{0};
 
 static void SyncHookedCClosureCountLocked()
 {
@@ -45,6 +46,7 @@ static void SyncHookedCClosureCountLocked()
             ++count;
     }
     HookedCClosureCount.store(count, std::memory_order_release);
+    HookRecordsVersion.fetch_add(1, std::memory_order_acq_rel);
 }
 std::unordered_map<Proto*, int> HookProtoRecords;
 std::unordered_map<Proto*, ProtoHookBackup> HookedProtos;
@@ -154,6 +156,7 @@ void ResetLibraryState()
         }
         HookRecords.clear();
         HookedCClosureCount.store(0, std::memory_order_release);
+        HookRecordsVersion.fetch_add(1, std::memory_order_acq_rel);
     }
     {
         std::unique_lock<std::shared_mutex> lk(HookRecordsMutex);

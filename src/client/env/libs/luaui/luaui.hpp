@@ -16,4 +16,5 @@ void note_frame(float mouseX, float mouseY);
 // Called from the scheduler tick on the Lua thread: runs the ImGui.OnRender
 // callback, which rebuilds the immediate-mode instructions for the next frame.
 void run_on_render(lua_State* L);
+void ResetLibraryState(lua_State* L);
 } // namespace Luaui

@@ -427,6 +427,24 @@ static std::vector<int> CollectRefs(const std::vector<LuaCallbacks>& cbs)
     return refs;
 }
 
+static constexpr size_t kMaxCallbackQueue = 4096;
+
+// Caller must hold callbackQueueMutex. The queue is drained from the Lua
+// thread; a stalled Lua thread must not let the network thread grow it without
+// bound, so excess callbacks are dropped and counted.
+static bool PushCallbackQueue(QueuedCallback&& qc)
+{
+    if (callbackQueue.size() >= kMaxCallbackQueue)
+    {
+        static std::atomic<uint64_t> droppedCallbacks{0};
+        if ((droppedCallbacks.fetch_add(1, std::memory_order_relaxed) & 0xFF) == 0)
+            OutputDebugStringA("[Raknet] callback queue full; dropping packet callback\n");
+        return false;
+    }
+    callbackQueue.push_back(std::move(qc));
+    return true;
+}
+
 static void QueueNetEvent(bool isSend, const uint8_t* data, uint32_t size, PacketPriority priority,
                           PacketReliability reliability, char channel)
 {
@@ -442,9 +460,7 @@ static void QueueNetEvent(bool isSend, const uint8_t* data, uint32_t size, Packe
     qc.isSend = isSend;
     qc.isNet = true;
     std::lock_guard<std::mutex> lock(callbackQueueMutex);
-    if (callbackQueue.size() >= 4096)
-        return;
-    callbackQueue.push_back(std::move(qc));
+    PushCallbackQueue(std::move(qc));
 }
 
 #include "client/env/libs/raknet/raknet_sync.inl"
@@ -649,7 +665,7 @@ int64_t __fastcall rakpeerSendSharedHook(int64_t* _this, int64_t* bitStream, Pac
                 return 0;
             }
         }
-        else if (packetId == 0xA1)
+        else if (packetId == 0xA1 && packetSize >= 6)
         {
             packetBytes[0] = 0xFF;
             packetBytes[1] = 0xFF;
@@ -940,7 +956,9 @@ static bool HandleRbxOutgoingPacket(const char* tag, uint64_t a2, uint64_t a3, u
         }
         if (sp.modified && !sp.modifiedBytes.empty() && rawPtr && sp.modifiedBytes.size() <= packetSize)
         {
-            const uint32_t newSize = static_cast<uint32_t>(sp.modifiedBytes.size());
+            uint32_t newSize = static_cast<uint32_t>(sp.modifiedBytes.size());
+            if (newSize > sizeof(localBuf))
+                newSize = static_cast<uint32_t>(sizeof(localBuf));
             SafeCopyBytes(rawPtr, sp.modifiedBytes.data(), newSize);
             copyLen = newSize;
             memcpy(localBuf, sp.modifiedBytes.data(), newSize);
@@ -991,7 +1009,7 @@ static void HandleRbxIncomingPacket(const uint8_t* data, uint32_t size)
                 qc.reliability = RELIABLE_ORDERED;
                 qc.orderingChannel = 0;
                 qc.isSend = false;
-                callbackQueue.push_back(std::move(qc));
+                PushCallbackQueue(std::move(qc));
             }
         }
     }
@@ -1218,7 +1236,7 @@ int raknet_add_receive_hook(lua_State* L)
             queued.reliability = RELIABLE_ORDERED;
             queued.orderingChannel = 0;
             queued.isSend = false;
-            callbackQueue.push_back(std::move(queued));
+            PushCallbackQueue(std::move(queued));
         }
     }
     char buf[160];
@@ -1673,8 +1691,8 @@ int raknet_receive(lua_State* L)
                 qc.reliability = static_cast<PacketReliability>(reliability);
                 qc.orderingChannel = static_cast<char>(channel);
                 qc.isSend = false;
-                callbackQueue.push_back(std::move(qc));
-                queued = true;
+                if (PushCallbackQueue(std::move(qc)))
+                    queued = true;
             }
         }
     }

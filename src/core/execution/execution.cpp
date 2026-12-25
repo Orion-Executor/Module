@@ -78,6 +78,7 @@ struct ThreadPerfRecord
 {
     Execution::CompileInfo compile;
     uint64_t id = 0;
+    uint64_t generation = 0;
     double startMs = 0.0;
     double endMs = 0.0;
     uint64_t yields = 0;
@@ -96,6 +97,101 @@ uint64_t g_nextPerfId = 1;
 uint64_t g_totalRuns = 0;
 uint64_t g_totalYields = 0;
 double g_peakExecuteMs = 0.0;
+
+bool IsReadableMemory(uintptr_t address)
+{
+    if (address < 0x10000 || address > 0x7FFFFFFFFFFF)
+        return false;
+
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<void*>(address), &mbi, sizeof(mbi)) == 0)
+        return false;
+    return mbi.State == MEM_COMMIT && (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) == 0;
+}
+
+// A raw lua_State* can be recycled by the allocator after its coroutine is
+// collected. Validate the struct and that it still belongs to the live global
+// state before trusting a cached perf entry keyed by that pointer.
+bool IsLiveStateInVM(lua_State* root, lua_State* candidate)
+{
+    if (!root || !candidate)
+        return false;
+    if (candidate == root)
+        return true;
+    if (!root->global)
+        return false;
+    if (!IsReadableMemory(reinterpret_cast<uintptr_t>(candidate)) ||
+        !IsReadableMemory(reinterpret_cast<uintptr_t>(candidate) + sizeof(lua_State)))
+        return false;
+
+    __try
+    {
+        if (candidate->tt != LUA_TTHREAD || candidate->global != root->global)
+            return false;
+        if (!candidate->ci || !candidate->base_ci || candidate->ci < candidate->base_ci)
+            return false;
+        if (!candidate->stack || !candidate->top || candidate->top < candidate->stack)
+            return false;
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+void ExpireStaleThreadPerfLocked(lua_State* live)
+{
+    if (!live)
+        return;
+    const uint64_t generation = Shared::StateGeneration.load(std::memory_order_acquire);
+    for (auto it = g_threadPerf.begin(); it != g_threadPerf.end();)
+    {
+        if (it->second.generation != generation ||
+            (it->first != live && !IsLiveStateInVM(live, it->first)))
+            it = g_threadPerf.erase(it);
+        else
+            ++it;
+    }
+}
+
+ThreadPerfRecord* FindThreadPerfLocked(lua_State* L)
+{
+    auto it = g_threadPerf.find(L);
+    if (it == g_threadPerf.end())
+        return nullptr;
+    if (it->second.generation != Shared::StateGeneration.load(std::memory_order_acquire))
+    {
+        g_threadPerf.erase(it);
+        return nullptr;
+    }
+    return &it->second;
+}
+
+void RemoveThreadPerfLocked(lua_State* L, uint64_t expectedId = 0)
+{
+    auto it = g_threadPerf.find(L);
+    if (it != g_threadPerf.end() && (expectedId == 0 || it->second.id == expectedId))
+        g_threadPerf.erase(it);
+}
+
+struct ThreadPerfGuard
+{
+    lua_State* state = nullptr;
+    uint64_t id = 0;
+    bool keepPending = false;
+
+    ~ThreadPerfGuard()
+    {
+        if (!state && id == 0)
+            return;
+        std::lock_guard<std::mutex> lock(g_perfMutex);
+        if (state)
+            RemoveThreadPerfLocked(state, id);
+        if (id != 0 && !keepPending)
+            g_pendingCompile.erase(id);
+    }
+};
 
 uint64_t RegisterPendingCompile(const Execution::CompileInfo& info)
 {
@@ -124,9 +220,12 @@ int PerfBegin(lua_State* L)
 {
     const uint64_t id = static_cast<uint64_t>(luaL_checknumber(L, 1));
     std::lock_guard<std::mutex> lock(g_perfMutex);
+    if (!g_threadPerf.empty())
+        ExpireStaleThreadPerfLocked(L);
     auto it = g_pendingCompile.find(id);
     ThreadPerfRecord record;
     record.id = id;
+    record.generation = Shared::StateGeneration.load(std::memory_order_acquire);
     if (it != g_pendingCompile.end())
     {
         record.compile = it->second;
@@ -145,26 +244,39 @@ int PerfEnd(lua_State* L)
 {
     const uint64_t id = static_cast<uint64_t>(luaL_optnumber(L, 1, 0));
     std::lock_guard<std::mutex> lock(g_perfMutex);
+    if (id != 0)
+        g_pendingCompile.erase(id);
     auto it = g_threadPerf.find(L);
-    if (it != g_threadPerf.end() && (id == 0 || it->second.id == id))
+    if (it != g_threadPerf.end())
     {
-        ThreadPerfRecord& record = it->second;
-        if (record.active)
+        const bool matches = it->second.generation == Shared::StateGeneration.load(std::memory_order_acquire) &&
+                             (id == 0 || it->second.id == id);
+        if (!matches)
         {
-            record.endMs = SteadyNowMs();
-            record.active = false;
-            const int memKb = lua_gc(L, LUA_GCCOUNT, 0);
-            const int memRemainder = lua_gc(L, LUA_GCCOUNTB, 0);
-            record.memoryBytes = static_cast<long long>(memKb) * 1024LL + static_cast<long long>(memRemainder);
-            const double execMs = record.endMs - record.startMs;
-            if (execMs > g_peakExecuteMs)
-                g_peakExecuteMs = execMs;
-            g_lastPerf = record;
-            g_perfHistory.push_front(record);
-            if (g_perfHistory.size() > kPerfHistoryMax)
-                g_perfHistory.pop_back();
+            // Pointer was recycled or the call belongs to an older execution;
+            // never finalize another run's record under this state.
+            g_threadPerf.erase(it);
         }
-        g_threadPerf.erase(it);
+        else
+        {
+            ThreadPerfRecord& record = it->second;
+            if (record.active)
+            {
+                record.endMs = SteadyNowMs();
+                record.active = false;
+                const int memKb = lua_gc(L, LUA_GCCOUNT, 0);
+                const int memRemainder = lua_gc(L, LUA_GCCOUNTB, 0);
+                record.memoryBytes = static_cast<long long>(memKb) * 1024LL + static_cast<long long>(memRemainder);
+                const double execMs = record.endMs - record.startMs;
+                if (execMs > g_peakExecuteMs)
+                    g_peakExecuteMs = execMs;
+                g_lastPerf = record;
+                g_perfHistory.push_front(record);
+                if (g_perfHistory.size() > kPerfHistoryMax)
+                    g_perfHistory.pop_back();
+            }
+            g_threadPerf.erase(it);
+        }
     }
     return 0;
 }
@@ -369,6 +481,9 @@ Execution::Result ExecuteBytecodeImpl(lua_State* L, const std::string& Bytecode,
         return Result;
     }
 
+    ThreadPerfGuard perfGuard;
+    perfGuard.state = ExecutionThread;
+
     luaL_sandboxthread(ExecutionThread);
     task_scheduler::SetThreadCapabilities(ExecutionThread, 8, MaxCapabilities);
 
@@ -398,6 +513,7 @@ Execution::Result ExecuteBytecodeImpl(lua_State* L, const std::string& Bytecode,
     uint64_t perfId = 0;
     if (WrapWithPerf(ExecutionThread, closureIndex, perfInfo, perfId))
     {
+        perfGuard.id = perfId;
         struct Closure* Wrapped = clvalue(luaA_toobject(ExecutionThread, -1));
         if (Wrapped)
             task_scheduler::SetProtoCapabilities(Wrapped->l.p, &MaxCapabilities);
@@ -419,11 +535,13 @@ Execution::Result ExecuteBytecodeImpl(lua_State* L, const std::string& Bytecode,
             lua_pop(ExecutionThread, 1);
             DiscardPendingCompile(perfId);
             perfId = 0;
+            perfGuard.id = 0;
             Result.code = Execution::ResultCode::RuntimeFailed;
             Result.error = ErrorText;
         }
         else
         {
+            perfGuard.keepPending = true;
             Result.code = Execution::ResultCode::Success;
         }
     }
@@ -439,6 +557,7 @@ Execution::Result ExecuteBytecodeImpl(lua_State* L, const std::string& Bytecode,
             lua_pop(ExecutionThread, 1);
             DiscardPendingCompile(perfId);
             perfId = 0;
+            perfGuard.id = 0;
             Result.code = Execution::ResultCode::RuntimeFailed;
             Result.error = ErrorText;
         }
@@ -492,12 +611,13 @@ void Execution::ExecuteScript(lua_State* L, std::string Script)
 void Execution::RecordYield(lua_State* L)
 {
     std::lock_guard<std::mutex> lock(g_perfMutex);
-    auto it = g_threadPerf.find(L);
-    if (it != g_threadPerf.end())
+    ThreadPerfRecord* current = FindThreadPerfLocked(L);
+    if (current)
     {
-        ++it->second.yields;
+        ++current->yields;
     }
-    else if (g_hasLastPerf && g_lastPerf.active)
+    else if (g_hasLastPerf && g_lastPerf.active &&
+             g_lastPerf.generation == Shared::StateGeneration.load(std::memory_order_acquire))
     {
         ++g_lastPerf.yields;
     }
@@ -524,16 +644,22 @@ int Execution::LuaGetPerf(lua_State* L)
     double nowMs = SteadyNowMs();
     {
         std::lock_guard<std::mutex> lock(g_perfMutex);
-        auto it = g_threadPerf.find(L);
-        if (it != g_threadPerf.end())
+        ThreadPerfRecord* current = FindThreadPerfLocked(L);
+        if (current)
         {
-            record = it->second;
+            record = *current;
             hasRecord = true;
         }
-        else if (g_hasLastPerf)
+        else
         {
-            record = g_lastPerf;
-            hasRecord = true;
+            if (!g_threadPerf.empty())
+                ExpireStaleThreadPerfLocked(L);
+            if (g_hasLastPerf &&
+                g_lastPerf.generation == Shared::StateGeneration.load(std::memory_order_acquire))
+            {
+                record = g_lastPerf;
+                hasRecord = true;
+            }
         }
         if (record.active)
             record.endMs = nowMs;

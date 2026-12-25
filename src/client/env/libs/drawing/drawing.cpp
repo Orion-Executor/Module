@@ -729,7 +729,7 @@ void AssignProperty(lua_State* L, const ObjectRef& ref, const char* key, int vid
 
     vidx = lua_absindex(L, vidx);
 
-    std::lock_guard<std::recursive_mutex> lk(g_mutex);
+    std::unique_lock<std::recursive_mutex> lk(g_mutex);
     Object* o = ref.get();
 
     if (!strcmp(key, ("Visible")))
@@ -1018,7 +1018,16 @@ void AssignProperty(lua_State* L, const ObjectRef& ref, const char* key, int vid
             size_t n = 0;
             const char* s = luaL_checklstring(L, vidx, &n);
             o->fontData.assign(s ? s : (""), n);
-            o->drawingFont = RegisterFontBytes(o->fontData.data(), o->fontData.size(), o->fontPixelSize);
+            const std::string data = o->fontData;
+            const float pixelSize = o->fontPixelSize;
+            // RegisterFontBytes takes g_fontMutex exclusively and rebuilds the
+            // ImGui atlas; hk_present holds g_fontMutex shared and then takes
+            // g_mutex in RenderAll. Never hold g_mutex across this call.
+            lk.unlock();
+            ImFont* font = RegisterFontBytes(data.data(), data.size(), pixelSize);
+            lk.lock();
+            if (!o->destroyed && o->id == ref->id)
+                o->drawingFont = font;
             return;
         }
         if (!strcmp(key, ("PixelSize")) || !strcmp(key, ("Size")))
@@ -1028,7 +1037,14 @@ void AssignProperty(lua_State* L, const ObjectRef& ref, const char* key, int vid
                 luaL_argerror(L, vidx, ("font PixelSize must be positive"));
             o->fontPixelSize = size;
             if (!o->fontData.empty())
-                o->drawingFont = RegisterFontBytes(o->fontData.data(), o->fontData.size(), o->fontPixelSize);
+            {
+                const std::string data = o->fontData;
+                lk.unlock();
+                ImFont* font = RegisterFontBytes(data.data(), data.size(), size);
+                lk.lock();
+                if (!o->destroyed && o->id == ref->id)
+                    o->drawingFont = font;
+            }
             return;
         }
         break;

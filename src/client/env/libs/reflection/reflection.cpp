@@ -19,6 +19,7 @@ namespace Reflection
 {
 std::unordered_map<uintptr_t, std::unordered_map<uintptr_t, bool>> scriptable_overrides;
 std::unordered_map<uintptr_t, std::unordered_map<std::string, CallbackRecord>> callback_values;
+static lua_State* g_callbackLua = nullptr;
 
 bool can_read(uintptr_t address, size_t size) noexcept
 {
@@ -395,7 +396,22 @@ std::vector<uintptr_t> get_all_properties_for_instance(uintptr_t instance)
 void ResetLibraryState()
 {
     scriptable_overrides.clear();
+    if (g_callbackLua)
+    {
+        for (auto& instanceEntry : callback_values)
+        {
+            for (auto& propertyEntry : instanceEntry.second)
+            {
+                CallbackRecord& record = propertyEntry.second;
+                if (record.FunctionRef > LUA_REFNIL)
+                    lua_unref(g_callbackLua, record.FunctionRef);
+                if (record.ThreadRef > LUA_REFNIL)
+                    lua_unref(g_callbackLua, record.ThreadRef);
+            }
+        }
+    }
     callback_values.clear();
+    g_callbackLua = nullptr;
 }
 
 void TrackCallbackValue(lua_State* L, int instanceIndex, int propertyIndex, int valueIndex)
@@ -419,7 +435,17 @@ void TrackCallbackValue(lua_State* L, int instanceIndex, int propertyIndex, int 
     lua_pushthread(L);
     const int threadRef = lua_ref(L, -1);
     lua_pop(L, 1);
-    callback_values[instance][property] = {functionRef, Shared::StateGeneration.load(), threadRef};
+    g_callbackLua = L;
+    auto& instanceMap = callback_values[instance];
+    auto existing = instanceMap.find(property);
+    if (existing != instanceMap.end())
+    {
+        if (existing->second.FunctionRef > LUA_REFNIL)
+            lua_unref(L, existing->second.FunctionRef);
+        if (existing->second.ThreadRef > LUA_REFNIL)
+            lua_unref(L, existing->second.ThreadRef);
+    }
+    instanceMap[property] = {functionRef, Shared::StateGeneration.load(), threadRef};
 }
 
 void ClearTrackedCallback(lua_State* L, int instanceIndex, int propertyIndex)
@@ -440,7 +466,14 @@ void ClearTrackedCallback(lua_State* L, int instanceIndex, int propertyIndex)
     auto instanceIt = callback_values.find(instance);
     if (instanceIt == callback_values.end())
         return;
-    instanceIt->second.erase(property);
+    auto propIt = instanceIt->second.find(property);
+    if (propIt == instanceIt->second.end())
+        return;
+    if (propIt->second.FunctionRef > LUA_REFNIL)
+        lua_unref(L, propIt->second.FunctionRef);
+    if (propIt->second.ThreadRef > LUA_REFNIL)
+        lua_unref(L, propIt->second.ThreadRef);
+    instanceIt->second.erase(propIt);
     if (instanceIt->second.empty())
         callback_values.erase(instanceIt);
 }

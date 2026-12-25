@@ -155,8 +155,8 @@
     <ClCompile Include="src\core\bridge\bridge.cpp" />
     <ClCompile Include="src\core\mcp\mcp_server.cpp" />
     <ClCompile Include="src\core\scheduler\scheduler.cpp" />
-    <ClCompile Include="src/core/remotespy/remotespy.cpp" />
     <ClCompile Include="src\core\updater\updater.cpp" />
+    <ClCompile Include="src/core/remotespy/remotespy.cpp" />
     <ClCompile Include="src\entry.cpp" />
     <ClCompile Include="src\renderer\graphics.cpp" />
     <ClCompile Include="src\renderer\ui\ui.cpp" />
@@ -199,12 +199,12 @@
     <ClInclude Include="src\client\env\libs\instance\instance.hpp" />
     <ClInclude Include="src\client\env\libs\lua_state_proxy\lua_state_proxy.hpp" />
     <ClInclude Include="src\core\module_info.hpp" />
+    <ClInclude Include="src\core\updater\updater.hpp" />
     <ClInclude Include="src\core\embed\embedded_scripts.hpp" />
     <ClInclude Include="src\core\trust\build_identity.hpp" />
     <ClInclude Include="src\core\trust\orion_pubkey.hpp" />
     <ClInclude Include="src\core\trust\pe_marker.hpp" />
     <ClInclude Include="src\core\trust\signature.hpp" />
-    <ClInclude Include="src\core\updater\updater.hpp" />
     <ClInclude Include="src\client\env\libs\metatable\metatable.hpp" />
     <ClInclude Include="src\client\env\libs\misc\misc.hpp" />
     <ClInclude Include="src\client\env\libs\misc\decompiler_options.hpp" />

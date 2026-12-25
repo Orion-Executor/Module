@@ -8,6 +8,7 @@
 #include "utils/utils.hpp"
 
 #include <lapi.h>
+#include <mutex>
 namespace Debug
 {
 
@@ -92,19 +93,32 @@ static int proto_proxy_tostring(lua_State* L)
 }
 
 static std::vector<std::pair<lua_State*, int>> g_PendingProtoUnrefs;
+static std::mutex g_PendingProtoUnrefsMutex;
 
 static void drain_proto_unrefs(lua_State* L)
 {
-    if (!L || g_PendingProtoUnrefs.empty())
+    if (!L)
         return;
-    for (const auto& pending : g_PendingProtoUnrefs)
+    std::vector<int> refs;
     {
-        if (pending.first == L && pending.second > LUA_REFNIL)
-            lua_unref(L, pending.second);
+        std::lock_guard<std::mutex> guard(g_PendingProtoUnrefsMutex);
+        if (g_PendingProtoUnrefs.empty())
+            return;
+        auto it = g_PendingProtoUnrefs.begin();
+        while (it != g_PendingProtoUnrefs.end())
+        {
+            if (it->first == L)
+            {
+                if (it->second > LUA_REFNIL)
+                    refs.push_back(it->second);
+                it = g_PendingProtoUnrefs.erase(it);
+            }
+            else
+                ++it;
+        }
     }
-    g_PendingProtoUnrefs.erase(std::remove_if(g_PendingProtoUnrefs.begin(), g_PendingProtoUnrefs.end(),
-                                              [L](const auto& p) { return p.first == L; }),
-                               g_PendingProtoUnrefs.end());
+    for (int ref : refs)
+        lua_unref(L, ref);
 }
 
 static void proto_proxy_dtor(lua_State* L, void* userdata)
@@ -113,8 +127,12 @@ static void proto_proxy_dtor(lua_State* L, void* userdata)
     // Removing refs inside GC teardown is unsafe; queue them for the next
     // debug call on the same state so repeated getproto/getprotos stops
     // pinning every owning closure forever.
-    if (L && ud && ud->keepRef > LUA_REFNIL && g_PendingProtoUnrefs.size() < 4096)
-        g_PendingProtoUnrefs.emplace_back(L, ud->keepRef);
+    if (L && ud && ud->keepRef > LUA_REFNIL)
+    {
+        std::lock_guard<std::mutex> guard(g_PendingProtoUnrefsMutex);
+        if (g_PendingProtoUnrefs.size() < 4096)
+            g_PendingProtoUnrefs.emplace_back(L, ud->keepRef);
+    }
     if (ud)
         ud->keepRef = LUA_NOREF;
 }

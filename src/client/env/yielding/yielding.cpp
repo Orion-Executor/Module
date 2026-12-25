@@ -69,19 +69,38 @@ class YieldWorkerPool
     bool m_started = false;
 };
 
-YieldWorkerPool g_YieldWorkerPool;
+YieldWorkerPool& YieldPool()
+{
+    // Heap singleton intentionally never destroyed: static destruction would
+    // destroy joinable worker threads and call std::terminate during DLL/process
+    // teardown. The OS reclaims the pool and its threads on exit.
+    static YieldWorkerPool* pool = new YieldWorkerPool();
+    return *pool;
+}
 } // namespace
+
+// Updated by the scheduler on user script requests/execution and by this file
+// on every yield/resume. RunYield gates forced full GC on this recent activity
+// only; a parked yield must not keep the collector running forever.
+std::atomic<uint64_t> g_LastUserScriptActivityMs{0};
+std::atomic<uint32_t> g_ActiveYieldResumptions{0};
 
 void Yielding::RunYield()
 {
     // Keep the collector cycling for scripts that only allocate small chunks,
-    // but never run a stop-the-world full GC while no user script has been
-    // requested on this DataModel: an idle game shares this Luau global state
-    // and a forced full collection every 3s caused periodic frame drops.
+    // but only while there was recent user script activity. AnyUserScriptRequested
+    // stays true forever after the first request, which made this stop-the-world
+    // collection run every 3s even on idle games; a parked yield never expires it
+    // either, so the GC gate must not depend on the active-yield count.
+    constexpr ULONGLONG kGcIntervalMs = 3000;
+    constexpr ULONGLONG kActivityWindowMs = 5000;
     static ULONGLONG s_lastForcedGc = GetTickCount64();
     const ULONGLONG now = GetTickCount64();
-    if (Shared::AnyUserScriptRequested.load(std::memory_order_acquire) && now - s_lastForcedGc >= 3000 &&
-        Shared::ExploitThread && Shared::ExploitThread->global)
+    const ULONGLONG lastActivity = g_LastUserScriptActivityMs.load(std::memory_order_acquire);
+    const bool recentActivity =
+        lastActivity != 0 && now >= lastActivity && (now - lastActivity) <= kActivityWindowMs;
+    if (recentActivity && now - s_lastForcedGc >= kGcIntervalMs && Shared::ExploitThread &&
+        Shared::ExploitThread->global)
     {
         auto* g = Shared::ExploitThread->global;
         // Never interfere with code that deliberately pauses GC (getgc grace).
@@ -113,7 +132,8 @@ void Yielding::RunYield()
 int Yielding::YieldExecution(lua_State* L, const std::function<Yielded()>& YieldingClosure)
 {
     Execution::RecordYield(L);
-    const uint64_t Generation = Shared::StateGeneration.load();
+    const uint64_t Generation = Shared::StateGeneration.load(std::memory_order_acquire);
+    lua_State* const ExpectedOwner = Shared::ExploitThread;
     // shared->scriptContext points to an interface subobject, while Resume
     // expects the native ScriptContext owner plus its Face offset.
     const uintptr_t ScriptContext = task_scheduler::GetScriptContext(Shared::LastDataModel);
@@ -123,16 +143,23 @@ int Yielding::YieldExecution(lua_State* L, const std::function<Yielded()>& Yield
     int YieldedThreadRef = lua_ref(L, -1);
     lua_pop(L, 1);
 
-    g_YieldWorkerPool.Enqueue(
+    g_LastUserScriptActivityMs.store(GetTickCount64(), std::memory_order_release);
+    g_ActiveYieldResumptions.fetch_add(1, std::memory_order_acq_rel);
+
+    YieldPool().Enqueue(
         [=]()
         {
             Yielded ResumeFunction = YieldingClosure();
-            if (Generation != Shared::StateGeneration.load())
+            if (Generation != Shared::StateGeneration.load(std::memory_order_acquire))
             {
-                // Generation changed while the worker ran; hand the unref back to
-                // the game thread instead of leaking the registry reference.
-                std::lock_guard<std::mutex> lock(Shared::YieldQueueMutex);
-                Shared::YieldQueue.emplace([=]() -> void { lua_unref(L, YieldedThreadRef); });
+                // State was reset while the worker ran. Reset cleared the queue
+                // and the old lua_State/registry no longer exists; never hand a
+                // stale L to lua_unref, just let the old state die with it.
+                return;
+            }
+            if (Shared::ExploitThread != ExpectedOwner)
+            {
+                g_ActiveYieldResumptions.fetch_sub(1, std::memory_order_acq_rel);
                 return;
             }
 
@@ -141,9 +168,11 @@ int Yielding::YieldExecution(lua_State* L, const std::function<Yielded()>& Yield
                 Shared::YieldQueue.emplace(
                     [=]() -> void
                     {
-                        if (Generation != Shared::StateGeneration.load())
+                        if (Generation != Shared::StateGeneration.load(std::memory_order_acquire))
+                            return;
+                        if (Shared::ExploitThread != ExpectedOwner)
                         {
-                            lua_unref(L, YieldedThreadRef);
+                            g_ActiveYieldResumptions.fetch_sub(1, std::memory_order_acq_rel);
                             return;
                         }
                         RBX::LiveThreadRef YieldingLuaThreadObject{};
@@ -169,6 +198,8 @@ int Yielding::YieldExecution(lua_State* L, const std::function<Yielded()>& Yield
                                                     &YieldState, &YieldingLuaThread, Results, false, nullptr);
 
                         lua_unref(L, YieldedThreadRef);
+                        g_ActiveYieldResumptions.fetch_sub(1, std::memory_order_acq_rel);
+                        g_LastUserScriptActivityMs.store(GetTickCount64(), std::memory_order_release);
                     });
             }
         });

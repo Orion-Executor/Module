@@ -1,6 +1,7 @@
 #include "client/env/libs/websocket/websocket.hpp"
 
 #include "client/env/env.hpp"
+#include "client/env/libs/http/http.hpp"
 #include "client/env/yielding/yielding.hpp"
 #include "core/diagnostics/log.hpp"
 #include "core/execution/execution.hpp"
@@ -53,6 +54,8 @@ struct connection
 std::mutex g_lock;
 std::unordered_map<std::uint64_t, std::shared_ptr<connection>> g_sockets;
 std::uint64_t g_nextId = 1;
+constexpr std::size_t kMaxMessageSize = 16 * 1024 * 1024;
+constexpr std::size_t kMaxInboxMessages = 1024;
 
 std::wstring widen(const std::string& text)
 {
@@ -78,19 +81,7 @@ address parse(const std::string& rawUrl)
 {
     address out;
 
-    std::string url = rawUrl;
-    const std::size_t deadEcho = url.find("echo.websocket.events");
-    if (deadEcho != std::string::npos)
-    {
-        // echo.websocket.events is gone. Redirect to Postman's raw echo,
-        // but over TLS: the plain ws:// (port 80) route to postman-echo
-        // times out (WinHTTP 12002) while wss:// on 443 completes in ~1s.
-        url.replace(deadEcho, 21, "ws.postman-echo.com/raw");
-        if (url.rfind("ws://", 0) == 0)
-            url.replace(0, 5, "wss://");
-    }
-
-    std::string rest = url;
+    std::string rest = rawUrl;
     if (rest.rfind("wss://", 0) == 0)
     {
         out.secure = true;
@@ -231,7 +222,14 @@ void pump(std::shared_ptr<connection> state)
             binary = true;
 
         if (read > 0)
+        {
+            if (message.size() + read > kMaxMessageSize)
+            {
+                LOGF("WebSocket", "pump message exceeds cap");
+                break;
+            }
             message.append(chunk, read);
+        }
 
         const bool complete = kind == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE ||
                               kind == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE;
@@ -241,6 +239,13 @@ void pump(std::shared_ptr<connection> state)
         size_t messageSize = message.size();
         {
             std::lock_guard<std::mutex> guard(state->lock);
+            if (state->inbox.size() >= kMaxInboxMessages)
+            {
+                LOGF("WebSocket", "pump inbox full, dropping message len=%zu", messageSize);
+                message.clear();
+                binary = false;
+                continue;
+            }
             state->inbox.push_back(inbound_message{std::move(message), binary});
         }
         LOGF("WebSocket", "pump recv len=%zu binary=%d", messageSize, binary ? 1 : 0);
@@ -294,13 +299,7 @@ bool ConnectBlocking(const address& target, std::shared_ptr<connection>& outStat
         return false;
     }
 
-    if (target.secure)
-    {
-        DWORD relax = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID |
-                      SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
-        WinHttpSetOption(request, WINHTTP_OPTION_SECURITY_FLAGS, &relax, sizeof(relax));
-    }
-
+    // WinHTTP validates the server certificate by default; never relax it here.
     int step = 0;
     DWORD reason = 0;
 
@@ -364,6 +363,9 @@ int open(lua_State* L)
 {
     const std::string url = luaL_checkstring(L, 1);
     LOGF("WebSocket", "open enter url=%s", url.c_str());
+
+    if (module::core::environment::c_http::is_url_blocked(url))
+        luaL_error(L, "the host is blocked");
 
     const address target = parse(url);
     if (!target.valid)

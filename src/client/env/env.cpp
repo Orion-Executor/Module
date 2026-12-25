@@ -711,6 +711,8 @@ void EnvironmentAPI::initalizeEnvironment(lua_State* L)
     LuaStateProxy::ResetLibraryState();
     Oth::ResetLibrary();
     Websocket::teardown();
+    if (Shared::RobloxPcallRef > LUA_REFNIL && L)
+        lua_unref(L, Shared::RobloxPcallRef);
     Shared::RobloxPcallRef = LUA_NOREF;
     lua_getglobal(L, "pcall");
     if (lua_isfunction(L, -1))

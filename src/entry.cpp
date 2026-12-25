@@ -15,7 +15,6 @@
 #include "core/trust/build_identity.hpp"
 #include "core/trust/pe_marker.hpp"
 #include "core/trust/signature.hpp"
-#include "core/updater/updater.hpp"
 #include "handler/tp_handler.hpp"
 #include "renderer/graphics.hpp"
 #include "renderer/ui/ui.hpp"
@@ -149,7 +148,6 @@ void MainThread(HMODULE hModule)
         break;
     }
 
-    Updater::StartBackgroundCheck();
     // Shared data lives in %LOCALAPPDATA%\Roblox\Versions\Orion, next to the
     // Roblox version-* folders, so Workspace, Scripts and settings survive
     // Roblox updates. Fall back to %LOCALAPPDATA%\Roblox\Versions\Orion when
@@ -194,7 +192,6 @@ void MainThread(HMODULE hModule)
     module::core::graphics::graphics->initialize();
     Health::SetComponent("Graphics", module::core::graphics::graphics->is_initialized,
                          module::core::graphics::graphics->is_initialized ? "initialized" : "swapchain not ready");
-    Health::SetComponent("Updater", true, "background check started");
     module::core::graphics::ui::c_ui::queue_toast("Orion", "Welcome to Orion");
 }
 

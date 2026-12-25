@@ -2057,11 +2057,11 @@ int getscriptclosure(lua_State* L)
         className != ("CoreScript"))
         return ScriptError(L, ("Script expected"));
 
-    void* userdata = lua_touserdata(L, 1);
-    if (!userdata)
+    void** userdata = static_cast<void**>(lua_touserdata(L, 1));
+    if (!userdata || !*userdata || !Util::CheckMemory(reinterpret_cast<std::uintptr_t>(*userdata)))
         return ScriptError(L, ("Invalid Instance"));
 
-    const std::uintptr_t script = *reinterpret_cast<const uintptr_t*>(userdata);
+    const std::uintptr_t script = reinterpret_cast<std::uintptr_t>(*userdata);
 
     if (!script)
         return ScriptError(L, ("Invalid Instance"));
@@ -2084,11 +2084,10 @@ int getscriptclosure(lua_State* L)
         return 1;
     }
 
-    // 0.751.0.7511594's LuaVMLoad expects the 8-byte plain marker followed by
-    // the raw decoded Luau bytecode. The compare target lives in .rdata at
-    // 0x6BC2388 (referenced by LuaVMLoad at 0x200D1E7). The old .1587
-    // address 0x6BC2378 now holds an unrelated pointer.
-    const uint64_t magic = *reinterpret_cast<const uint64_t*>(REBASE(0x6BC2388));
+    // 0.751.0.7511605's LuaVMLoad expects the 8-byte plain marker followed by
+    // the raw decoded Luau bytecode. The compare target moved in .rdata from
+    // 0x6BC2388 to 0x6BC23F0 (+0x68); the old address now contains zeros.
+    const uint64_t magic = *reinterpret_cast<const uint64_t*>(REBASE(0x6BC23F0));
     std::string payload;
     payload.resize(sizeof(magic) + decoded.size());
     std::memcpy(payload.data(), &magic, sizeof(magic));
@@ -2574,14 +2573,14 @@ int getmenv(lua_State* L)
         return 1;
     }
 
-    void* userdata = lua_touserdata(L, 1);
-    if (!userdata)
+    void** userdata = static_cast<void**>(lua_touserdata(L, 1));
+    if (!userdata || !*userdata || !Util::CheckMemory(reinterpret_cast<std::uintptr_t>(*userdata)))
     {
         lua_pushnil(L);
         return 1;
     }
 
-    const std::uintptr_t script = *reinterpret_cast<std::uintptr_t*>(userdata);
+    const std::uintptr_t script = reinterpret_cast<std::uintptr_t>(*userdata);
 
     // 1) the module already ran — its coroutine still owns the real env
     if (PushThreadEnvForScript(L, script))

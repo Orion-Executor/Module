@@ -14,6 +14,7 @@
 #include "client/env/libs/reflection/reflection.hpp"
 #include "client/env/libs/signals/signals.hpp"
 #include "client/env/libs/websocket/websocket.hpp"
+#include "client/env/hooks/hooks.hpp"
 #include "client/env/yielding/yielding.hpp"
 #include "core/autoexec/autoexec.hpp"
 #include "core/diagnostics/health.hpp"
@@ -112,6 +113,65 @@ static LONG CALLBACK SkipExecuteFault(PEXCEPTION_POINTERS Info)
 }
 } // namespace
 
+extern std::atomic<uint64_t> g_LastUserScriptActivityMs;
+extern std::atomic<uint32_t> g_ActiveYieldResumptions;
+
+namespace
+{
+// Raw job/context read with SEH. Kept free of unwinding objects so MSVC
+// does not reject the __try block with C2712.
+bool ReadScriptContextRaw(uintptr_t Job, uintptr_t DataModel, uintptr_t& ContextOut, uintptr_t& ContextDataModelOut)
+{
+    ContextOut = 0;
+    ContextDataModelOut = 0;
+    __try
+    {
+        ContextOut = *reinterpret_cast<uintptr_t*>(Job + ClientOffsets::jobs_offsets::scriptContext);
+        if (ContextOut)
+            ContextDataModelOut = *reinterpret_cast<uintptr_t*>(ContextOut + ClientOffsets::ScriptContext::DataModel);
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+uintptr_t LookupScriptContextUncached(uintptr_t DataModel)
+{
+    const uintptr_t Job = task_scheduler::GetJobByTypeName("WaitingHybridScriptsJob", DataModel);
+    if (!Job)
+    {
+        ReportSchedulerError("ScriptContext lookup: waiting hybrid job is missing");
+        return 0;
+    }
+    uintptr_t Context = 0;
+    uintptr_t ContextDataModel = 0;
+    if (!ReadScriptContextRaw(Job, DataModel, Context, ContextDataModel))
+    {
+        ReportSchedulerError("ScriptContext lookup raised a memory exception");
+        return 0;
+    }
+    if (!Context)
+    {
+        ReportSchedulerError("ScriptContext lookup: job context is null");
+        return 0;
+    }
+    if (ContextDataModel != DataModel &&
+        ContextDataModel + ClientOffsets::DataModel::InstanceSubobject != DataModel)
+    {
+        char Message[256]{};
+        snprintf(Message, sizeof(Message),
+                 "ScriptContext DataModel mismatch: job=%p context=%p contextDataModel=%p expected=%p",
+                 reinterpret_cast<void*>(Job), reinterpret_cast<void*>(Context),
+                 reinterpret_cast<void*>(ContextDataModel), reinterpret_cast<void*>(DataModel));
+        ReportSchedulerError(Message);
+        return 0;
+    }
+    return Context;
+}
+} // namespace
+
 void task_scheduler::SetProtoCapabilities(Proto* Root, uintptr_t* Capabilities)
 {
     if (!Root)
@@ -202,42 +262,8 @@ uintptr_t task_scheduler::GetScriptContext(uintptr_t DataModel)
 {
     if (!DataModel)
         return 0;
-    __try
-    {
-        const auto lookup = [DataModel]()
-        { return task_scheduler::GetJobByTypeName("WaitingHybridScriptsJob", DataModel); };
-        const uintptr_t Job = lookup();
-        if (!Job)
-        {
-            ReportSchedulerError("ScriptContext lookup: waiting hybrid job is missing");
-            return 0;
-        }
-        const uintptr_t Context = *reinterpret_cast<uintptr_t*>(Job + ClientOffsets::jobs_offsets::scriptContext);
-        if (!Context)
-        {
-            ReportSchedulerError("ScriptContext lookup: job context is null");
-            return 0;
-        }
-        const uintptr_t ContextDataModel =
-            *reinterpret_cast<uintptr_t*>(Context + ClientOffsets::ScriptContext::DataModel);
-        if (ContextDataModel != DataModel &&
-            ContextDataModel + ClientOffsets::DataModel::InstanceSubobject != DataModel)
-        {
-            char Message[256]{};
-            snprintf(Message, sizeof(Message),
-                     "ScriptContext DataModel mismatch: job=%p context=%p contextDataModel=%p expected=%p",
-                     reinterpret_cast<void*>(Job), reinterpret_cast<void*>(Context),
-                     reinterpret_cast<void*>(ContextDataModel), reinterpret_cast<void*>(DataModel));
-            ReportSchedulerError(Message);
-            return 0;
-        }
-        return Context;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        ReportSchedulerError("ScriptContext lookup raised a memory exception");
-        return 0;
-    }
+
+    return LookupScriptContextUncached(DataModel);
 }
 
 inline bool CheckMemory(uintptr_t address)
@@ -377,6 +403,9 @@ static void DrainExecutionQueue(lua_State* L)
         PendingSource.swap(Shared::ExecutionRequests);
         PendingBytecode.swap(Shared::CompiledExecutionRequests);
     }
+
+    if (!PendingBytecode.empty() || !PendingSource.empty())
+        g_LastUserScriptActivityMs.store(GetTickCount64(), std::memory_order_release);
 
     std::vector<std::pair<Execution::ResultCallback, Execution::Result>> Completions;
     Completions.reserve(PendingBytecode.size());
@@ -868,6 +897,8 @@ void Reset(const char* Reason = "unknown")
     Shared::AnyUserScriptRequested.store(false, std::memory_order_release);
     g_InitExceptionCount = 0;
     Shared::StateGeneration.fetch_add(1);
+    g_LastUserScriptActivityMs.store(0, std::memory_order_release);
+    g_ActiveYieldResumptions.store(0, std::memory_order_release);
 
     std::lock_guard<std::mutex> stepLock(g_StepHookMutex);
 
@@ -875,6 +906,7 @@ void Reset(const char* Reason = "unknown")
 
     Websocket::teardown();
     Drawing::ResetLibraryState();
+    Luaui::ResetLibraryState(Shared::ExploitThread);
     Closures::ResetLibraryState();
     Signals::ResetLibraryState();
     Reflection::ResetLibraryState();
@@ -883,10 +915,12 @@ void Reset(const char* Reason = "unknown")
     Miscellaneous::ResetLibraryState();
     Oth::ResetLibrary();
     Execution::ResetPerfState();
+    Hooks::ResetHookState();
 
     Shared::ExploitThread = nullptr;
     Shared::RobloxState = nullptr;
     Shared::ScriptContext = 0;
+    g_RequireScriptContext = 0;
 
     {
         std::lock_guard<std::mutex> lock(Shared::YieldQueueMutex);
@@ -1479,7 +1513,14 @@ class CompileWorkerPool
     bool m_started = false;
 };
 
-CompileWorkerPool g_CompilePool;
+CompileWorkerPool& CompilePool()
+{
+    // Heap singleton intentionally never destroyed: static destruction would
+    // destroy joinable worker threads and call std::terminate during DLL/process
+    // teardown. The OS reclaims the pool and its threads on exit.
+    static CompileWorkerPool* pool = new CompileWorkerPool();
+    return *pool;
+}
 } // namespace
 
 void task_scheduler::RequestExecution(std::string Script)
@@ -1488,10 +1529,11 @@ void task_scheduler::RequestExecution(std::string Script)
         return;
 
     Shared::AnyUserScriptRequested.store(true, std::memory_order_release);
+    g_LastUserScriptActivityMs.store(GetTickCount64(), std::memory_order_release);
     // Compile off the game thread so large scripts never stall a render/step frame.
     const uint64_t gen = Shared::StateGeneration.load(std::memory_order_acquire);
     auto payload = std::make_shared<std::pair<std::string, uint64_t>>(std::move(Script), gen);
-    g_CompilePool.Enqueue(
+    CompilePool().Enqueue(
         [payload]()
         {
             Execution::CompileInfo info;
@@ -1531,6 +1573,7 @@ void task_scheduler::RequestExecutionTracked(std::string Script, Execution::Resu
     }
 
     Shared::AnyUserScriptRequested.store(true, std::memory_order_release);
+    g_LastUserScriptActivityMs.store(GetTickCount64(), std::memory_order_release);
     const uint64_t gen = Shared::StateGeneration.load(std::memory_order_acquire);
     struct TrackedCompileJob
     {
@@ -1539,7 +1582,7 @@ void task_scheduler::RequestExecutionTracked(std::string Script, Execution::Resu
         Execution::ResultCallback callback;
     };
     auto job = std::make_shared<TrackedCompileJob>(TrackedCompileJob{std::move(Script), gen, std::move(Callback)});
-    g_CompilePool.Enqueue(
+    CompilePool().Enqueue(
         [job]() mutable
         {
             std::string& src = job->script;

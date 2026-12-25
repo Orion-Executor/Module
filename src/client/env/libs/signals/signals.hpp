@@ -27,6 +27,8 @@ struct TrackedConnection
     int ThreadRef = -2;
     uint64_t Generation = 0;
     uintptr_t Internal = 0; // engine connection pointer, for :Disconnect() filtering
+    uintptr_t WeakObject = 0;
+    global_State* OwnerGlobal = nullptr;
 };
 
 extern std::unordered_map<uintptr_t, std::vector<TrackedConnection>> TrackedConnectionsBySignal;
@@ -42,6 +44,7 @@ struct RenderStepBinding
     double Priority = 0.0;
     int FunctionRef = LUA_NOREF;
     int ThreadRef = LUA_NOREF;
+    global_State* OwnerGlobal = nullptr;
 };
 
 struct RenderStepBinding2
@@ -50,6 +53,7 @@ struct RenderStepBinding2
     double Priority = 0.0;
     int FunctionRef = LUA_NOREF;
     int ThreadRef = LUA_NOREF;
+    global_State* OwnerGlobal = nullptr;
 };
 
 extern std::mutex RenderStepMutex;

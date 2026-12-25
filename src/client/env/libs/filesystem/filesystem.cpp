@@ -25,6 +25,7 @@ namespace Filesystem
 namespace
 {
 constexpr DWORD MAX_PATH_W = 4096;
+constexpr size_t kMaxReadFileSize = 64u * 1024u * 1024u;
 
 static const wchar_t* BLOCKED_EXTS[] = {
     L".exe", L".dll", L".bat", L".cmd", L".vbs", L".ps1", L".msi",  L".scr",  L".com",  L".pif", L".sh",
@@ -364,7 +365,14 @@ bool IsBlocked(const wchar_t* path)
 {
     const wchar_t* name = wcsrchr(path, L'\\');
     name = name ? name + 1 : path;
-    const wchar_t* ext = wcsrchr(name, L'.');
+
+    // Windows ignores trailing dots/spaces in a file name, so "probe.py." resolves
+    // to "probe.py". Trim them before reading the extension or the block is bypassable.
+    std::wstring normalized(name);
+    while (!normalized.empty() && (normalized.back() == L'.' || normalized.back() == L' '))
+        normalized.pop_back();
+
+    const wchar_t* ext = wcsrchr(normalized.c_str(), L'.');
     if (!ext)
         return false;
     for (int i = 0; BLOCKED_EXTS[i]; i++)
@@ -450,6 +458,12 @@ int readfile(lua_State* L)
     DWORD a = GetFileAttributesW(path);
     if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY))
         return Err(L, ("File does not exist"));
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &fad))
+        return Err(L, ("File does not exist"));
+    const unsigned long long fileSize = (static_cast<unsigned long long>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+    if (fileSize > kMaxReadFileSize)
+        return Err(L, ("File is too large"));
     char* data = nullptr;
     size_t len = 0;
     if (!FileIO(path, &data, &len, nullptr, 0, false))
@@ -652,6 +666,8 @@ int appendfileasync(lua_State* L)
         return Err(L, err);
     if (IsBlocked(path))
         return Err(L, ("Unsafe function"));
+    if (IsProgramExtension(path))
+        return Err(L, ("Writing program files is not allowed"));
 
     size_t len = 0;
     const char* data = luaL_checklstring(L, 2, &len);
@@ -1094,6 +1110,11 @@ int dofile(lua_State* L)
 
 static int PublishCustomAsset(lua_State* L, const wchar_t* path)
 {
+    if (IsBlocked(path))
+        return Err(L, ("Unsafe function"));
+    if (IsProgramExtension(path))
+        return Err(L, ("Publishing program files is not allowed"));
+
     static std::string randomFolder = GenerateRandomName(10);
 
     try
@@ -1168,6 +1189,10 @@ int writecustomasset(lua_State* L)
     wchar_t path[MAX_PATH_W] = {};
     if (!ResolvePath(L, 1, path, MAX_PATH_W, &err))
         return Err(L, err);
+    if (IsBlocked(path))
+        return Err(L, ("Unsafe function"));
+    if (IsProgramExtension(path))
+        return Err(L, ("Writing program files is not allowed"));
 
     size_t dataLen = 0;
     const char* data = luaL_checklstring(L, 2, &dataLen);

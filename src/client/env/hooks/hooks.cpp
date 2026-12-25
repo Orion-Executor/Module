@@ -42,6 +42,47 @@ static std::string AsciiLowerCopy(std::string_view value)
     return out;
 }
 
+// Lowercases into a stack buffer for names that fit (every blocklist entry is
+// well under 128 bytes), falling back to the caller's scratch string only for
+// oversized input so the hot path never touches the heap.
+static std::string_view AsciiLowerInto(std::string_view value, char* buffer, size_t bufferSize,
+                                       std::string& overflow)
+{
+    if (value.size() <= bufferSize)
+    {
+        for (size_t i = 0; i < value.size(); ++i)
+        {
+            const unsigned char c = static_cast<unsigned char>(value[i]);
+            buffer[i] = static_cast<char>(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c);
+        }
+        return std::string_view(buffer, value.size());
+    }
+    overflow = AsciiLowerCopy(value);
+    return overflow;
+}
+
+struct AsciiLowerHash
+{
+    using is_transparent = void;
+    size_t operator()(std::string_view value) const noexcept
+    {
+        return std::hash<std::string_view>{}(value);
+    }
+    size_t operator()(const std::string& value) const noexcept
+    {
+        return std::hash<std::string_view>{}(value);
+    }
+};
+
+struct AsciiLowerEqual
+{
+    using is_transparent = void;
+    bool operator()(std::string_view lhs, std::string_view rhs) const noexcept
+    {
+        return lhs == rhs;
+    }
+};
+
 static const std::vector<const char*> blocked_func_names = {
     //   "Load", dude, it isnt malicious
     "OpenScreenshotsFolder",
@@ -253,18 +294,18 @@ static const std::vector<const char*> blocked_func_names = {
     "AddToBlockList",
     "UpdatePlayerBlocked",
 };
-static const std::unordered_set<std::string> blocked_funcs = []
+static const std::unordered_set<std::string, AsciiLowerHash, AsciiLowerEqual> blocked_funcs = []
 {
-    std::unordered_set<std::string> out;
+    std::unordered_set<std::string, AsciiLowerHash, AsciiLowerEqual> out;
     for (const char* name : blocked_func_names)
         out.insert(AsciiLowerCopy(name));
     return out;
 }();
 
 static const std::vector<const char*> blocked_service_names = {};
-static const std::unordered_set<std::string> blocked_services = []
+static const std::unordered_set<std::string, AsciiLowerHash, AsciiLowerEqual> blocked_services = []
 {
-    std::unordered_set<std::string> out;
+    std::unordered_set<std::string, AsciiLowerHash, AsciiLowerEqual> out;
     for (const char* name : blocked_service_names)
         out.insert(AsciiLowerCopy(name));
     return out;
@@ -566,7 +607,9 @@ void LoadBlockListConfig()
 
 bool IsBlockedFunction(std::string_view name)
 {
-    const std::string key = AsciiLowerCopy(name);
+    char lowerBuffer[128];
+    std::string overflow;
+    const std::string_view key = AsciiLowerInto(name, lowerBuffer, sizeof(lowerBuffer), overflow);
     if (blocked_funcs.find(key) == blocked_funcs.end())
         return false;
     std::shared_lock<std::shared_mutex> lock(g_blockListMutex);
@@ -575,7 +618,9 @@ bool IsBlockedFunction(std::string_view name)
 
 static bool IsBlockedFunctionFor(lua_State* L, int targetIdx, std::string_view name)
 {
-    const std::string key = AsciiLowerCopy(name);
+    char lowerBuffer[128];
+    std::string overflow;
+    const std::string_view key = AsciiLowerInto(name, lowerBuffer, sizeof(lowerBuffer), overflow);
     if (blocked_funcs.find(key) == blocked_funcs.end())
         return false;
     {
@@ -670,6 +715,60 @@ static inline std::string_view sanitize_key_view(const char* str, size_t len, st
 static inline bool has_hooked_c_closure()
 {
     return Closures::HookedCClosureCount.load(std::memory_order_acquire) > 0;
+}
+
+// Cached view of Closures::HookRecords, rebuilt only when the hooked C-closure
+// count or HookRecords version changes. Game-script namecalls are hot; the full native __index pcall
+// below is only needed when a hooked closure can actually be reached as an
+// instance method. Hooked closures whose debugname matches the namecall key are
+// the only candidates; an unnamed hooked closure forces the conservative path.
+struct NamecallHookGateCache
+{
+    int hookedCount = -1;
+    uint64_t recordsVersion = 0;
+    bool conservative = false;
+    std::unordered_set<std::string, AsciiLowerHash, AsciiLowerEqual> names;
+};
+
+static std::shared_mutex g_namecallGateMutex;
+static NamecallHookGateCache g_namecallGateCache;
+
+static bool game_namecall_may_hit_hooked_method(std::string_view key)
+{
+    const int count = Closures::HookedCClosureCount.load(std::memory_order_acquire);
+    if (count <= 0)
+        return false;
+
+    const uint64_t version = Closures::HookRecordsVersion.load(std::memory_order_acquire);
+    {
+        std::shared_lock<std::shared_mutex> lk(g_namecallGateMutex);
+        if (g_namecallGateCache.hookedCount == count && g_namecallGateCache.recordsVersion == version)
+            return g_namecallGateCache.conservative || g_namecallGateCache.names.contains(key);
+    }
+
+    std::unique_lock<std::shared_mutex> lk(g_namecallGateMutex);
+    if (g_namecallGateCache.hookedCount != count || g_namecallGateCache.recordsVersion != version)
+    {
+        NamecallHookGateCache next;
+        next.hookedCount = count;
+        std::shared_lock<std::shared_mutex> hookLk(Closures::HookRecordsMutex);
+        next.recordsVersion = Closures::HookRecordsVersion.load(std::memory_order_acquire);
+        for (const auto& entry : Closures::HookRecords)
+        {
+            Closure* closure = entry.first;
+            if (!closure || !closure->isC)
+                continue;
+            const TString* name = closure->c.debugname;
+            if (!name || name->len == 0)
+            {
+                next.conservative = true;
+                break;
+            }
+            next.names.emplace(getstr(name), name->len);
+        }
+        g_namecallGateCache = std::move(next);
+    }
+    return g_namecallGateCache.conservative || g_namecallGateCache.names.contains(key);
 }
 
 static bool is_executor_state(lua_State* L)
@@ -1409,6 +1508,10 @@ int namecall_hook(lua_State* L)
 
     if (!has_hooked_c_closure() || (Shared::RobloxState && L->global != Shared::RobloxState->global))
         return RecordNamecallResult(L, entryNargs, original_namecall(L));
+    // Executor calls keep the full lookup so every hooked method resolves; game
+    // threads skip the registry lookup + pcall unless a hook name can match.
+    if (!executorState && !game_namecall_may_hit_hooked_method(key))
+        return RecordNamecallResult(L, entryNargs, original_namecall(L));
     TString* methodName = L->namecall;
     const int methodSlot = L->cachedslot;
     lua_pushlightuserdata(L, const_cast<char*>(&g_NativeInstanceIndexKey));
@@ -1508,14 +1611,31 @@ void EnsureExtraIndexHook(lua_State* L, int udIndex)
         if (idxCl && idxCl->isC && idxCl->c.f != index_hook && idxCl->c.f != extra_index_hook)
         {
             std::unique_lock<std::shared_mutex> lk(g_extraIndexMutex);
-            if (!g_extraIndexOriginals.contains(idxCl))
-            {
-                g_extraIndexOriginals[idxCl] = idxCl->c.f;
-                idxCl->c.f = extra_index_hook;
-            }
+            auto it = g_extraIndexOriginals.find(idxCl);
+            if (it == g_extraIndexOriginals.end())
+                g_extraIndexOriginals.emplace(idxCl, idxCl->c.f);
+            else
+                it->second = idxCl->c.f;
+            idxCl->c.f = extra_index_hook;
         }
     }
     lua_pop(L, 2);
+}
+
+void Hooks::ResetHookState()
+{
+    {
+        std::lock_guard<std::mutex> lk(g_namecallYieldMutex);
+        g_namecallYieldNargs.clear();
+    }
+    // g_extraIndexOriginals is intentionally retained: live closures still have
+    // c.f == extra_index_hook and need their original saved functions to return
+    // anything other than 0. EnsureExtraIndexHook refreshes stale entries if a
+    // closure address is reused.
+    {
+        std::unique_lock<std::shared_mutex> lk(g_namecallGateMutex);
+        g_namecallGateCache = NamecallHookGateCache{};
+    }
 }
 
 bool IsInstanceNamecallFunction(lua_CFunction function)
@@ -1531,6 +1651,11 @@ bool IsInstanceMetamethodFunction(lua_CFunction function)
 
 void initialize_hooks(lua_State* L)
 {
+    // Only the first install in this process owns the process-wide hook state;
+    // initialize_hooks also runs for actor/secondary states and must not wipe
+    // pending namecall-yield entries or extra __index registrations of them.
+    if (original_namecall == nullptr)
+        Hooks::ResetHookState();
     LoadBlockListConfig();
     int original_top = lua_gettop(L);
 

@@ -11,8 +11,12 @@
 #include <lapi.h>
 #include <lobject.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <initializer_list>
+#include <iterator>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -31,6 +35,12 @@ struct WindowUD
 };
 
 constexpr const char* kWindowMeta = "ImGuiWindow";
+
+// Ceilings on the two Lua-reachable containers: the render instruction queue
+// and the callback refs each window owns. A widget loop that never gets its
+// queue drained would otherwise grow both without bound.
+constexpr size_t kMaxQueuedInstructions = 8192;
+constexpr size_t kMaxRefsPerWindow = 1024;
 
 // Callback refs owned by each window, so destroy can release them.
 std::mutex g_refMutex;
@@ -94,10 +104,28 @@ void clear_window(lua_State* L, const std::string& name, bool releaseRefs)
     auto it = g_windowRefs.find(name);
     if (it != g_windowRefs.end())
     {
-        for (int ref : it->second)
-            lua_unref(L, ref);
+        if (L)
+            for (int ref : it->second)
+                lua_unref(L, ref);
         g_windowRefs.erase(it);
     }
+}
+
+void drop_window_state(lua_State* L, WindowUD* w)
+{
+    if (!w || !w->alive)
+        return;
+    clear_window(L, w->name, true);
+    {
+        std::lock_guard<std::mutex> lock(g_refMutex);
+        auto it = g_openWindows.find(w->name);
+        if (it != g_openWindows.end())
+        {
+            if (--it->second <= 0)
+                g_openWindows.erase(it);
+        }
+    }
+    w->alive = false;
 }
 
 WindowUD* current_window()
@@ -121,12 +149,47 @@ WindowUD* get_window(lua_State* L, int idx)
     return ok ? static_cast<WindowUD*>(ud) : nullptr;
 }
 
-void keep_ref(WindowUD* w, int ref)
+void release_ref(lua_State* L, int ref)
+{
+    if (L && ref != LUA_NOREF && ref != LUA_REFNIL)
+        lua_unref(L, ref);
+}
+
+// Appends the ref to the window's list. Refuses at the per-window ceiling so a
+// widget loop cannot grow the list (and the lua_refs behind it) forever; the
+// caller then has to release the ref itself.
+bool keep_ref(WindowUD* w, int ref)
+{
+    if (ref == LUA_NOREF || ref == LUA_REFNIL)
+        return true;
+    if (!w)
+        return false;
+    std::lock_guard<std::mutex> lock(g_refMutex);
+    auto& refs = g_windowRefs[w->name];
+    if (refs.size() >= kMaxRefsPerWindow)
+        return false;
+    refs.push_back(ref);
+    return true;
+}
+
+// Undoes keep_ref for a call whose instruction never reached the queue:
+// removes the ref from the window's list and releases it.
+void discard_ref(lua_State* L, WindowUD* w, int ref)
 {
     if (ref == LUA_NOREF || ref == LUA_REFNIL)
         return;
-    std::lock_guard<std::mutex> lock(g_refMutex);
-    g_windowRefs[w->name].push_back(ref);
+    if (w)
+    {
+        std::lock_guard<std::mutex> lock(g_refMutex);
+        auto it = g_windowRefs.find(w->name);
+        if (it != g_windowRefs.end())
+        {
+            auto pos = std::find(it->second.rbegin(), it->second.rend(), ref);
+            if (pos != it->second.rend())
+                it->second.erase(std::next(pos).base());
+        }
+    }
+    release_ref(L, ref);
 }
 
 int callback_ref(lua_State* L, int idx)
@@ -139,9 +202,20 @@ int callback_ref(lua_State* L, int idx)
     return ref;
 }
 
-// Appends one instruction; returns nothing (the queue owns it).
-void enqueue(WindowUD* w, const ui_instruction_t& inst)
+// Appends one instruction. Refuses when the owning window is not the one
+// currently selected by Begin/End, or when the queue is at its ceiling;
+// returns false so the caller can release any callback ref it created.
+bool enqueue(WindowUD* w, const ui_instruction_t& inst)
 {
+    if (!w || !w->alive || g_currentWindow.empty() || g_currentWindow != w->name)
+        return false;
+    {
+        std::lock_guard<std::mutex> lock(module::core::graphics::ui::ui_queue_mutex);
+        auto& q = module::core::graphics::ui::ui_queue;
+        if (q.size() >= kMaxQueuedInstructions)
+            return false;
+        q.push_back(inst);
+    }
     // Count item-producing instructions in build order: IsItemHovered maps
     // the Nth item to the Nth hover entry the render thread records.
     switch (inst.type)
@@ -164,8 +238,31 @@ void enqueue(WindowUD* w, const ui_instruction_t& inst)
     default:
         break;
     }
-    std::lock_guard<std::mutex> lock(module::core::graphics::ui::ui_queue_mutex);
-    module::core::graphics::ui::ui_queue.push_back(inst);
+    return true;
+}
+
+// Enqueues a widget instruction together with the callback refs it owns. The
+// refs stay registered only when the instruction actually reached the queue;
+// any refusal releases every ref it was handed so nothing leaks.
+bool enqueue_refs(lua_State* L, WindowUD* w, const ui_instruction_t& inst, std::initializer_list<int> refs)
+{
+    bool kept = true;
+    for (int ref : refs)
+        if (!keep_ref(w, ref))
+            kept = false;
+    if (!kept || !enqueue(w, inst))
+    {
+        for (int ref : refs)
+            discard_ref(L, w, ref);
+        return false;
+    }
+    return true;
+}
+
+// Single-ref widgets: the common case.
+bool enqueue_ref(lua_State* L, WindowUD* w, const ui_instruction_t& inst, int ref)
+{
+    return enqueue_refs(L, w, inst, {ref});
 }
 
 ui_instruction_t base(WindowUD* w, ui_instruction_t::Type type)
@@ -209,39 +306,7 @@ int window_destroy(lua_State* L)
     WindowUD* w = get_window(L, 1);
     if (!w)
         luaL_argerror(L, 1, ("ImGuiWindow expected"));
-    if (!w->alive)
-        return 0;
-    {
-        std::lock_guard<std::mutex> lock(module::core::graphics::ui::ui_queue_mutex);
-        auto& q = module::core::graphics::ui::ui_queue;
-        for (auto it = q.begin(); it != q.end();)
-        {
-            if (it->ui_title == w->name)
-                it = q.erase(it);
-            else
-                ++it;
-        }
-    }
-    {
-        std::lock_guard<std::mutex> lock(g_refMutex);
-        auto it = g_windowRefs.find(w->name);
-        if (it != g_windowRefs.end())
-        {
-            for (int ref : it->second)
-                lua_unref(L, ref);
-            g_windowRefs.erase(it);
-        }
-    }
-    {
-        std::lock_guard<std::mutex> lock(g_refMutex);
-        auto it = g_openWindows.find(w->name);
-        if (it != g_openWindows.end())
-        {
-            if (--it->second <= 0)
-                g_openWindows.erase(it);
-        }
-    }
-    w->alive = false;
+    drop_window_state(L, w);
     return 0;
 }
 
@@ -279,8 +344,7 @@ int window_method(lua_State* L)
         inst.button_title = opt_str(L, 2);
         const int ref = callback_ref(L, 3);
         inst.button_callback = ref;
-        enqueue(w, inst);
-        keep_ref(w, ref);
+        enqueue_ref(L, w, inst, ref);
     }
     else if (strcmp(key, ("Checkbox")) == 0)
     {
@@ -289,8 +353,7 @@ int window_method(lua_State* L)
         inst.checkbox_value = lua_toboolean(L, 3) != 0;
         const int ref = callback_ref(L, lua_isfunction(L, 4) ? 4 : 3);
         inst.checkbox_callback = ref;
-        enqueue(w, inst);
-        keep_ref(w, ref);
+        enqueue_ref(L, w, inst, ref);
     }
     else if (strcmp(key, ("InputText")) == 0)
     {
@@ -302,8 +365,7 @@ int window_method(lua_State* L)
             inst.input_text = "";
         const int ref = callback_ref(L, lua_isfunction(L, 4) ? 4 : 3);
         inst.input_callback = ref;
-        enqueue(w, inst);
-        keep_ref(w, ref);
+        enqueue_ref(L, w, inst, ref);
     }
     else if (strcmp(key, ("SliderFloat")) == 0 || strcmp(key, ("SliderInt")) == 0)
     {
@@ -315,8 +377,7 @@ int window_method(lua_State* L)
         inst.slider_int = strcmp(key, ("SliderInt")) == 0;
         const int ref = callback_ref(L, 6);
         inst.slider_callback = ref;
-        enqueue(w, inst);
-        keep_ref(w, ref);
+        enqueue_ref(L, w, inst, ref);
     }
     else if (strcmp(key, ("Combo")) == 0)
     {
@@ -325,8 +386,7 @@ int window_method(lua_State* L)
         inst.items = read_items(L, 3);
         const int ref = callback_ref(L, 4);
         inst.combo_callback = ref;
-        enqueue(w, inst);
-        keep_ref(w, ref);
+        enqueue_ref(L, w, inst, ref);
     }
     else if (strcmp(key, ("ListBox")) == 0)
     {
@@ -335,8 +395,7 @@ int window_method(lua_State* L)
         inst.items = read_items(L, 3);
         const int ref = callback_ref(L, 4);
         inst.listbox_callback = ref;
-        enqueue(w, inst);
-        keep_ref(w, ref);
+        enqueue_ref(L, w, inst, ref);
     }
     else if (strcmp(key, ("ColorPicker")) == 0)
     {
@@ -348,8 +407,7 @@ int window_method(lua_State* L)
         inst.color[3] = (float)luaL_optnumber(L, 6, 1.0);
         const int ref = callback_ref(L, lua_isfunction(L, 7) ? 7 : 3);
         inst.color_callback = ref;
-        enqueue(w, inst);
-        keep_ref(w, ref);
+        enqueue_ref(L, w, inst, ref);
     }
     else if (strcmp(key, ("ProgressBar")) == 0)
     {
@@ -408,15 +466,7 @@ int window_method(lua_State* L)
     }
     else if (strcmp(key, ("clear")) == 0)
     {
-        std::lock_guard<std::mutex> lock(module::core::graphics::ui::ui_queue_mutex);
-        auto& q = module::core::graphics::ui::ui_queue;
-        for (auto it = q.begin(); it != q.end();)
-        {
-            if (it->ui_title == w->name)
-                it = q.erase(it);
-            else
-                ++it;
-        }
+        clear_window(L, w->name, true);
     }
     else if (strcmp(key, ("destroy")) == 0 || strcmp(key, ("Destroy")) == 0)
     {
@@ -476,8 +526,10 @@ int window_tostring(lua_State* L)
 int window_gc(lua_State* L)
 {
     WindowUD* w = get_window(L, 1);
-    if (w)
-        w->~WindowUD();
+    if (!w)
+        return 0;
+    drop_window_state(L, w);
+    w->~WindowUD();
     return 0;
 }
 
@@ -523,10 +575,9 @@ int imgui_create(lua_State* L)
 
 int imgui_setvsync(lua_State* L)
 {
-    if (lua_isnoneornil(L, 1))
-        module::core::graphics::c_graphics::vsync_override = -1;
-    else
-        module::core::graphics::c_graphics::vsync_override = lua_toboolean(L, 1) ? 1 : 0;
+    const int value = lua_isnoneornil(L, 1) ? -1 : (lua_toboolean(L, 1) ? 1 : 0);
+    std::atomic_ref<int>(module::core::graphics::c_graphics::vsync_override)
+        .store(value, std::memory_order_release);
     return 0;
 }
 
@@ -855,8 +906,7 @@ int imgui_colorbutton(lua_State* L)
     }
     const int ref = callback_ref(L, lua_istable(L, 2) ? 3 : 6);
     inst.button_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -1242,8 +1292,7 @@ int imgui_menuitem(lua_State* L)
     inst.menu_title = luaL_checkstring(L, 1);
     const int ref = callback_ref(L, 2);
     inst.button_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -1466,8 +1515,7 @@ int imgui_button(lua_State* L)
     inst.button_title = luaL_checkstring(L, 1);
     const int ref = callback_ref(L, 2);
     inst.button_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -1478,8 +1526,7 @@ int imgui_checkbox(lua_State* L)
     inst.checkbox_title = luaL_checkstring(L, 1);
     const int ref = callback_ref(L, 2);
     inst.checkbox_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -1492,8 +1539,7 @@ int imgui_slider(lua_State* L)
     inst.slider_max = (float)luaL_optnumber(L, 3, 1.0);
     const int ref = callback_ref(L, 4);
     inst.slider_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -1504,8 +1550,7 @@ int imgui_inputtext(lua_State* L)
     inst.input_title = luaL_checkstring(L, 1);
     const int ref = callback_ref(L, 2);
     inst.input_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -1580,8 +1625,7 @@ int imgui_combo(lua_State* L)
     inst.items = read_items(L, 2);
     const int ref = callback_ref(L, 3);
     inst.combo_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -1593,8 +1637,7 @@ int imgui_listbox(lua_State* L)
     inst.items = read_items(L, 2);
     const int ref = callback_ref(L, 3);
     inst.listbox_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -1612,8 +1655,7 @@ int imgui_colorpicker4(lua_State* L)
     }
     const int ref = callback_ref(L, lua_isnumber(L, 2) ? 6 : 2);
     inst.color_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -1624,8 +1666,7 @@ int imgui_collapsingheader(lua_State* L)
     inst.treename_title = luaL_checkstring(L, 1);
     const int ref = callback_ref(L, 2);
     inst.treenode_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -1741,17 +1782,40 @@ int imgui_newline(lua_State* L)
 // --- Texture handles for ImGui.Image -----------------------------------
 // The bytes are decoded and uploaded on the render thread through the same
 // WIC path Drawing.Image uses (Drawing::g_UploadImageFn), so the Lua thread
-// never touches the D3D11 device.
-struct TextureUD
+// never touches the D3D11 device. The Lua userdata only owns an integer token;
+// the render thread resolves that token through this registry without ever
+// touching a lua_State, so Texture:Destroy / __gc cannot free an SRV while a
+// queued IMAGE instruction still references it.
+struct TextureRecord
 {
     std::string bytes;
     void* srv = nullptr;
     int width = 0;
     int height = 0;
     bool alive = true;
+    std::mutex mutex;
+};
+
+struct TextureUD
+{
+    int token = 0;
+    bool alive = true;
 };
 
 constexpr const char* kTextureMeta = "Texture";
+
+std::mutex g_textureMutex;
+std::unordered_map<int, std::shared_ptr<TextureRecord>> g_textures;
+int g_texSeq = 1;
+
+int next_texture_token_locked()
+{
+    const int tok = g_texSeq;
+    g_texSeq = g_texSeq + 1;
+    if (g_texSeq <= 0)
+        g_texSeq = 1;
+    return tok;
+}
 
 TextureUD* get_texture(lua_State* L, int idx)
 {
@@ -1764,13 +1828,61 @@ TextureUD* get_texture(lua_State* L, int idx)
     return ok ? static_cast<TextureUD*>(ud) : nullptr;
 }
 
+void queue_srv_release(void* srv)
+{
+    if (!srv)
+        return;
+    // Drawing drains this on the render thread before the next frame's draws,
+    // so the SRV stays alive for the currently submitted ImGui frame.
+    std::lock_guard<std::mutex> lock(Drawing::g_releaseMutex);
+    Drawing::g_pendingReleases.push_back(srv);
+}
+
+void release_texture_record(const std::shared_ptr<TextureRecord>& rec)
+{
+    if (!rec)
+        return;
+    void* srv = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(rec->mutex);
+        rec->alive = false;
+        srv = rec->srv;
+        rec->srv = nullptr;
+        rec->width = 0;
+        rec->height = 0;
+    }
+    queue_srv_release(srv);
+}
+
 void release_texture(TextureUD* tex)
 {
-    if (tex && tex->srv && Drawing::g_ReleaseImageFn)
+    if (!tex || !tex->alive)
+        return;
+    tex->alive = false;
+    std::shared_ptr<TextureRecord> rec;
     {
-        Drawing::g_ReleaseImageFn(tex->srv);
-        tex->srv = nullptr;
+        std::lock_guard<std::mutex> lock(g_textureMutex);
+        auto it = g_textures.find(tex->token);
+        if (it != g_textures.end())
+        {
+            rec = it->second;
+            g_textures.erase(it);
+        }
     }
+    release_texture_record(rec);
+    tex->token = 0;
+}
+
+int texture_dimension(TextureUD* tex, bool width)
+{
+    if (!tex || !tex->alive || tex->token <= 0)
+        return 0;
+    std::lock_guard<std::mutex> mapLock(g_textureMutex);
+    auto it = g_textures.find(tex->token);
+    if (it == g_textures.end())
+        return 0;
+    std::lock_guard<std::mutex> recLock(it->second->mutex);
+    return width ? it->second->width : it->second->height;
 }
 
 int texture_gc(lua_State* L)
@@ -1794,13 +1906,12 @@ int texture_index(lua_State* L)
         return 1;
     }
     if (strcmp(key, ("Width")) == 0)
-        lua_pushinteger(L, tex->width);
+        lua_pushinteger(L, texture_dimension(tex, true));
     else if (strcmp(key, ("Height")) == 0)
-        lua_pushinteger(L, tex->height);
+        lua_pushinteger(L, texture_dimension(tex, false));
     else if (strcmp(key, ("Destroy")) == 0)
     {
         release_texture(tex);
-        tex->alive = false;
         lua_pushboolean(L, true);
     }
     else
@@ -1811,7 +1922,7 @@ int texture_index(lua_State* L)
 int texture_tostring(lua_State* L)
 {
     TextureUD* tex = get_texture(L, 1);
-    lua_pushfstring(L, "Texture(%dx%d)", tex ? tex->width : 0, tex ? tex->height : 0);
+    lua_pushfstring(L, "Texture(%dx%d)", texture_dimension(tex, true), texture_dimension(tex, false));
     return 1;
 }
 
@@ -1846,34 +1957,49 @@ int texture_new(lua_State* L)
         luaL_argerror(L, 1, "image data must be between 1 byte and 64 MB");
     ensure_texture_meta(L);
     TextureUD* tex = new (lua_newuserdata(L, sizeof(TextureUD))) TextureUD{};
-    tex->bytes.assign(bytes, len);
     tex->alive = true;
+    auto rec = std::make_shared<TextureRecord>();
+    rec->bytes.assign(bytes, len);
+    {
+        std::lock_guard<std::mutex> lock(g_textureMutex);
+        int tok = next_texture_token_locked();
+        while (g_textures.find(tok) != g_textures.end())
+            tok = next_texture_token_locked();
+        g_textures.emplace(tok, rec);
+        tex->token = tok;
+    }
     luaL_getmetatable(L, kTextureMeta);
     lua_setmetatable(L, -2);
     return 1;
 }
 
-// Called by the renderer while replaying an IMAGE instruction.
-void* resolve_texture(lua_State* L, int ref)
+// Called by the renderer while replaying an IMAGE instruction. `token` is the
+// opaque id stored in ui_instruction_t::texture_ref, not a Lua registry ref:
+// this runs on the render thread and must never read the Lua state.
+void* resolve_texture(lua_State* L, int token)
 {
-    if (!L || ref == LUA_NOREF || ref == LUA_REFNIL)
+    (void)L;
+    if (token <= 0)
         return nullptr;
-    lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
-    TextureUD* tex = get_texture(L, -1);
-    void* srv = nullptr;
-    if (tex && tex->alive)
+    std::shared_ptr<TextureRecord> rec;
     {
-        if (!tex->srv && !tex->bytes.empty() && Drawing::g_UploadImageFn)
-        {
-            int w = 0, h = 0;
-            tex->srv = Drawing::g_UploadImageFn(tex->bytes.data(), tex->bytes.size(), &w, &h);
-            tex->width = w;
-            tex->height = h;
-        }
-        srv = tex->srv;
+        std::lock_guard<std::mutex> lock(g_textureMutex);
+        auto it = g_textures.find(token);
+        if (it == g_textures.end())
+            return nullptr;
+        rec = it->second;
     }
-    lua_pop(L, 1);
-    return srv;
+    std::lock_guard<std::mutex> recLock(rec->mutex);
+    if (!rec->alive)
+        return nullptr;
+    if (!rec->srv && !rec->bytes.empty() && Drawing::g_UploadImageFn)
+    {
+        int w = 0, h = 0;
+        rec->srv = Drawing::g_UploadImageFn(rec->bytes.data(), rec->bytes.size(), &w, &h);
+        rec->width = w;
+        rec->height = h;
+    }
+    return rec->srv;
 }
 
 bool read_vec2(lua_State* L, int idx, float& x, float& y)
@@ -1913,9 +2039,10 @@ bool read_color4(lua_State* L, int idx, float out[4])
 
 int imgui_image_impl(lua_State* L, bool button)
 {
-    if (lua_isuserdata(L, 1) && !get_texture(L, 1))
+    TextureUD* tex = get_texture(L, 1);
+    if (lua_isuserdata(L, 1) && !tex)
         luaL_argerror(L, 1, "expected a Texture handle");
-    if (!lua_isuserdata(L, 1))
+    if (!lua_isuserdata(L, 1) || !tex)
         luaL_typeerror(L, 1, ("Texture"));
 
     WindowUD* w = current_window();
@@ -1927,11 +2054,7 @@ int imgui_image_impl(lua_State* L, bool button)
     }
     int arg = 4;
     if (button)
-    {
-        const int ref = callback_ref(L, 3);
-        inst.button_callback = ref;
-        keep_ref(w, ref);
-    }
+        inst.button_callback = callback_ref(L, 3);
     if (read_vec2(L, arg, inst.uv0[0], inst.uv0[1]))
         ++arg;
     if (read_vec2(L, arg, inst.uv1[0], inst.uv1[1]))
@@ -1939,11 +2062,16 @@ int imgui_image_impl(lua_State* L, bool button)
     read_color4(L, arg, inst.tint);
     read_color4(L, arg + 1, inst.border);
 
+    // texture_ref is the registry-independent token the render thread resolves;
+    // the Lua ref only keeps the userdata alive while the instruction is queued.
+    inst.texture_ref = tex->alive ? tex->token : 0;
     lua_pushvalue(L, 1);
-    inst.texture_ref = lua_ref(L, -1);
+    const int texRef = lua_ref(L, -1);
     lua_pop(L, 1);
-    keep_ref(w, inst.texture_ref);
-    enqueue(w, inst);
+    if (button)
+        enqueue_refs(L, w, inst, {inst.button_callback, texRef});
+    else
+        enqueue_ref(L, w, inst, texRef);
     return 0;
 }
 
@@ -2015,8 +2143,7 @@ int imgui_selectable(lua_State* L)
         ref = callback_ref(L, 3);
     }
     inst.selectable_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -2028,8 +2155,7 @@ int imgui_radiobutton(lua_State* L)
     inst.radio_selected = lua_toboolean(L, 2) != 0;
     const int ref = callback_ref(L, 3);
     inst.radio_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -2182,8 +2308,7 @@ int imgui_drag(lua_State* L, bool integer)
     inst.slider_max = (float)luaL_optnumber(L, 3, 100.0);
     const int ref = callback_ref(L, 4);
     inst.slider_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -2204,8 +2329,7 @@ int imgui_inputnum(lua_State* L, bool integer)
     inst.input_title = luaL_checkstring(L, 1);
     const int ref = callback_ref(L, 2);
     inst.input_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -2359,8 +2483,7 @@ int imgui_tabitembutton(lua_State* L)
     inst.table_flags = (int)luaL_optinteger(L, 2, 0);
     const int ref = callback_ref(L, 3);
     inst.button_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -2537,8 +2660,7 @@ int imgui_sliderangle(lua_State* L)
     inst.slider_max = (float)luaL_optnumber(L, 3, 360.0);
     const int ref = callback_ref(L, 4);
     inst.slider_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -2578,8 +2700,9 @@ int imgui_color3(lua_State* L, ui_instruction_t::Type type)
         inst.color[3] = 1.f;
     }
     inst.color_callback = callback_ref(L, lua_istable(L, 2) ? 3 : 5);
-    enqueue(w, inst);
-    keep_ref(w, inst.color_callback);
+    const int colorRef = callback_ref(L, lua_istable(L, 2) ? 3 : 5);
+    inst.color_callback = colorRef;
+    enqueue_ref(L, w, inst, colorRef);
     return 0;
 }
 
@@ -2601,8 +2724,7 @@ int imgui_treenodeex(lua_State* L)
     inst.table_flags = (int)luaL_optinteger(L, 2, 0);
     const int ref = callback_ref(L, 3);
     inst.treenode_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -2715,8 +2837,7 @@ int imgui_buttonex(lua_State* L)
     }
     const int ref = callback_ref(L, arg);
     inst.button_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -2750,8 +2871,7 @@ int imgui_inputtextmultiline(lua_State* L)
     inst.input_title = luaL_checkstring(L, 1);
     const int ref = callback_ref(L, 2);
     inst.input_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -2763,8 +2883,7 @@ int imgui_inputtextwithhint(lua_State* L)
     inst.text_title = luaL_checkstring(L, 2);
     const int ref = callback_ref(L, 3);
     inst.input_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -3088,8 +3207,7 @@ int imgui_smallbutton(lua_State* L)
     inst.button_title = luaL_checkstring(L, 1);
     const int ref = callback_ref(L, 2);
     inst.button_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -3119,8 +3237,7 @@ int imgui_invisiblebutton(lua_State* L)
     inst.image_size[1] = sy;
     const int ref = callback_ref(L, (lua_isnumber(L, 3) ? 4 : 3));
     inst.button_callback = ref;
-    enqueue(w, inst);
-    keep_ref(w, ref);
+    enqueue_ref(L, w, inst, ref);
     return 0;
 }
 
@@ -3739,5 +3856,59 @@ void run_on_render(lua_State* L)
     // Drop an open Begin so a callback that errors cannot leak the window
     // selection into the next frame.
     g_currentWindow.clear();
+}
+
+void ResetLibraryState(lua_State* L)
+{
+    std::vector<int> refs;
+    {
+        std::lock_guard<std::mutex> lock(g_refMutex);
+        for (auto& entry : g_windowRefs)
+            refs.insert(refs.end(), entry.second.begin(), entry.second.end());
+        g_windowRefs.clear();
+        g_openWindows.clear();
+    }
+    if (L)
+    {
+        for (int ref : refs)
+            if (ref != LUA_NOREF && ref != LUA_REFNIL)
+                lua_unref(L, ref);
+        if (g_onRenderRef != LUA_NOREF && g_onRenderRef != LUA_REFNIL)
+            lua_unref(L, g_onRenderRef);
+    }
+    g_onRenderRef = LUA_NOREF;
+    {
+        std::vector<std::shared_ptr<TextureRecord>> records;
+        {
+            std::lock_guard<std::mutex> lock(g_textureMutex);
+            records.reserve(g_textures.size());
+            for (auto& entry : g_textures)
+                records.push_back(entry.second);
+            g_textures.clear();
+        }
+        for (auto& rec : records)
+            release_texture_record(rec);
+    }
+    {
+        std::lock_guard<std::mutex> lock(module::core::graphics::ui::ui_queue_mutex);
+        module::core::graphics::ui::ui_queue.clear();
+    }
+    g_currentWindow.clear();
+    g_lastWindow.clear();
+    g_childDepth = g_styleDepth = g_fontDepth = 0;
+    g_itemWidthDepth = g_menuBarDepth = g_menuDepth = g_tableDepth = 0;
+    g_styleVarDepth = 0;
+    g_textWrapDepth = 0;
+    g_itemCount = 0;
+    g_groupDepth = 0;
+    g_tooltipDepth = 0;
+    g_clipRectDepth = 0;
+    g_allowFocusDepth = 0;
+    g_popupStack.clear();
+    g_listBoxStack.clear();
+    g_comboStack.clear();
+    g_dragSourceDepth.clear();
+    g_dragTargetDepth.clear();
+    g_itemFlagDepth = 0;
 }
 } // namespace Luaui

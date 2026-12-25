@@ -408,6 +408,13 @@ static std::unordered_map<Closure*, Closure*> g_oc, g_hk;
 static std::unordered_map<lua_State*, lua_State*> g_hp, g_ph;
 static std::unordered_map<lua_State*, Closure*> g_cb;
 static std::unordered_map<lua_State*, int> g_pr;
+static void set_pr_ref(lua_State* L)
+{
+    auto it = g_pr.find(L);
+    if (it != g_pr.end() && it->second > LUA_REFNIL)
+        lua_unref(L, it->second);
+    g_pr[L] = lua_ref(L, -1);
+}
 static std::unordered_map<lua_State*, OReq> g_rq;
 static std::unordered_set<lua_State*> g_pn;
 static std::unordered_map<Closure*, Closure*> g_orig;
@@ -657,7 +664,7 @@ static int H_impl(lua_State* L)
     }
     lua_rawcheckstack(L, 2);
     lua_State* hl = lua_newthread(L);
-    g_pr[L] = lua_ref(L, -1);
+    set_pr_ref(L);
     lua_pop(L, 1);
     if (L->userdata && !hl->userdata)
     {
@@ -829,7 +836,7 @@ static int HC_impl(lua_State* L, int status)
         L->top->value.gc = reinterpret_cast<GCObject*>(hl);
         L->top->tt = LUA_TTHREAD;
         ++L->top;
-        g_pr[L] = lua_ref(L, -1);
+        set_pr_ref(L);
         lua_pop(L, 1);
         g_ph[L] = hl;
         return lua_yield(L, 0);
@@ -995,6 +1002,31 @@ int api_rh(lua_State* L)
     return 1;
 }
 
+// A target thread is usable only when it is a live thread of this global state
+// and lua_costatus reports it suspended: driving lua_pcall onto a running
+// thread or a finished coroutine would corrupt frames still owned by the VM.
+static bool is_suspended_target_thread(lua_State* L, lua_State* co)
+{
+    if (!L || !co || co == L)
+        return false;
+    if (!IsPtrValid((uintptr_t)co))
+        return false;
+    if (!co->global || co->global != L->global)
+        return false;
+    return lua_costatus(L, co) == LUA_COSUS;
+}
+
+static void unref_fake_frames(lua_State* L, std::vector<FakeFrameInfo>& frames)
+{
+    for (auto& frame : frames)
+    {
+        if (frame.funcRef > LUA_REFNIL)
+            lua_unref(L, frame.funcRef);
+        frame.funcRef = LUA_NOREF;
+    }
+    frames.clear();
+}
+
 // trampoline_call(fn, fakeStack, options, ...): protected call returning
 // (success, results...). options.env/identity/thread are honoured; the first
 int tc(lua_State* L)
@@ -1012,12 +1044,18 @@ int tc(lua_State* L)
         {
             lua_rawgeti(L, 2, idx);
             if (!lua_istable(L, -1))
+            {
+                unref_fake_frames(L, fakeFrames);
                 luaL_argerror(L, 2, ("fakeStack entries must be tables"));
+            }
 
             FakeFrameInfo info;
             lua_getfield(L, -1, "currentline");
             if (!lua_isnumber(L, -1))
+            {
+                unref_fake_frames(L, fakeFrames);
                 luaL_argerror(L, 2, ("fakeStack frame missing 'currentline' number"));
+            }
             info.line = static_cast<int>(lua_tointeger(L, -1));
             lua_pop(L, 1);
             if (info.line < 2)
@@ -1030,7 +1068,10 @@ int tc(lua_State* L)
 
             lua_getfield(L, -1, "func");
             if (!lua_isfunction(L, -1))
+            {
+                unref_fake_frames(L, fakeFrames);
                 luaL_argerror(L, 2, ("fakeStack frame missing 'func' function"));
+            }
             lua_pushvalue(L, -1);
             info.funcRef = lua_ref(L, -1);
             lua_pop(L, 1);
@@ -1053,6 +1094,8 @@ int tc(lua_State* L)
 
     TrampolineCallState st{};
     lua_State* targetThread = nullptr;
+    // Registry anchor for the target thread, held across the lua_pcall.
+    int targetThreadRef = LUA_NOREF;
     st.identityThread = L;
     bool hasCustomEnv = false;
     int scriptOptRef = LUA_NOREF;
@@ -1061,16 +1104,6 @@ int tc(lua_State* L)
 
     if (top >= 3 && lua_istable(L, 3))
     {
-        lua_rawgetfield(L, 3, "thread");
-        if (lua_isthread(L, -1))
-        {
-            st.requestedGameThread = true;
-            lua_State* candidate = lua_tothread(L, -1);
-            if (candidate && candidate != L && candidate->global == L->global)
-                targetThread = candidate;
-        }
-        lua_pop(L, 1);
-
         lua_rawgetfield(L, 3, "env");
         if (lua_istable(L, -1))
             hasCustomEnv = true;
@@ -1080,7 +1113,10 @@ int tc(lua_State* L)
         if (!lua_isnil(L, -1))
         {
             if (!lua_isuserdata(L, -1))
+            {
+                unref_fake_frames(L, fakeFrames);
                 luaL_argerror(L, 3, ("options.script must be a LuaSourceContainer"));
+            }
             lua_getfield(L, -1, "IsA");
             if (lua_isfunction(L, -1))
             {
@@ -1089,7 +1125,10 @@ int tc(lua_State* L)
                 const bool isScript = (lua_pcall(L, 2, 1, 0) == LUA_OK && lua_toboolean(L, -1) != 0);
                 lua_pop(L, 1);
                 if (!isScript)
+                {
+                    unref_fake_frames(L, fakeFrames);
                     luaL_argerror(L, 3, ("options.script must be a LuaSourceContainer"));
+                }
             }
             else
                 lua_pop(L, 1);
@@ -1103,6 +1142,31 @@ int tc(lua_State* L)
         {
             hasIdentityOpt = true;
             requestedIdentity = static_cast<int>(lua_tointeger(L, -1));
+        }
+        lua_pop(L, 1);
+
+        // The thread option is read last: every other option can raise through
+        // luaL_argerror above, and the registry anchor taken here would leak
+        // across that longjmp. Running or finished threads fall back to L.
+        lua_rawgetfield(L, 3, "thread");
+        if (lua_isthread(L, -1))
+        {
+            lua_State* candidate = lua_tothread(L, -1);
+            if (is_suspended_target_thread(L, candidate))
+            {
+                // Anchor the thread in the registry: the option value leaves
+                // L's stack before lua_pcall runs on it, so GC would otherwise
+                // be free to collect the thread mid-call.
+                lua_pushvalue(L, -1);
+                const int ref = lua_ref(L, -1);
+                lua_pop(L, 1);
+                if (ref != LUA_NOREF && ref != LUA_REFNIL)
+                {
+                    targetThreadRef = ref;
+                    targetThread = candidate;
+                    st.requestedGameThread = true;
+                }
+            }
         }
         lua_pop(L, 1);
     }
@@ -1237,7 +1301,12 @@ int tc(lua_State* L)
     st.execThread = targetThread ? targetThread : L;
     st.hasFakeFrames = !fakeFrames.empty();
     if (st.hasFakeFrames)
+    {
+        auto existing = g_activeFakeFrames.find(st.execThread);
+        if (existing != g_activeFakeFrames.end())
+            unref_fake_frames(L, existing->second);
         g_activeFakeFrames[st.execThread] = std::move(fakeFrames);
+    }
 
     if (targetThread)
     {
@@ -1274,6 +1343,11 @@ int tc(lua_State* L)
         targetThread->status = oldStatus;
         if (targetThread->userdata && !hasIdentityOpt)
             targetThread->userdata->Capabilities = savedTargetCapabilities;
+        if (targetThreadRef != LUA_NOREF)
+        {
+            lua_unref(L, targetThreadRef);
+            targetThreadRef = LUA_NOREF;
+        }
         CleanupTrampolineCallState(L, st);
         if (status != LUA_OK)
         {

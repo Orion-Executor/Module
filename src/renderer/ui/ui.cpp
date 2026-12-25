@@ -58,6 +58,21 @@ std::mutex module::core::graphics::ui::ui_queue_mutex;
 
 namespace
 {
+bool ui_panel_shown()
+{
+    return std::atomic_ref<bool>(module::core::graphics::c_graphics::show_ui).load(std::memory_order_acquire);
+}
+
+void set_ui_panel_shown(bool value)
+{
+    std::atomic_ref<bool>(module::core::graphics::c_graphics::show_ui).store(value, std::memory_order_release);
+}
+
+float ui_dpi_scale_value()
+{
+    return std::atomic_ref<float>(module::core::graphics::c_graphics::dpi_scale).load(std::memory_order_acquire);
+}
+
 constexpr int kSnapKeys = 512;
 uint64_t g_keysDown[kSnapKeys / 64] = {};
 uint64_t g_keysPressed[kSnapKeys / 64] = {};
@@ -1444,7 +1459,7 @@ bool parse_game_console_response(const std::string& text, uint64_t request_since
 
 void game_console_poll_async()
 {
-    if (!module::core::graphics::c_graphics::show_ui)
+    if (!ui_panel_shown())
         return;
     if (g_game_console_clearing.load(std::memory_order_acquire))
         return;
@@ -1818,8 +1833,10 @@ static void render_instruction(module::core::graphics::ui::ui_instruction_t* ins
     case module::core::graphics::ui::ui_instruction_t::IMAGE:
     case module::core::graphics::ui::ui_instruction_t::IMAGE_BUTTON:
     {
+        // texture_ref is a registry-independent token; the resolver never
+        // touches a lua_State. Passing nullptr enforces that contract.
         void* tex = module::core::graphics::ui::resolve_texture_ref
-                        ? module::core::graphics::ui::resolve_texture_ref(Shared::ExploitThread, inst->texture_ref)
+                        ? module::core::graphics::ui::resolve_texture_ref(nullptr, inst->texture_ref)
                         : nullptr;
         if (!tex)
             break;
@@ -3793,7 +3810,7 @@ bool browser_button(const char* id, const char* label, float w, float h, bool pr
     const bool hovered = ImGui::IsItemHovered() && enabled;
     const bool held = ImGui::IsItemActive() && enabled;
     const float t = smooth_value(id, hovered ? 1.0f : 0.0f, 22.0f);
-    const float scale = module::core::graphics::c_graphics::dpi_scale;
+    const float scale = ui_dpi_scale_value();
     const float round = ImMin(9.0f * scale, h * 0.5f);
 
     if (primary && enabled)
@@ -6671,7 +6688,7 @@ void module::core::graphics::ui::SetExternalUIMode(bool enabled)
         // Close an already-open internal panel and keep it closed: every open
         // path (hotkey, webview toggle, bridge set_ui_visible, external
         // settings sync) also checks IsExternalUIMode().
-        module::core::graphics::c_graphics::show_ui = false;
+        set_ui_panel_shown(false);
     }
 }
 
@@ -6849,15 +6866,16 @@ void module::core::graphics::ui::c_ui::draw()
     // internal main panel; Lua/tool overlays remain independent.
     const bool panel_allowed = FeatureGates::InternalUI() && !IsExternalUIMode();
     if (!panel_allowed)
-        c_graphics::show_ui = false;
+        set_ui_panel_shown(false);
 
     // Eased fade in/out; the renderer scales every vertex's alpha by ui_alpha.
-    const float fade_target = (c_graphics::show_ui && panel_allowed) ? 1.0f : 0.0f;
+    const bool panel_shown = ui_panel_shown();
+    const float fade_target = (panel_shown && panel_allowed) ? 1.0f : 0.0f;
     const float fade_dt = ImMin(GetIO().DeltaTime, 0.1f);
     ui_alpha += (fade_target - ui_alpha) * ImMin(1.0f, fade_dt * 16.0f);
     if (ImFabs(fade_target - ui_alpha) < 0.003f)
         ui_alpha = fade_target;
-    const bool main_panel_visible = (c_graphics::show_ui && panel_allowed) || ui_alpha > 0.001f;
+    const bool main_panel_visible = (panel_shown && panel_allowed) || ui_alpha > 0.001f;
     if (!main_panel_visible && !has_persistent_overlay())
         return;
 
@@ -6889,6 +6907,8 @@ void module::core::graphics::ui::c_ui::draw()
             void* srv = module::core::graphics::upload_image_memory(bytes.data(), bytes.size(), &w, &h);
             if (srv)
             {
+                if (c_ui::localplayer_avatar_texture && Drawing::g_ReleaseImageFn)
+                    Drawing::g_ReleaseImageFn(c_ui::localplayer_avatar_texture);
                 g_localplayer_avatar_userid.store(uid, std::memory_order_release);
                 c_ui::localplayer_avatar_texture = srv;
             }
@@ -6974,7 +6994,7 @@ void module::core::graphics::ui::c_ui::draw()
     // Only scan the full DataModel while the Explorer tab is actually visible.
     // When the UI is hidden (or another tab is open) the cached snapshot stays
     // valid, so we avoid needless full-tree scans that stall the game thread.
-    if (c_graphics::show_ui && active_view == 5)
+    if (ui_panel_shown() && active_view == 5)
     {
         const uint64_t explorer_now = GetTickCount64();
         if (!g_tree_refresh_pending.load(std::memory_order_acquire))
@@ -6989,7 +7009,7 @@ void module::core::graphics::ui::c_ui::draw()
         }
     }
 
-    const float scale = c_graphics::dpi_scale;
+    const float scale = ui_dpi_scale_value();
     // BlazeUI geometry (tokens.json -> geometry), logical px * dpi scale.
     const float frame_pad = 10.0f * scale;
     const float sidebar_w = 192.0f * scale;
@@ -7178,7 +7198,7 @@ void module::core::graphics::ui::c_ui::draw()
             {
                 static uint64_t last_profile_poll = 0;
                 const uint64_t now_tick = GetTickCount64();
-                if (c_graphics::show_ui && now_tick - last_profile_poll > 2000)
+                if (ui_panel_shown() && now_tick - last_profile_poll > 2000)
                 {
                     last_profile_poll = now_tick;
                     request_localplayer_profile();
@@ -7903,7 +7923,7 @@ void module::core::graphics::ui::c_ui::draw()
                         const bool editor_popup_open =
                             g_blaze_popup_frame == GetFrameCount() ||
                             ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
-                        if (c_graphics::show_ui && can_run && monaco::Ready() && !editor_popup_open)
+                        if (ui_panel_shown() && can_run && monaco::Ready() && !editor_popup_open)
                         {
                             static int s_last_synced_tab = -1;
                             static bool s_needs_monaco_push = true;
@@ -7943,7 +7963,7 @@ void module::core::graphics::ui::c_ui::draw()
                         else
                         {
                             monaco::SetEditorRect(false, 0, 0, 0, 0);
-                            if (c_graphics::show_ui && can_run && !editor_popup_open)
+                            if (ui_panel_shown() && can_run && !editor_popup_open)
                             {
                                 ImFont* mf = blaze_mono_font();
                                 const float lsz = 14.0f * scale;
