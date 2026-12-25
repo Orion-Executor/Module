@@ -178,15 +178,19 @@ void release_handles(const std::shared_ptr<connection>& state)
 
 void release(const std::shared_ptr<connection>& state)
 {
+    const bool hadReader = state->reader.joinable();
     state->stopping = true;
     shut(state);
 
-    // Avoid blocking game thread waiting for reader (may be in blocking receive).
-    if (state->reader.joinable())
+    if (hadReader)
+    {
+        // The reader still owns its HINTERNET snapshot; detach and let pump()
+        // close the handles after its receive wakes up and exits. Closing them
+        // here would race with WinHttpWebSocketReceive in the reader thread.
         state->reader.detach();
-
-    // Close whatever handles still exist; release_handles is idempotent and
-    // nulls the fields under the lock so the detached reader cannot double-close.
+        return;
+    }
+    // No reader was started (failed connect path): close handles now.
     release_handles(state);
 }
 

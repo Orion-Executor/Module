@@ -8,6 +8,12 @@
 #include <lgc.h>
 #include <lualib.h>
 
+#include <condition_variable>
+#include <mutex>
+#include <queue>
+#include <thread>
+#include <vector>
+
 static void SehInvoke(const std::function<void()>& fn)
 {
     __try
@@ -19,6 +25,52 @@ static void SehInvoke(const std::function<void()>& fn)
         LOGF("Yielding", "Resume callback raised exception 0x%08lX", GetExceptionCode());
     }
 }
+
+namespace
+{
+class YieldWorkerPool
+{
+  public:
+    void Enqueue(std::function<void()> work)
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (!m_started)
+            {
+                m_started = true;
+                for (int i = 0; i < 8; ++i)
+                    m_workers.emplace_back([this]() { WorkerLoop(); });
+            }
+            m_queue.push(std::move(work));
+        }
+        m_cv.notify_one();
+    }
+
+  private:
+    void WorkerLoop()
+    {
+        for (;;)
+        {
+            std::function<void()> work;
+            {
+                std::unique_lock<std::mutex> lock(m_mutex);
+                m_cv.wait(lock, [this]() { return !m_queue.empty(); });
+                work = std::move(m_queue.front());
+                m_queue.pop();
+            }
+            SehInvoke(work);
+        }
+    }
+
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::queue<std::function<void()>> m_queue;
+    std::vector<std::thread> m_workers;
+    bool m_started = false;
+};
+
+YieldWorkerPool g_YieldWorkerPool;
+} // namespace
 
 void Yielding::RunYield()
 {
@@ -71,12 +123,18 @@ int Yielding::YieldExecution(lua_State* L, const std::function<Yielded()>& Yield
     int YieldedThreadRef = lua_ref(L, -1);
     lua_pop(L, 1);
 
-    std::thread(
-        [=]
+    g_YieldWorkerPool.Enqueue(
+        [=]()
         {
             Yielded ResumeFunction = YieldingClosure();
             if (Generation != Shared::StateGeneration.load())
+            {
+                // Generation changed while the worker ran; hand the unref back to
+                // the game thread instead of leaking the registry reference.
+                std::lock_guard<std::mutex> lock(Shared::YieldQueueMutex);
+                Shared::YieldQueue.emplace([=]() -> void { lua_unref(L, YieldedThreadRef); });
                 return;
+            }
 
             {
                 std::lock_guard<std::mutex> lock(Shared::YieldQueueMutex);
@@ -84,7 +142,10 @@ int Yielding::YieldExecution(lua_State* L, const std::function<Yielded()>& Yield
                     [=]() -> void
                     {
                         if (Generation != Shared::StateGeneration.load())
+                        {
+                            lua_unref(L, YieldedThreadRef);
                             return;
+                        }
                         RBX::LiveThreadRef YieldingLuaThreadObject{};
                         YieldingLuaThreadObject.thread = L;
                         YieldingLuaThreadObject.thread_ref = YieldedThreadRef;
@@ -92,11 +153,6 @@ int Yielding::YieldExecution(lua_State* L, const std::function<Yielded()>& Yield
 
                         RBX::debugger_result_t YieldState{};
 
-                        // The resume callback must never escape: ScriptContextResume has to be
-                        // reached or the yielding thread stays suspended forever and whatever
-                        // it was running never finishes (this stranded whole UNC runs). A
-                        // throwing resume is converted into a normal Lua error value so the
-                        // thread still unwinds and its caller sees a failure instead of a hang.
                         int Results = 0;
                         __try
                         {
@@ -115,8 +171,7 @@ int Yielding::YieldExecution(lua_State* L, const std::function<Yielded()>& Yield
                         lua_unref(L, YieldedThreadRef);
                     });
             }
-        })
-        .detach();
+        });
 
     return lua_yield(L, NULL);
 }

@@ -1163,6 +1163,8 @@ namespace Signals
 
 uintptr_t GetSignalIdentity(lua_State* L, int index)
 {
+    if (!L || !lua_isuserdata(L, index) || lua_objlen(L, index) < 24)
+        return 0;
     uintptr_t userdata = reinterpret_cast<uintptr_t>(lua_touserdata(L, index));
     uintptr_t dummy = 0;
     if (!userdata || !signal_safe_read(reinterpret_cast<void*>(userdata), &dummy, sizeof(dummy)))
@@ -2469,12 +2471,21 @@ int replicatesignal(lua_State* luaState)
     options.target = nullptr;
     options.isExcludeTarget = Roadblocks::EventTargetInclusion::OnlyTarget;
 
-    const uintptr_t owningInstance = *reinterpret_cast<uintptr_t*>(eventInstance + 0x18);
-    const uintptr_t owningVTable = *reinterpret_cast<uintptr_t*>(owningInstance);
+    uintptr_t owningInstance = 0;
+    uintptr_t owningVTable = 0;
+    uintptr_t raisePtr = 0;
+    if (!IsPointerValid(eventInstance) ||
+        !signal_safe_read(reinterpret_cast<void*>(eventInstance + 0x18), &owningInstance, sizeof(owningInstance)) ||
+        !IsPointerValid(owningInstance) ||
+        !signal_safe_read(reinterpret_cast<void*>(owningInstance), &owningVTable, sizeof(owningVTable)) ||
+        !IsPointerValid(owningVTable + 0x18) ||
+        !signal_safe_read(reinterpret_cast<void*>(owningVTable + 0x18), &raisePtr, sizeof(raisePtr)) ||
+        !raisePtr)
+        luaL_error(luaState, ("signal could not be raised"));
 
     const auto raiseEventInvocation =
-        *reinterpret_cast<void (**)(uintptr_t*, uintptr_t*, std::vector<Roadblocks::Variant>*,
-                                    Roadblocks::RemoteEventInvocationTargetOptions*)>(owningVTable + 0x18);
+        reinterpret_cast<void (*)(uintptr_t*, uintptr_t*, std::vector<Roadblocks::Variant>*,
+                                  Roadblocks::RemoteEventInvocationTargetOptions*)>(raisePtr);
 
     raiseEventInvocation(reinterpret_cast<uintptr_t*>(owningInstance), reinterpret_cast<uintptr_t*>(descriptor),
                          &argumentValues, &options);
@@ -3554,6 +3565,23 @@ void register_lib(lua_State* L)
 
 void ResetLibraryState()
 {
+    std::unordered_set<int> refs;
+    auto collect = [&](int ref)
+    {
+        if (ref > LUA_REFNIL)
+            refs.insert(ref);
+    };
+    for (const auto& entry : TrackedConnectionsBySignal)
+        for (const auto& connection : entry.second)
+        {
+            collect(connection.FunctionRef);
+            collect(connection.ThreadRef);
+        }
+    for (const auto& entry : TrackedConnectionsByConn)
+    {
+        collect(entry.second.FunctionRef);
+        collect(entry.second.ThreadRef);
+    }
     TrackedConnectionsBySignal.clear();
     TrackedConnectionsByConn.clear();
     {
@@ -3564,5 +3592,11 @@ void ResetLibraryState()
     g_slot_function_ref_cache.clear();
     g_slot_sweep_failed.clear();
     RenderStepBindings.clear();
+    g_extra_disconnected.clear();
+
+    lua_State* L = Shared::ExploitThread ? Shared::ExploitThread : Shared::RobloxState;
+    if (L)
+        for (int ref : refs)
+            lua_unref(L, ref);
 }
 } // namespace Signals

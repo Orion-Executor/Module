@@ -28,6 +28,8 @@
 #include "renderer/ui/ui.hpp"
 #include "utils/utils.hpp"
 
+#include <condition_variable>
+#include <deque>
 #include <Windows.h>
 
 #include <TlHelp32.h>
@@ -1428,6 +1430,58 @@ void task_scheduler::TeleportHandler()
     }
 }
 
+namespace
+{
+class CompileWorkerPool
+{
+  public:
+    void Enqueue(std::function<void()> work)
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (!m_started)
+            {
+                m_started = true;
+                for (int i = 0; i < 2; ++i)
+                    m_workers.emplace_back([this]() { WorkerLoop(); });
+            }
+            m_queue.push_back(std::move(work));
+        }
+        m_cv.notify_one();
+    }
+
+  private:
+    void WorkerLoop()
+    {
+        for (;;)
+        {
+            std::function<void()> work;
+            {
+                std::unique_lock<std::mutex> lock(m_mutex);
+                m_cv.wait(lock, [this]() { return !m_queue.empty(); });
+                work = std::move(m_queue.front());
+                m_queue.pop_front();
+            }
+            try
+            {
+                work();
+            }
+            catch (...)
+            {
+            }
+        }
+    }
+
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::deque<std::function<void()>> m_queue;
+    std::vector<std::thread> m_workers;
+    bool m_started = false;
+};
+
+CompileWorkerPool g_CompilePool;
+} // namespace
+
 void task_scheduler::RequestExecution(std::string Script)
 {
     if (Script.empty())
@@ -1436,18 +1490,18 @@ void task_scheduler::RequestExecution(std::string Script)
     Shared::AnyUserScriptRequested.store(true, std::memory_order_release);
     // Compile off the game thread so large scripts never stall a render/step frame.
     const uint64_t gen = Shared::StateGeneration.load(std::memory_order_acquire);
-    std::thread(
-        [src = std::move(Script), gen]() mutable
+    auto payload = std::make_shared<std::pair<std::string, uint64_t>>(std::move(Script), gen);
+    g_CompilePool.Enqueue(
+        [payload]()
         {
             Execution::CompileInfo info;
-            std::string bytecode = Execution::CompileScriptTracked(std::move(src), 1, info);
+            std::string bytecode = Execution::CompileScriptTracked(std::move(payload->first), 1, info);
             std::lock_guard<std::mutex> lock(Shared::ExecutionRequestsMutex);
-            if (gen != Shared::StateGeneration.load(std::memory_order_acquire))
+            if (payload->second != Shared::StateGeneration.load(std::memory_order_acquire))
                 return;
             Shared::CompiledExecutionRequests.push_back(
                 Shared::CompiledExecutionRequest{std::move(bytecode), {}, info});
-        })
-        .detach();
+        });
 }
 
 void task_scheduler::RequestExecutionSync(std::string Script)
@@ -1478,9 +1532,19 @@ void task_scheduler::RequestExecutionTracked(std::string Script, Execution::Resu
 
     Shared::AnyUserScriptRequested.store(true, std::memory_order_release);
     const uint64_t gen = Shared::StateGeneration.load(std::memory_order_acquire);
-    std::thread(
-        [src = std::move(Script), gen, callback = std::move(Callback)]() mutable
+    struct TrackedCompileJob
+    {
+        std::string script;
+        uint64_t gen;
+        Execution::ResultCallback callback;
+    };
+    auto job = std::make_shared<TrackedCompileJob>(TrackedCompileJob{std::move(Script), gen, std::move(Callback)});
+    g_CompilePool.Enqueue(
+        [job]() mutable
         {
+            std::string& src = job->script;
+            const uint64_t gen = job->gen;
+            Execution::ResultCallback& callback = job->callback;
             // A compiler allocation failure must not terminate the process:
             // every dispatcher target owns its own result callback.
             try
@@ -1527,8 +1591,7 @@ void task_scheduler::RequestExecutionTracked(std::string Script, Execution::Resu
                 Result.error = "compiler raised an unknown exception";
                 InvokeExecutionCallback(callback, Result);
             }
-        })
-        .detach();
+        });
 }
 
 uintptr_t task_scheduler::GetJobByTypeName(const std::string& TypeName, uintptr_t DataModel)

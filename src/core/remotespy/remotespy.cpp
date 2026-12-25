@@ -465,9 +465,11 @@ int spy_callback_handler(lua_State* L)
     return lua_gettop(L);
 }
 
+char g_spy_conn_table_key = 0;
+
 void spy_keep_userdata(lua_State* L, int idx)
 {
-    static char table_key = 0;
+    char& table_key = g_spy_conn_table_key;
     idx = lua_absindex(L, idx);
     lua_pushlightuserdata(L, &table_key);
     lua_gettable(L, LUA_REGISTRYINDEX);
@@ -834,6 +836,12 @@ void Tick(lua_State* L)
         {
             std::lock_guard<std::mutex> lock(st.mutex);
             st.attached_instances.clear();
+            // Drop the old state's retained connection userdata table.
+            lua_newtable(L);
+            lua_pushlightuserdata(L, &g_spy_conn_table_key);
+            lua_pushvalue(L, -2);
+            lua_settable(L, LUA_REGISTRYINDEX);
+            lua_pop(L, 1);
         }
         st.watcher_installed = true;
         st.watcher_lua = L;

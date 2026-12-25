@@ -91,12 +91,33 @@ static int proto_proxy_tostring(lua_State* L)
     return 1;
 }
 
-static void proto_proxy_dtor(lua_State*, void* userdata)
+static std::vector<std::pair<lua_State*, int>> g_PendingProtoUnrefs;
+
+static void drain_proto_unrefs(lua_State* L)
+{
+    if (!L || g_PendingProtoUnrefs.empty())
+        return;
+    for (const auto& pending : g_PendingProtoUnrefs)
+    {
+        if (pending.first == L && pending.second > LUA_REFNIL)
+            lua_unref(L, pending.second);
+    }
+    g_PendingProtoUnrefs.erase(
+        std::remove_if(g_PendingProtoUnrefs.begin(), g_PendingProtoUnrefs.end(),
+                       [L](const auto& p) { return p.first == L; }),
+        g_PendingProtoUnrefs.end());
+}
+
+static void proto_proxy_dtor(lua_State* L, void* userdata)
 {
     auto* ud = static_cast<ProtoProxyData*>(userdata);
-    // Registry pin is intentionally left in place: removing refs inside GC
-    // teardown would mutate the registry mid-sweep. Bounded debug helper.
-    ud->keepRef = LUA_NOREF;
+    // Removing refs inside GC teardown is unsafe; queue them for the next
+    // debug call on the same state so repeated getproto/getprotos stops
+    // pinning every owning closure forever.
+    if (L && ud && ud->keepRef > LUA_REFNIL && g_PendingProtoUnrefs.size() < 4096)
+        g_PendingProtoUnrefs.emplace_back(L, ud->keepRef);
+    if (ud)
+        ud->keepRef = LUA_NOREF;
 }
 
 static void ensure_proto_proxy_mt(lua_State* L)
@@ -126,6 +147,7 @@ static void ensure_proto_proxy_mt(lua_State* L)
 // ownerIdx: absolute stack index of the value that owns `proto`, or 0.
 static void push_proto_proxy(lua_State* L, Proto* proto, int ownerIdx)
 {
+    drain_proto_unrefs(L);
     lua_rawcheckstack(L, 1);
 
     auto* ud = static_cast<ProtoProxyData*>(lua_newuserdatadtor(L, sizeof(ProtoProxyData), proto_proxy_dtor));

@@ -18,6 +18,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <unordered_set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -686,14 +687,26 @@ int L_GetActorStates(lua_State* L)
 
 void ResetLibraryState()
 {
+    std::unordered_set<int> refs;
     {
         std::lock_guard<std::mutex> lock(g_eventMutex);
+        for (const auto& target : g_eventTargets)
+        {
+            if (target.signalRef > LUA_REFNIL)
+                refs.insert(target.signalRef);
+            if (target.fireRef > LUA_REFNIL)
+                refs.insert(target.fireRef);
+        }
         g_eventTargets.clear();
     }
     {
         std::lock_guard<std::mutex> lock(g_stateIdMutex);
         g_stateIds.clear();
     }
+    lua_State* L = Shared::ExploitThread ? Shared::ExploitThread : Shared::RobloxState;
+    if (L)
+        for (int ref : refs)
+            lua_unref(L, ref);
 }
 } // namespace LuaStateProxy
 
