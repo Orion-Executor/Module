@@ -1205,10 +1205,11 @@ static void gcPauseExtend()
     gcPauseSnapshotDone = true;
 }
 
+// Real getgc(): functions and userdata-like objects by default, tables only with
+// includeTables = true (tt 7/8 always, tt 6 behind the flag).
 static inline bool gc_object_wanted(uint8_t tt, bool includeTables)
 {
-    return tt == LUA_TFUNCTION ||
-           (includeTables && (tt == LUA_TTABLE || tt == LUA_TTHREAD || tt == LUA_TUSERDATA || tt == LUA_TBUFFER));
+    return tt == LUA_TFUNCTION || tt == LUA_TUSERDATA || (includeTables && tt == LUA_TTABLE);
 }
 
 void PushGCObjects(lua_State* L, bool includeTables, bool liveFirst)
