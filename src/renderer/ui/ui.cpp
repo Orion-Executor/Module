@@ -3870,8 +3870,8 @@ std::vector<browser_script_t> browser_fetch(const std::string& query, int page, 
     {
         std::string body;
         std::string err;
-        std::string url = "https://rscripts.net/api/v2/scripts?page=" + std::to_string(page) +
-                          "&orderBy=date&sort=desc";
+        std::string url =
+            "https://rscripts.net/api/v2/scripts?page=" + std::to_string(page) + "&orderBy=date&sort=desc";
         if (!query.empty())
             url += "&search=" + browser_url_encode(query);
         int pages = 1;
@@ -12038,17 +12038,18 @@ void module::core::graphics::ui::c_ui::draw()
                                     {
                                         modal_src_loading.store(true);
                                         const std::string url = item.source_url;
-                                        std::thread([url]()
-                                                    {
-                                                        std::string body;
-                                                        std::string err;
-                                                        if (browser_http_get(url, body, err))
-                                                        {
-                                                            std::lock_guard<std::mutex> lk(modal_src_mtx);
-                                                            modal_src_text = std::move(body);
-                                                        }
-                                                        modal_src_loading.store(false);
-                                                    })
+                                        std::thread(
+                                            [url]()
+                                            {
+                                                std::string body;
+                                                std::string err;
+                                                if (browser_http_get(url, body, err))
+                                                {
+                                                    std::lock_guard<std::mutex> lk(modal_src_mtx);
+                                                    modal_src_text = std::move(body);
+                                                }
+                                                modal_src_loading.store(false);
+                                            })
                                             .detach();
                                     }
                                 }
@@ -12109,12 +12110,13 @@ void module::core::graphics::ui::c_ui::draw()
                                 {
                                     char vbuf[48];
                                     snprintf(vbuf, sizeof(vbuf), " %s ", browser_count_label(item.views).c_str());
-                                    const ImVec2 vs = blaze_reg_font()->CalcTextSizeA(13.0f * scale, FLT_MAX, 0.0f, vbuf);
+                                    const ImVec2 vs =
+                                        blaze_reg_font()->CalcTextSizeA(13.0f * scale, FLT_MAX, 0.0f, vbuf);
                                     const ImVec2 vmin(cmin.x + 14.0f * scale, cmin.y + 14.0f * scale);
-                                    m->AddRectFilled(vmin, ImVec2(vmin.x + vs.x + 34.0f * scale, vmin.y + 24.0f * scale),
+                                    m->AddRectFilled(vmin,
+                                                     ImVec2(vmin.x + vs.x + 34.0f * scale, vmin.y + 24.0f * scale),
                                                      IM_COL32(0, 0, 0, 170), 8.0f * scale);
-                                    draw_solar_icon(m, ICON_EYE,
-                                                    ImVec2(vmin.x + 13.0f * scale, vmin.y + 12.0f * scale),
+                                    draw_solar_icon(m, ICON_EYE, ImVec2(vmin.x + 13.0f * scale, vmin.y + 12.0f * scale),
                                                     14.0f * scale, IM_COL32(235, 235, 245, 255));
                                     m->AddText(blaze_reg_font(), 13.0f * scale,
                                                ImVec2(vmin.x + 24.0f * scale, vmin.y + 4.0f * scale),
@@ -12129,16 +12131,18 @@ void module::core::graphics::ui::c_ui::draw()
                                         CloseCurrentPopup();
                                     const bool xh = IsItemHovered();
                                     m->AddRectFilled(xp, ImVec2(xp.x + xb, xp.y + xb),
-                                                     xh ? IM_COL32(70, 72, 88, 230) : IM_COL32(20, 20, 28, 180), 8.0f * scale);
-                                    draw_solar_icon(m, ICON_X, ImVec2(xp.x + xb * 0.5f, xp.y + xb * 0.5f), 14.0f * scale,
-                                                    IM_COL32(235, 235, 245, 255));
+                                                     xh ? IM_COL32(70, 72, 88, 230) : IM_COL32(20, 20, 28, 180),
+                                                     8.0f * scale);
+                                    draw_solar_icon(m, ICON_X, ImVec2(xp.x + xb * 0.5f, xp.y + xb * 0.5f),
+                                                    14.0f * scale, IM_COL32(235, 235, 245, 255));
                                 }
                                 // Icon tile + title + subtitle
                                 const float icon_sz = 56.0f * scale;
                                 const ImVec2 ibox(cmin.x + pad, bmax.y - icon_sz * 0.55f);
-                                m->AddRectFilled(ImVec2(ibox.x - 2.0f * scale, ibox.y - 2.0f * scale),
-                                                 ImVec2(ibox.x + icon_sz + 2.0f * scale, ibox.y + icon_sz + 2.0f * scale),
-                                                 IM_COL32(18, 19, 25, 255), 12.0f * scale);
+                                m->AddRectFilled(
+                                    ImVec2(ibox.x - 2.0f * scale, ibox.y - 2.0f * scale),
+                                    ImVec2(ibox.x + icon_sz + 2.0f * scale, ibox.y + icon_sz + 2.0f * scale),
+                                    IM_COL32(18, 19, 25, 255), 12.0f * scale);
                                 if (has_banner)
                                 {
                                     const float img_ar = static_cast<float>(bw) / static_cast<float>(bh);
@@ -12191,8 +12195,7 @@ void module::core::graphics::ui::c_ui::draw()
                                 SetCursorScreenPos(exec_min);
                                 if (InvisibleButton("##modal_exec", ImVec2(exec_w, exec_h)))
                                 {
-                                    const std::string run_src =
-                                        !modal_source.empty() ? modal_source : item.source;
+                                    const std::string run_src = !modal_source.empty() ? modal_source : item.source;
                                     if (run_src.empty())
                                         queue_toast("Script browser", "Script source is empty");
                                     else
@@ -12209,10 +12212,10 @@ void module::core::graphics::ui::c_ui::draw()
                                                            : (exec_hov ? IM_COL32(255, 255, 255, 255)
                                                                        : IM_COL32(238, 239, 244, 255)),
                                                  exec_h * 0.5f);
-                                draw_solar_icon(m, ICON_PLAY,
-                                                ImVec2(exec_min.x + exec_w * 0.5f - 44.0f * scale,
-                                                       exec_min.y + exec_h * 0.5f),
-                                                15.0f * scale, IM_COL32(16, 17, 22, 255));
+                                draw_solar_icon(
+                                    m, ICON_PLAY,
+                                    ImVec2(exec_min.x + exec_w * 0.5f - 44.0f * scale, exec_min.y + exec_h * 0.5f),
+                                    15.0f * scale, IM_COL32(16, 17, 22, 255));
                                 m->AddText(bold, 14.5f * scale,
                                            ImVec2(exec_min.x + exec_w * 0.5f - 26.0f * scale,
                                                   exec_min.y + (exec_h - 18.0f * scale) * 0.5f),
@@ -12228,8 +12231,7 @@ void module::core::graphics::ui::c_ui::draw()
                                     m->AddRectFilled(bp, ImVec2(bp.x + round_btn, bp.y + round_btn),
                                                      bh2 ? IM_COL32(58, 60, 76, 255) : IM_COL32(32, 34, 44, 255),
                                                      round_btn * 0.5f);
-                                    draw_solar_icon(m, icon,
-                                                    ImVec2(bp.x + round_btn * 0.5f, bp.y + round_btn * 0.5f),
+                                    draw_solar_icon(m, icon, ImVec2(bp.x + round_btn * 0.5f, bp.y + round_btn * 0.5f),
                                                     17.0f * scale, IM_COL32(220, 222, 232, 255));
                                     if (bh2)
                                         SetTooltip("%s", tip);
@@ -12262,21 +12264,20 @@ void module::core::graphics::ui::c_ui::draw()
                                                      queue_toast("Clipboard", "Script source copied");
                                                  }
                                              });
-                                round_button("##modal_link", ICON_EXPORT, "Open provider page",
-                                             [&]()
-                                             {
-                                                 std::string url = item.source_url;
-                                                 if (item.provider == "ScriptBlox" && !item.slug.empty())
-                                                     url = "https://scriptblox.com/script/" + item.slug;
-                                                 if (!url.empty())
-                                                 {
-                                                     wchar_t wurl[1024]{};
-                                                     if (MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, wurl,
-                                                                             1024) > 0)
-                                                         ShellExecuteW(nullptr, L"open", wurl, nullptr, nullptr,
-                                                                       SW_SHOWNORMAL);
-                                                 }
-                                             });
+                                round_button(
+                                    "##modal_link", ICON_EXPORT, "Open provider page",
+                                    [&]()
+                                    {
+                                        std::string url = item.source_url;
+                                        if (item.provider == "ScriptBlox" && !item.slug.empty())
+                                            url = "https://scriptblox.com/script/" + item.slug;
+                                        if (!url.empty())
+                                        {
+                                            wchar_t wurl[1024]{};
+                                            if (MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, wurl, 1024) > 0)
+                                                ShellExecuteW(nullptr, L"open", wurl, nullptr, nullptr, SW_SHOWNORMAL);
+                                        }
+                                    });
                                 ty += exec_h + 14.0f * scale;
                                 // Stats row
                                 {
@@ -12292,8 +12293,7 @@ void module::core::graphics::ui::c_ui::draw()
                                     m->AddText(rf, ssz, ImVec2(sx + 36.0f * scale, ty + 5.0f * scale),
                                                IM_COL32(140, 144, 160, 255), "likes");
                                     sx += 66.0f * scale;
-                                    const std::string prov =
-                                        item.provider.empty() ? "ScriptBlox" : item.provider;
+                                    const std::string prov = item.provider.empty() ? "ScriptBlox" : item.provider;
                                     const ImVec2 ps = bold->CalcTextSizeA(ssz, FLT_MAX, 0.0f, prov.c_str());
                                     const float pw = ps.x + 20.0f * scale;
                                     m->AddRectFilled(ImVec2(sx, ty), ImVec2(sx + pw, ty + 26.0f * scale),
@@ -12304,15 +12304,17 @@ void module::core::graphics::ui::c_ui::draw()
                                 ty += 26.0f * scale + 16.0f * scale;
                                 // Description
                                 ImFont* rf = blaze_reg_font();
-                                m->AddText(bold, 12.5f * scale, ImVec2(cmin.x + pad, ty),
-                                           IM_COL32(150, 154, 170, 255), "DESCRIPTION");
+                                m->AddText(bold, 12.5f * scale, ImVec2(cmin.x + pad, ty), IM_COL32(150, 154, 170, 255),
+                                           "DESCRIPTION");
                                 ty += 20.0f * scale;
                                 std::string desc = item.description;
                                 if (desc.empty())
-                                    desc = item.game.empty() ? (item.author.empty() ? "No description." : "by " + item.author)
-                                                             : item.game;
+                                    desc = item.game.empty()
+                                               ? (item.author.empty() ? "No description." : "by " + item.author)
+                                               : item.game;
                                 const float desc_max = cw - pad * 2.0f;
-                                m->PushClipRect(ImVec2(cmin.x + pad, ty), ImVec2(cmax.x - pad, ty + 62.0f * scale), true);
+                                m->PushClipRect(ImVec2(cmin.x + pad, ty), ImVec2(cmax.x - pad, ty + 62.0f * scale),
+                                                true);
                                 m->AddText(rf, 13.0f * scale, ImVec2(cmin.x + pad, ty), IM_COL32(205, 208, 222, 255),
                                            desc.c_str(), nullptr, desc_max);
                                 m->PopClipRect();
@@ -12334,9 +12336,8 @@ void module::core::graphics::ui::c_ui::draw()
                                         ++line_count;
                                 if (!modal_source.empty())
                                     ++line_count;
-                                std::string line_label = modal_loading
-                                                             ? "loading..."
-                                                             : (std::to_string(line_count) + " lines");
+                                std::string line_label =
+                                    modal_loading ? "loading..." : (std::to_string(line_count) + " lines");
                                 m->AddText(rf, 12.0f * scale, ImVec2(pmin.x + 32.0f * scale, pmin.y + 25.0f * scale),
                                            IM_COL32(130, 134, 150, 255), line_label.c_str());
                                 // Copy button
@@ -12353,8 +12354,7 @@ void module::core::graphics::ui::c_ui::draw()
                                         }
                                     }
                                     const bool ch2 = IsItemHovered();
-                                    draw_solar_icon(m, ICON_COPY,
-                                                    ImVec2(cbtn.x + 8.0f * scale, cbtn.y + 12.0f * scale),
+                                    draw_solar_icon(m, ICON_COPY, ImVec2(cbtn.x + 8.0f * scale, cbtn.y + 12.0f * scale),
                                                     13.0f * scale,
                                                     ch2 ? IM_COL32(240, 241, 248, 255) : IM_COL32(150, 154, 170, 255));
                                     m->AddText(rf, 12.5f * scale, ImVec2(cbtn.x + 20.0f * scale, cbtn.y + 4.0f * scale),
@@ -12377,9 +12377,9 @@ void module::core::graphics::ui::c_ui::draw()
                                                     ImVec2(ebtn.x + 8.0f * scale, ebtn.y + 12.0f * scale),
                                                     13.0f * scale,
                                                     eh2 ? IM_COL32(240, 241, 248, 255) : IM_COL32(150, 154, 170, 255));
-                                    m->AddText(bold, 12.5f * scale, ImVec2(ebtn.x + 20.0f * scale, ebtn.y + 4.0f * scale),
-                                               eh2 ? IM_COL32(240, 241, 248, 255) : IM_COL32(150, 154, 170, 255),
-                                               "Expand");
+                                    m->AddText(
+                                        bold, 12.5f * scale, ImVec2(ebtn.x + 20.0f * scale, ebtn.y + 4.0f * scale),
+                                        eh2 ? IM_COL32(240, 241, 248, 255) : IM_COL32(150, 154, 170, 255), "Expand");
                                 }
                                 m->AddLine(ImVec2(pmin.x, pmin.y + head_h), ImVec2(pmax.x, pmin.y + head_h),
                                            IM_COL32(255, 255, 255, 12), 1.0f);
@@ -12402,23 +12402,24 @@ void module::core::graphics::ui::c_ui::draw()
                                     }
                                     std::string code = modal_source;
                                     if (code.empty())
-                                        code = item.source.empty()
-                                                   ? ("-- " + item.title + "\n-- loading source...")
-                                                   : item.source;
+                                        code = item.source.empty() ? ("-- " + item.title + "\n-- loading source...")
+                                                                   : item.source;
                                     int line = 0;
                                     size_t pos = 0;
                                     while (pos <= code.size() && line < 12)
                                     {
                                         size_t nl = code.find('\n', pos);
-                                        std::string text = code.substr(pos, nl == std::string::npos ? std::string::npos
-                                                                                                     : nl - pos);
+                                        std::string text =
+                                            code.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
                                         while (!text.empty() && text.back() == '\r')
                                             text.pop_back();
                                         char num[8];
                                         snprintf(num, sizeof(num), "%3d", line + 1);
-                                        m->AddText(mf, csz, ImVec2(pmin.x + 14.0f * scale, code_top + line * lh + 2.0f * scale),
+                                        m->AddText(mf, csz,
+                                                   ImVec2(pmin.x + 14.0f * scale, code_top + line * lh + 2.0f * scale),
                                                    IM_COL32(88, 92, 108, 255), num);
-                                        m->AddText(mf, csz, ImVec2(pmin.x + 44.0f * scale, code_top + line * lh + 2.0f * scale),
+                                        m->AddText(mf, csz,
+                                                   ImVec2(pmin.x + 44.0f * scale, code_top + line * lh + 2.0f * scale),
                                                    IM_COL32(155, 220, 160, 255), text.c_str());
                                         if (nl == std::string::npos)
                                             break;
