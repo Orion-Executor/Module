@@ -1,7 +1,6 @@
 #include "client/env/libs/cache/Cache.hpp"
 
 #include "client/env/env.hpp"
-#include "client/env/hooks/hooks.hpp"
 #include "client/env/libs/instance/instance.hpp"
 #include "core/diagnostics/log.hpp"
 #include "core/globals.hpp"
@@ -87,7 +86,7 @@ int getreg(lua_State* L)
     lua_rawcheckstack(L, 1);
     luaC_threadbarrier(L);
 
-    PushPublicRegistry(L);
+    lua_pushvalue(L, LUA_REGISTRYINDEX);
     return 1;
 }
 

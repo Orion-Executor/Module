@@ -1178,7 +1178,7 @@ int debug_getinfo(lua_State* L)
 }
 int debug_getregistry(lua_State* L)
 {
-    PushPublicRegistry(L);
+    lua_pushvalue(L, LUA_REGISTRYINDEX);
     return 1;
 }
 
