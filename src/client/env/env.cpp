@@ -841,8 +841,7 @@ void EnvironmentAPI::initalizeEnvironment(lua_State* L)
     module::core::environment::Reflection::register_lib(LuaState);
     if (FeatureGates::OthEnabled())
         module::core::environment::Oth::register_lib(LuaState);
-    if (FeatureGates::RaknetEnabled())
-        module::core::environment::Raknet::register_lib(LuaState);
+    module::core::environment::Raknet::register_lib(LuaState);
     module::core::environment::Net::register_lib(LuaState);
     module::core::environment::DrawingImmediate::register_lib(LuaState);
     module::core::environment::LuaStateProxy::register_lib(LuaState);

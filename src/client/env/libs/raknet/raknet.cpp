@@ -2294,6 +2294,20 @@ int raknet_is_enabled(lua_State* L)
 
 void register_lib(lua_State* L)
 {
+    if (!FeatureGates::RaknetEnabled())
+    {
+        // Real compatibility: RakNet stays as a table with is_enabled=false and
+        // no send/hook/signal fields instead of leaving the global nil.
+        luaL_newmetatable(L, ("RakBitStream"));
+        lua_newtable(L);
+        Environment->make_table_function(L, ("is_enabled"), raknet_is_enabled, funcnameinc++);
+        lua_pushboolean(L, 0);
+        lua_setfield(L, -2, ("enabled"));
+        lua_pushvalue(L, -1);
+        lua_setglobal(L, ("RakNet"));
+        lua_setglobal(L, ("raknet"));
+        return;
+    }
     g_hookLua = L;
     g_hookLuaThreadId = std::this_thread::get_id();
     funcnameinc = 0;
