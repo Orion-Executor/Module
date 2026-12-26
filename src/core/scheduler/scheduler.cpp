@@ -13,6 +13,7 @@
 #include "client/env/libs/oth/oth.hpp"
 #include "client/env/libs/raknet/raknet.hpp"
 #include "client/env/libs/reflection/reflection.hpp"
+#include "client/env/libs/script/script.hpp"
 #include "client/env/libs/signals/signals.hpp"
 #include "client/env/libs/websocket/websocket.hpp"
 #include "client/env/yielding/yielding.hpp"
@@ -1306,6 +1307,7 @@ static bool ExecuteGameImpl()
     RemoteSpy::Tick(Shared::ExploitThread);
     g_StepPhase.store("Yielding::RunYield", std::memory_order_release);
     Yielding::RunYield();
+    Script::TickGCPause();
     g_StepPhase.store("ExecuteGameImpl_done", std::memory_order_release);
     return true;
 }

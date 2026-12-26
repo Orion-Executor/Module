@@ -626,6 +626,28 @@ static bool IsModuleScriptLoaded(uintptr_t scriptAddr) noexcept
     return false;
 }
 
+struct GCPauseGuard
+{
+    global_State* g = nullptr;
+    size_t saved = 0;
+    explicit GCPauseGuard(lua_State* L)
+    {
+        if (L && L->global)
+        {
+            g = L->global;
+            saved = g->GCthreshold;
+            g->GCthreshold = SIZE_MAX;
+        }
+    }
+    ~GCPauseGuard()
+    {
+        if (g)
+            g->GCthreshold = saved;
+    }
+    GCPauseGuard(const GCPauseGuard&) = delete;
+    GCPauseGuard& operator=(const GCPauseGuard&) = delete;
+};
+
 int getloadedmodules(lua_State* L)
 {
     const bool includeCore = lua_gettop(L) >= 1 && lua_toboolean(L, 1);
@@ -646,8 +668,7 @@ int getloadedmodules(lua_State* L)
     gcCtx.seenEnvs.reserve(512);
     gcCtx.seenScripts.reserve(512);
 
-    const auto oldThreshold = L->global->GCthreshold;
-    L->global->GCthreshold = SIZE_MAX;
+    GCPauseGuard gcPause(L);
 
     luaM_visitgco(L, &gcCtx,
                   [](void* ctx, lua_Page*, GCObject* pGcObj) -> bool
@@ -762,7 +783,6 @@ int getloadedmodules(lua_State* L)
         lua_rawseti(L, -2, hi);
     }
 
-    L->global->GCthreshold = oldThreshold;
     if (includeCore)
         AppendCoreScripts(L, 1, gcCtx.itemsFound);
 
@@ -825,8 +845,7 @@ __forceinline int getscripts(lua_State* L)
     } Context = {L, 0, lua_gettop(L) >= 1 && lua_toboolean(L, 1), anchors};
     lua_createtable(L, 0, 0);
     const int resultIndex = lua_gettop(L);
-    const auto ullOldThreshold = L->global->GCthreshold;
-    L->global->GCthreshold = SIZE_MAX;
+    GCPauseGuard gcPause(L);
     luaM_visitgco(L, &Context,
                   [](void* ctx, lua_Page* page, GCObject* gco) -> bool
                   {
@@ -920,7 +939,7 @@ __forceinline int getscripts(lua_State* L)
                       }
                       return true;
                   });
-    L->global->GCthreshold = ullOldThreshold;
+
 
     // The GC walk only sees instances that still have a Lua userdata alive. A
     // script that errors removes its running thread, and once nothing else
@@ -1070,28 +1089,6 @@ __forceinline int getscripts(lua_State* L)
     return 1;
 }
 
-struct GCPauseGuard
-{
-    global_State* g = nullptr;
-    size_t saved = 0;
-    explicit GCPauseGuard(lua_State* L)
-    {
-        if (L && L->global)
-        {
-            g = L->global;
-            saved = g->GCthreshold;
-            g->GCthreshold = SIZE_MAX;
-        }
-    }
-    ~GCPauseGuard()
-    {
-        if (g)
-            g->GCthreshold = saved;
-    }
-    GCPauseGuard(const GCPauseGuard&) = delete;
-    GCPauseGuard& operator=(const GCPauseGuard&) = delete;
-};
-
 inline void PushGCObjectRaw(lua_State* L, GCObject* gcObj, int tt)
 {
     lua_rawcheckstack(L, 2);
@@ -1146,43 +1143,33 @@ static size_t gcPauseSavedThreshold = 0;
 static global_State* gcPauseGlobal = nullptr;
 static std::chrono::steady_clock::time_point gcPauseStart{};
 static std::chrono::steady_clock::time_point gcPauseDeadline{};
-static std::once_flag gcWatchdogOnce;
-static std::atomic<bool> gcWatchdogRunning{false};
 
-static void gcPauseWatchdog()
+// Restores the GC threshold from the VM thread (called from the scheduler step
+// hook) so no detached thread ever dereferences a global_State that may have
+// been torn down by a DataModel reset.
+void TickGCPause()
 {
-    gcWatchdogRunning.store(true);
-    for (;;)
-    {
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        std::lock_guard<std::mutex> lock(gcPauseMutex);
-        if (!gcPauseActive || !gcPauseGlobal)
-            continue;
-        const auto now = std::chrono::steady_clock::now();
-        const bool expired = (gcPauseSnapshotDone && now >= gcPauseDeadline) ||
-                             (!gcPauseSnapshotDone && now >= gcPauseStart + std::chrono::milliseconds(2000));
-        if (expired)
-        {
-            if (gcPauseGlobal->GCthreshold == SIZE_MAX)
-                gcPauseGlobal->GCthreshold = gcPauseSavedThreshold;
-            gcPauseActive = false;
-            gcPauseSnapshotDone = false;
-            gcPauseGlobal = nullptr;
-        }
-    }
+    std::lock_guard<std::mutex> lock(gcPauseMutex);
+    if (!gcPauseActive || !gcPauseGlobal)
+        return;
+    const auto now = std::chrono::steady_clock::now();
+    const bool expired = (gcPauseSnapshotDone && now >= gcPauseDeadline) ||
+                         (!gcPauseSnapshotDone && now >= gcPauseStart + std::chrono::milliseconds(2000));
+    if (!expired)
+        return;
+    if (gcPauseGlobal->GCthreshold == SIZE_MAX)
+        gcPauseGlobal->GCthreshold = gcPauseSavedThreshold;
+    gcPauseActive = false;
+    gcPauseSnapshotDone = false;
+    gcPauseGlobal = nullptr;
 }
 
 static void gcPauseBegin(global_State* g)
 {
-    try
-    {
-        std::call_once(gcWatchdogOnce, []() { std::thread(gcPauseWatchdog).detach(); });
-    }
-    catch (...)
-    {
-    }
     std::lock_guard<std::mutex> lock(gcPauseMutex);
-    if (!gcPauseActive)
+    if (gcPauseActive && gcPauseGlobal && gcPauseGlobal != g && gcPauseGlobal->GCthreshold == SIZE_MAX)
+        gcPauseGlobal->GCthreshold = gcPauseSavedThreshold;
+    if (!gcPauseActive || gcPauseGlobal != g)
     {
         gcPauseSavedThreshold = g->GCthreshold;
         gcPauseStart = std::chrono::steady_clock::now();
@@ -1196,17 +1183,8 @@ static void gcPauseBegin(global_State* g)
 static void gcPauseExtend()
 {
     std::lock_guard<std::mutex> lock(gcPauseMutex);
-    if (!gcPauseActive)
+    if (!gcPauseActive || !gcPauseGlobal)
         return;
-    if (!gcWatchdogRunning.load())
-    {
-        if (gcPauseGlobal && gcPauseGlobal->GCthreshold == SIZE_MAX)
-            gcPauseGlobal->GCthreshold = gcPauseSavedThreshold;
-        gcPauseActive = false;
-        gcPauseSnapshotDone = false;
-        gcPauseGlobal = nullptr;
-        return;
-    }
     const auto now = std::chrono::steady_clock::now();
     auto deadline = now + std::chrono::milliseconds(150);
     const auto cap = gcPauseStart + std::chrono::milliseconds(1000);
@@ -1615,12 +1593,8 @@ void PushGCObjects(lua_State* L, bool includeTables, bool liveFirst)
             {
                 const auto context = static_cast<GCOContext*>(ctx);
                 const auto luaThread = context->luaThread;
-
-                // No isdead filter: a just-allocated object can carry the
-                // other white bit mid-cycle and look dead until marking
-                // reaches it, yet its block is still valid (freed blocks
-                // already read LUA_TNIL in visitpage, and the raised
-                // GCthreshold above stops any sweep during the walk).
+                if (isdead(luaThread->global, gcObj))
+                    return false;
                 const auto gcObjectType = gcObj->gch.tt;
                 if (gcObjectType == LUA_TFUNCTION ||
                     (context->includeTables && (gcObjectType == LUA_TTABLE || gcObjectType == LUA_TTHREAD ||
@@ -2268,8 +2242,7 @@ int getallthreads(lua_State* L)
         return 1;
 
     // Walk all GC pages and collect reachable threads
-    const auto oldGCThreshold = g->GCthreshold;
-    g->GCthreshold = SIZE_MAX;
+    GCPauseGuard gcPause(L);
 
     for (lua_Page* page = g->allgcopages; page; page = luaM_getnextpage(page))
     {
@@ -2283,7 +2256,7 @@ int getallthreads(lua_State* L)
         {
             GCObject* gco = reinterpret_cast<GCObject*>(pos);
 
-            if (gco->gch.tt != LUA_TTHREAD)
+            if (gco->gch.tt != LUA_TTHREAD || isdead(g, gco))
                 continue;
 
             lua_State* thread = reinterpret_cast<lua_State*>(pos);
@@ -2298,8 +2271,6 @@ int getallthreads(lua_State* L)
             lua_rawseti(L, resultIdx, index);
         }
     }
-
-    g->GCthreshold = oldGCThreshold;
 
     return 1;
 }

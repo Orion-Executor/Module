@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <random>
 
 namespace Oth
@@ -72,13 +73,20 @@ std::unordered_set<Closure*> ProtectedClosures;
 
 std::string MakeHookGuid()
 {
-    static std::mt19937_64 rng(std::chrono::steady_clock::now().time_since_epoch().count() ^
-                               reinterpret_cast<uintptr_t>(&rng));
+    static std::mutex rngMutex;
+    static std::mt19937_64 rng([]()
+                               {
+                                   std::random_device rd;
+                                   return (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
+                               }());
     unsigned char bytes[16];
-    for (int i = 0; i < 16; i += 8)
     {
-        const uint64_t chunk = rng();
-        std::memcpy(bytes + i, &chunk, sizeof(chunk));
+        std::lock_guard<std::mutex> lock(rngMutex);
+        for (int i = 0; i < 16; i += 8)
+        {
+            const uint64_t chunk = rng();
+            std::memcpy(bytes + i, &chunk, sizeof(chunk));
+        }
     }
     bytes[6] = static_cast<unsigned char>((bytes[6] & 0x0F) | 0x40);
     bytes[8] = static_cast<unsigned char>((bytes[8] & 0x3F) | 0x80);
@@ -723,6 +731,13 @@ static inline int call_referenced_function(lua_State* L, int ref, bool allowBuil
     return finish_yieldable_call(L);
 }
 
+static inline TString* clone_tstring(lua_State* L, TString* source)
+{
+    if (!source || !L)
+        return nullptr;
+    return luaS_newlstr(L, source->data, source->len);
+}
+
 Closure* clone_closure(lua_State* L, Closure* source)
 {
     Closure* clone = nullptr;
@@ -734,10 +749,17 @@ Closure* clone_closure(lua_State* L, Closure* source)
         clone->preload = source->preload;
         clone->c.f = source->c.f;
         clone->c.cont = static_cast<lua_Continuation>(source->c.cont);
-        clone->c.debugname = source->c.debugname;
+        clone->c.debugname = clone_tstring(L, source->c.debugname);
+        if (clone->c.debugname)
+            luaC_objbarrier(L, clone, clone->c.debugname);
 
         for (int i = 0; i < source->nupvalues; ++i)
+        {
             setobj2n(L, &clone->c.upvals[i], &source->c.upvals[i]);
+            luaC_barrier(L, clone, &clone->c.upvals[i]);
+        }
+        if (clone->env)
+            luaC_objbarrier(L, clone, clone->env);
 
         {
             std::unique_lock<std::shared_mutex> lk(NewCClosureMutex);
@@ -755,7 +777,14 @@ Closure* clone_closure(lua_State* L, Closure* source)
         clone->preload = source->preload;
 
         for (int i = 0; i < source->nupvalues; ++i)
+        {
             setobj2n(L, &clone->l.uprefs[i], &source->l.uprefs[i]);
+            luaC_barrier(L, clone, &clone->l.uprefs[i]);
+        }
+        if (clone->l.p)
+            luaC_objbarrier(L, clone, clone->l.p);
+        if (clone->env)
+            luaC_objbarrier(L, clone, clone->env);
     }
 
     auto active = HookRecords.find(source);
@@ -807,7 +836,7 @@ static void copy_closure_body(lua_State* L, Closure* target, Closure* source)
     {
         target->c.f = source->c.f;
         target->c.cont = static_cast<lua_Continuation>(source->c.cont);
-        target->c.debugname = source->c.debugname;
+        target->c.debugname = clone_tstring(L, source->c.debugname);
         if (target->c.debugname)
             luaC_objbarrier(L, target, target->c.debugname);
 
@@ -1073,8 +1102,9 @@ static Proto* make_hook_dispatcher_proto(lua_State* L, Proto* nameSource)
 
     if (nameSource && nameSource->debugname)
     {
-        proto->debugname = static_cast<TString*>(nameSource->debugname);
-        luaC_objbarrier(L, proto, proto->debugname);
+        proto->debugname = clone_tstring(L, nameSource->debugname);
+        if (proto->debugname)
+            luaC_objbarrier(L, proto, proto->debugname);
     }
 
     // loader closure stays on the stack so 'proto' is reachable;
@@ -1460,7 +1490,7 @@ int hookfunction(lua_State* L, int targetIndex, int hookIndex)
             target->nupvalues = 0;
             target->env = record.OriginalClosure->env;
             target->c.cont = static_cast<lua_Continuation>(hook->c.cont);
-            target->c.debugname = record.OriginalClosure->c.debugname;
+            target->c.debugname = clone_tstring(L, record.OriginalClosure->c.debugname);
             if (target->env)
                 luaC_objbarrier(L, target, target->env);
             if (target->c.debugname)
@@ -1476,7 +1506,7 @@ int hookfunction(lua_State* L, int targetIndex, int hookIndex)
         {
             copy_closure_body(L, target, hook);
             target->env = record.OriginalClosure->env;
-            target->c.debugname = record.OriginalClosure->c.debugname;
+            target->c.debugname = clone_tstring(L, record.OriginalClosure->c.debugname);
             if (target->env)
                 luaC_objbarrier(L, target, target->env);
             if (target->c.debugname)

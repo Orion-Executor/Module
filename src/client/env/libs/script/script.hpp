@@ -73,5 +73,6 @@ int iscorescript(lua_State* L);
 int getrunningscriptsv2(lua_State* L);
 int getallthreads(lua_State* L);
 
+void TickGCPause();
 void register_lib(lua_State* L);
 } // namespace Script

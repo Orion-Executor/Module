@@ -19,6 +19,8 @@
 
 #include <Windows.h>
 
+#include <bcrypt.h>
+
 #include <cpp-httplib/httplib.h>
 #include <cpr/cpr.h>
 #include <nlohmann/json.hpp>
@@ -51,12 +53,55 @@ std::unique_ptr<httplib::Server> g_server;
 std::string GenerateToken()
 {
     static const char* const hex = "0123456789abcdef";
-    std::random_device device;
+    unsigned char raw[16]{};
+    if (BCryptGenRandom(nullptr, raw, sizeof(raw), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
+    {
+        std::random_device device;
+        for (auto& b : raw)
+            b = static_cast<unsigned char>(device() & 0xFF);
+    }
     std::string token;
     token.reserve(32);
-    for (size_t i = 0; i < 32; ++i)
-        token.push_back(hex[device() & 0xF]);
+    for (unsigned char b : raw)
+    {
+        token.push_back(hex[b >> 4]);
+        token.push_back(hex[b & 0xF]);
+    }
     return token;
+}
+
+bool ConstantTimeEquals(const std::string& a, const std::string& b)
+{
+    if (a.size() != b.size() || a.empty())
+        return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); ++i)
+        diff |= static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b[i]);
+    return diff == 0;
+}
+
+bool IsLoopbackHost(std::string value)
+{
+    const auto scheme = value.find("://");
+    if (scheme != std::string::npos)
+        value = value.substr(scheme + 3);
+    const auto slash = value.find('/');
+    if (slash != std::string::npos)
+        value.resize(slash);
+    if (!value.empty() && value.front() == '[')
+    {
+        const auto close = value.find(']');
+        value = close == std::string::npos ? value : value.substr(0, close + 1);
+    }
+    else
+    {
+        const auto colon = value.find(':');
+        if (colon != std::string::npos)
+            value.resize(colon);
+    }
+    std::transform(value.begin(), value.end(), value.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return value == "127.0.0.1" || value == "localhost" || value == "[::1]";
 }
 
 std::filesystem::path DataFolder()
@@ -70,6 +115,13 @@ std::filesystem::path DataFolder()
 
 void WriteRegistration(unsigned short port, const std::string& token)
 {
+    wchar_t local[MAX_PATH]{};
+    const DWORD localLen = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    if (localLen == 0 || localLen >= MAX_PATH)
+    {
+        LOG_ERROR("Bridge", "LOCALAPPDATA unavailable; refusing bridge registration write");
+        return;
+    }
     std::error_code ec;
     const auto folder = DataFolder();
     std::filesystem::create_directories(folder, ec);
@@ -1182,8 +1234,17 @@ void HandlePost(const httplib::Request& req, httplib::Response& res)
         std::lock_guard<std::mutex> lock(g_tokenMutex);
         token = g_token;
     }
+    if (!IsLoopbackHost(req.get_header_value("Host")) ||
+        (req.has_header("Origin") && !IsLoopbackHost(req.get_header_value("Origin"))))
+    {
+        res.status = 403;
+        res.set_content(json{{"ok", false}, {"error", "Forbidden host"}}.dump(), "application/json");
+        return;
+    }
     const std::string auth = req.get_header_value("Authorization");
-    if (auth != "Bearer " + token)
+    static const std::string bearerPrefix = "Bearer ";
+    if (auth.size() <= bearerPrefix.size() || auth.compare(0, bearerPrefix.size(), bearerPrefix) != 0 ||
+        !ConstantTimeEquals(auth.substr(bearerPrefix.size()), token))
     {
         res.status = 401;
         res.set_content(json{{"ok", false}, {"error", "Unauthorized"}}.dump(), "application/json");

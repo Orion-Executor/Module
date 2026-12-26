@@ -1007,6 +1007,37 @@ struct ScopedMaxCapabilities
     uintptr_t identityPtr = 0;
     uint64_t oldTlsId = 0;
     uint64_t oldTlsCaps = 0;
+    bool tlsWritten = false;
+
+static bool SafeReadIdentityU64(uintptr_t addr, uint64_t& out)
+{
+    if (addr < 0x10000)
+        return false;
+    __try
+    {
+        out = *reinterpret_cast<const uint64_t*>(addr);
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+static bool SafeWriteIdentityU64(uintptr_t addr, uint64_t value)
+{
+    if (addr < 0x10000)
+        return false;
+    __try
+    {
+        *reinterpret_cast<uint64_t*>(addr) = value;
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
 
     explicit ScopedMaxCapabilities(lua_State* state) : L(state)
     {
@@ -1021,9 +1052,10 @@ struct ScopedMaxCapabilities
         if (Offsets::RobloxThread::IdentityPtr)
         {
             // Same caching as setthreadidentity: the TLS slot can be null on
-            // some threads, so reuse the last valid block.
-            static uintptr_t cachedRaw = 0;
-            uintptr_t raw = *reinterpret_cast<uintptr_t*>(Offsets::RobloxThread::IdentityPtr);
+            // some threads, so reuse the last valid block from this thread.
+            static thread_local uintptr_t cachedRaw = 0;
+            uintptr_t raw = 0;
+            SafeReadIdentityU64(Offsets::RobloxThread::IdentityPtr, raw);
             if (!raw)
                 raw = cachedRaw;
             if (raw)
@@ -1033,10 +1065,16 @@ struct ScopedMaxCapabilities
                 identityPtr = Roblox::GetIdentityStruct(raw);
                 if (identityPtr)
                 {
-                    oldTlsId = *reinterpret_cast<uint64_t*>(identityPtr);
-                    oldTlsCaps = *reinterpret_cast<uint64_t*>(identityPtr + Offsets::Capabilities::Capabilities);
-                    *reinterpret_cast<uint64_t*>(identityPtr) = 8;
-                    *reinterpret_cast<uint64_t*>(identityPtr + Offsets::Capabilities::Capabilities) = MaxCapabilities;
+                    if (SafeReadIdentityU64(identityPtr, oldTlsId) &&
+                        SafeReadIdentityU64(identityPtr + Offsets::Capabilities::Capabilities, oldTlsCaps))
+                    {
+                        tlsWritten = SafeWriteIdentityU64(identityPtr, 8);
+                        SafeWriteIdentityU64(identityPtr + Offsets::Capabilities::Capabilities, MaxCapabilities);
+                    }
+                    else
+                    {
+                        identityPtr = 0;
+                    }
                 }
             }
         }
@@ -1049,10 +1087,10 @@ struct ScopedMaxCapabilities
             data->Identity = oldIdentity;
             data->Capabilities = oldCaps;
         }
-        if (identityPtr)
+        if (identityPtr && tlsWritten)
         {
-            *reinterpret_cast<uint64_t*>(identityPtr) = oldTlsId;
-            *reinterpret_cast<uint64_t*>(identityPtr + Offsets::Capabilities::Capabilities) = oldTlsCaps;
+            SafeWriteIdentityU64(identityPtr, oldTlsId);
+            SafeWriteIdentityU64(identityPtr + Offsets::Capabilities::Capabilities, oldTlsCaps);
         }
     }
 };

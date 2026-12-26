@@ -1418,7 +1418,8 @@ int runonthread(lua_State* L)
     size_t codeLen = 0;
     const char* code = luaL_checklstring(L, 2, &codeLen);
 
-    if (!targetL || !CheckMemory(reinterpret_cast<uintptr_t>(targetL)) || targetL->tt != LUA_TTHREAD)
+    if (!targetL || !CheckMemory(reinterpret_cast<uintptr_t>(targetL)) || targetL->tt != LUA_TTHREAD ||
+        targetL == L || targetL->global != L->global)
         luaL_argerror(L, 1, "invalid thread");
 
     std::string bytecode = Execution::CompileScript(std::string(code, codeLen));

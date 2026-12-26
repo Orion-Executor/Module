@@ -921,6 +921,15 @@ void HandlePost(const httplib::Request& req, httplib::Response& res)
         return;
     }
 
+    if (!AllowRequest())
+    {
+        res.status = 429;
+        res.set_header("Retry-After", "1");
+        res.set_content("{\"error\":\"rate limit exceeded\"}", "application/json");
+        RecordAudit("http", "-", "rate_limited", 429, ElapsedMs(started));
+        return;
+    }
+
     const std::string auth = req.get_header_value("Authorization");
     static const std::string prefix = "Bearer ";
     if (auth.size() <= prefix.size() || auth.compare(0, prefix.size(), prefix) != 0 ||
@@ -930,15 +939,6 @@ void HandlePost(const httplib::Request& req, httplib::Response& res)
         res.set_header("WWW-Authenticate", "Bearer");
         res.set_content("{\"error\":\"unauthorized\"}", "application/json");
         RecordAudit("http", "-", "unauthorized", 401, ElapsedMs(started));
-        return;
-    }
-
-    if (!AllowRequest())
-    {
-        res.status = 429;
-        res.set_header("Retry-After", "1");
-        res.set_content("{\"error\":\"rate limit exceeded\"}", "application/json");
-        RecordAudit("http", "-", "rate_limited", 429, ElapsedMs(started));
         return;
     }
 
@@ -1023,7 +1023,7 @@ void StartServer()
     }
 
     auto server = std::make_unique<httplib::Server>();
-    server->new_task_queue = [] { return new httplib::ThreadPool(4); };
+    server->new_task_queue = [] { return new httplib::ThreadPool(8); };
     server->set_payload_max_length(8 * 1024 * 1024);
     server->set_read_timeout(10, 0);
     server->set_write_timeout(10, 0);

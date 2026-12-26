@@ -2034,15 +2034,24 @@ int saveinstance(lua_State* L)
         }
         else
         {
-            // Non-yieldable context: run the same serializer to completion.
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::hours(1);
+            // Non-yieldable context: run the same serializer to completion but
+            // bound the stall so a huge/pathological place cannot freeze the
+            // game thread inside the step hook for minutes.
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             while (!task->finished)
             {
                 rbxl_advance_save(*task, deadline);
+                if (std::chrono::steady_clock::now() >= deadline)
+                    break;
                 Sleep(1);
             }
             save_progress::hide();
             g_saveActive.store(false);
+            if (!task->finished)
+            {
+                luaL_error(L, "saveinstance timed out in a non-yieldable context");
+                return 0;
+            }
             if (task->resultIsString)
                 lua_pushlstring(L, task->resultString.data(), task->resultString.size());
             else
