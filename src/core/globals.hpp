@@ -46,6 +46,7 @@ inline uintptr_t ScriptContext;
 inline lua_State* ExploitThread;
 inline lua_State* RobloxState;
 inline int RobloxPcallRef = LUA_NOREF;
+inline global_State* RobloxPcallGlobal = nullptr;
 
 inline std::atomic<uint64_t> StateGeneration{0};
 inline std::atomic<uintptr_t> HiddenGuiPtr{0};

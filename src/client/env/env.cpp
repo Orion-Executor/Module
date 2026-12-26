@@ -812,12 +812,16 @@ void EnvironmentAPI::initalizeEnvironment(lua_State* L)
     LuaStateProxy::ResetLibraryState();
     Oth::ResetLibrary();
     Websocket::teardown();
-    if (Shared::RobloxPcallRef > LUA_REFNIL && L)
+    if (Shared::RobloxPcallRef > LUA_REFNIL && L && Shared::RobloxPcallGlobal == L->global)
         lua_unref(L, Shared::RobloxPcallRef);
     Shared::RobloxPcallRef = LUA_NOREF;
+    Shared::RobloxPcallGlobal = nullptr;
     lua_getglobal(L, "pcall");
     if (lua_isfunction(L, -1))
+    {
         Shared::RobloxPcallRef = lua_ref(L, -1);
+        Shared::RobloxPcallGlobal = L->global;
+    }
     lua_pop(L, 1);
     ResetState();
     module::core::environment::c_http::register_lib(LuaState);

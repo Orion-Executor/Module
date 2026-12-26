@@ -1485,24 +1485,31 @@ void register_lib(lua_State* L)
 
 void ResetLibraryState()
 {
+    // During a DataModel reset Shared::ExploitThread/RobloxState are already
+    // cleared and the old Lua state may be freed; just drop the maps instead
+    // of calling lua_unref() through a stale owner pointer.
+    const bool releaseRefs = Shared::ExploitThread != nullptr || Shared::RobloxState != nullptr;
     std::vector<std::pair<lua_State*, int>> envRefsToDispose;
     {
         std::lock_guard<std::mutex> lock(g_actorMapMutex);
-        envRefsToDispose.reserve(g_actorExecEnvRefs.size());
-        for (const auto& kv : g_actorExecEnvRefs)
+        if (releaseRefs)
         {
-            if (kv.second <= LUA_REFNIL)
-                continue;
-            lua_State* owner = nullptr;
-            auto it = g_actorMainThread.find(kv.first);
-            if (it != g_actorMainThread.end())
-                owner = it->second;
-            else if (Shared::ExploitThread && Shared::ExploitThread->global == kv.first)
-                owner = Shared::ExploitThread;
-            else if (Shared::RobloxState && Shared::RobloxState->global == kv.first)
-                owner = Shared::RobloxState;
-            if (owner && CheckMemory(reinterpret_cast<uintptr_t>(owner)) && owner->tt == LUA_TTHREAD)
-                envRefsToDispose.emplace_back(owner, kv.second);
+            envRefsToDispose.reserve(g_actorExecEnvRefs.size());
+            for (const auto& kv : g_actorExecEnvRefs)
+            {
+                if (kv.second <= LUA_REFNIL)
+                    continue;
+                lua_State* owner = nullptr;
+                auto it = g_actorMainThread.find(kv.first);
+                if (it != g_actorMainThread.end())
+                    owner = it->second;
+                else if (Shared::ExploitThread && Shared::ExploitThread->global == kv.first)
+                    owner = Shared::ExploitThread;
+                else if (Shared::RobloxState && Shared::RobloxState->global == kv.first)
+                    owner = Shared::RobloxState;
+                if (owner && CheckMemory(reinterpret_cast<uintptr_t>(owner)) && owner->tt == LUA_TTHREAD)
+                    envRefsToDispose.emplace_back(owner, kv.second);
+            }
         }
         g_actorPtrByGlobal.clear();
         g_actorMainThread.clear();

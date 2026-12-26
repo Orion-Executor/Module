@@ -396,7 +396,12 @@ std::vector<uintptr_t> get_all_properties_for_instance(uintptr_t instance)
 void ResetLibraryState()
 {
     scriptable_overrides.clear();
-    if (g_callbackLua)
+    // Only release refs while the owning Lua state is still the live one. On
+    // a DataModel reset the old state may already be freed; touching it here
+    // would be a use-after-free.
+    const bool callbackStateAlive =
+        g_callbackLua && (g_callbackLua == Shared::ExploitThread || g_callbackLua == Shared::RobloxState);
+    if (callbackStateAlive)
     {
         for (auto& instanceEntry : callback_values)
         {

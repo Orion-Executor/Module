@@ -1731,17 +1731,50 @@ void initialize_hooks(lua_State* L)
     }
     lua_pop(L, 1);
 
-    luaL_getmetafield(L, -1, "__namecall");
-    if (lua_type(L, -1) == LUA_TFUNCTION)
+    if (lua_getmetatable(L, -1))
     {
-        Closure* namecall_closure = clvalue(luaA_toobject(L, -1));
-        if (original_namecall == nullptr)
-            original_namecall = namecall_closure->c.f;
-        namecall_closure->c.f = namecall_hook;
-        if (namecall_closure->c.cont == nullptr)
-            namecall_closure->c.cont = namecall_cont;
+        const int metatableIdx = lua_gettop(L);
+        lua_pushstring(L, ("__namecall"));
+        lua_rawget(L, metatableIdx);
+        if (lua_type(L, -1) == LUA_TFUNCTION)
+        {
+            Closure* namecall_closure = clvalue(luaA_toobject(L, -1));
+            if (original_namecall == nullptr)
+                original_namecall = namecall_closure->c.f;
+            if (namecall_closure->c.f != namecall_hook)
+            {
+                // Never mutate the shared native namecall closure in place.
+                // Game threads may already be suspended inside a yielding
+                // namecall (InvokeServer, GetUserThumbnailAsync, ...); those
+                // frames resume with the original null continuation. Giving
+                // the old closure a continuation without a recorded argument
+                // count corrupted their return values (e.g. pcall returning
+                // the service Instance instead of the content string). Install
+                // a fresh namecall closure and leave the original for
+                // in-flight yields.
+                const int oldNamecallIdx = lua_gettop(L);
+                const int upvalueCount = namecall_closure->nupvalues;
+                lua_pushcclosurek(L, namecall_hook, "namecall", upvalueCount, namecall_cont);
+                const int hookedNamecallIdx = lua_gettop(L);
+                for (int i = 1; i <= upvalueCount; ++i)
+                {
+                    if (lua_getupvalue(L, oldNamecallIdx, i))
+                        lua_setupvalue(L, hookedNamecallIdx, i);
+                }
+                lua_pushstring(L, ("__namecall"));
+                lua_pushvalue(L, hookedNamecallIdx);
+                const int wasReadonly = lua_getreadonly(L, metatableIdx);
+                if (wasReadonly)
+                    lua_setreadonly(L, metatableIdx, 0);
+                lua_rawset(L, metatableIdx);
+                if (wasReadonly)
+                    lua_setreadonly(L, metatableIdx, 1);
+                lua_pop(L, 1); // fresh closure
+            }
+        }
+        lua_pop(L, 1); // __namecall value
+        lua_pop(L, 1); // metatable
     }
-    lua_pop(L, 1);
 
     lua_settop(L, original_top);
 }

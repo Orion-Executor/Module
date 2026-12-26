@@ -926,9 +926,25 @@ void Reset(const char* Reason = "unknown")
 
     RestoreJobVtableSafely();
 
+    // A DataModel change can tear down the old Luau state before we observe it
+    // here. Never call lua_unref() (or anything else that dereferences the old
+    // lua_State*) during reset: drop the C++ side state and let the dying
+    // registry release its own references. Clearing these pointers first makes
+    // every ResetLibraryState() take its no-Lua release path.
+    Shared::ExploitThread = nullptr;
+    Shared::RobloxState = nullptr;
+    // These belong to the old DataModel's Luau global state. Clearing them
+    // prevents a later lua_unref() from interpreting a stale registry index in
+    // the new state (which faults at luaO_nilobject with 0xC0000005).
+    Shared::RobloxPcallRef = LUA_NOREF;
+    Shared::RobloxPcallGlobal = nullptr;
+    Shared::ScriptContext = 0;
+    g_RequireScriptContext = 0;
+
     Websocket::teardown();
     Drawing::ResetLibraryState();
-    Luaui::ResetLibraryState(Shared::ExploitThread);
+    Script::ResetLibraryState();
+    Luaui::ResetLibraryState(nullptr);
     Closures::ResetLibraryState();
     Signals::ResetLibraryState();
     Reflection::ResetLibraryState();
@@ -938,11 +954,6 @@ void Reset(const char* Reason = "unknown")
     Oth::ResetLibrary();
     Execution::ResetPerfState();
     Hooks::ResetHookState();
-
-    Shared::ExploitThread = nullptr;
-    Shared::RobloxState = nullptr;
-    Shared::ScriptContext = 0;
-    g_RequireScriptContext = 0;
 
     {
         std::lock_guard<std::mutex> lock(Shared::YieldQueueMutex);

@@ -1143,6 +1143,18 @@ static global_State* gcPauseGlobal = nullptr;
 static std::chrono::steady_clock::time_point gcPauseStart{};
 static std::chrono::steady_clock::time_point gcPauseDeadline{};
 
+void ResetLibraryState()
+{
+    // The old DataModel's global_State may already be gone; never touch it
+    // from TickGCPause after a reset. Just drop the pause bookkeeping.
+    std::lock_guard<std::mutex> lock(gcPauseMutex);
+    gcPauseActive = false;
+    gcPauseSnapshotDone = false;
+    gcPauseGlobal = nullptr;
+    RenvCache = nullptr;
+    RenvCacheState = nullptr;
+}
+
 // Restores the GC threshold from the VM thread (called from the scheduler step
 // hook) so no detached thread ever dereferences a global_State that may have
 // been torn down by a DataModel reset.
