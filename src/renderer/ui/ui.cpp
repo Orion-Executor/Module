@@ -43,8 +43,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <iterator>
+#include <vector>
+#include <utility>
+#include <unordered_map>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -1148,6 +1153,91 @@ bool winhttp_get_bytes(const std::string& url, std::string& out, size_t max_byte
     return ok;
 }
 
+// The in-game LocalPlayer is only reachable while a Roblox session exists, so the last seen profile
+// (UserId, @username, display name) and avatar are cached next to the data folders and shown on the home menu.
+std::filesystem::path profile_cache_root()
+{
+    if (Shared::scripts_folder.empty())
+        return {};
+    return Shared::scripts_folder.parent_path();
+}
+
+void save_profile_cache(uint64_t uid, const std::string& name, const std::string& display)
+{
+    const auto root = profile_cache_root();
+    if (root.empty() || uid == 0)
+        return;
+    std::ofstream f(root / "profile.cache", std::ios::binary | std::ios::trunc);
+    if (f)
+        f << uid << '\n' << name << '\n' << display << '\n';
+}
+
+void save_avatar_cache(uint64_t uid, const std::string& bytes)
+{
+    const auto root = profile_cache_root();
+    if (root.empty() || uid == 0 || bytes.size() < 16)
+        return;
+    std::ofstream f(root / "avatar.cache", std::ios::binary | std::ios::trunc);
+    if (f)
+    {
+        f << uid << '\n';
+        f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+}
+
+void discover_profile_from_logs();
+
+void load_profile_cache_once()
+{
+    static bool loaded = false;
+    if (loaded)
+        return;
+    const auto root = profile_cache_root();
+    if (root.empty())
+        return; // data folders not initialised yet; try again next frame
+    loaded = true;
+    uint64_t uid = 0;
+    {
+        std::ifstream f(root / "profile.cache", std::ios::binary);
+        std::string uid_line, name, display;
+        if (f && std::getline(f, uid_line) && std::getline(f, name) && std::getline(f, display))
+        {
+            uid = std::strtoull(uid_line.c_str(), nullptr, 10);
+            std::lock_guard<std::mutex> lock(g_localplayer_mutex);
+            if (uid != 0 && g_localplayer_userid == 0)
+            {
+                g_localplayer_userid = uid;
+                if (!name.empty())
+                    g_localplayer_name = name;
+                if (!display.empty())
+                    g_localplayer_display = display;
+            }
+            else
+                uid = 0;
+        }
+    }
+    if (uid == 0)
+    {
+        discover_profile_from_logs();
+        return;
+    }
+    std::ifstream a(root / "avatar.cache", std::ios::binary);
+    std::string uid_line;
+    if (a && std::getline(a, uid_line) && std::strtoull(uid_line.c_str(), nullptr, 10) == uid)
+    {
+        std::string bytes((std::istreambuf_iterator<char>(a)), std::istreambuf_iterator<char>());
+        if (bytes.size() >= 16 && bytes.size() <= 4 * 1024 * 1024)
+        {
+            std::lock_guard<std::mutex> lock(g_avatar_pending_mutex);
+            if (g_avatar_pending_bytes.empty())
+            {
+                g_avatar_pending_bytes = std::move(bytes);
+                g_avatar_pending_uid = uid;
+            }
+        }
+    }
+}
+
 // Returns true when image bytes were queued for the render thread. The thumbnail API answers
 // "Pending" for avatars it has not rendered yet and rate-limits bursts, so callers retry with backoff.
 bool fetch_localplayer_avatar(uint64_t userid)
@@ -1158,13 +1248,19 @@ bool fetch_localplayer_avatar(uint64_t userid)
     std::string json;
     const std::string api = "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=" + std::to_string(userid) +
                             "&size=150x150&format=Png&isCircular=false";
-    if (winhttp_get_bytes(api, json, 256 * 1024) && json.find("\"state\":\"Completed\"") != std::string::npos)
+    if (winhttp_get_bytes(api, json, 256 * 1024) && json.find("Completed") != std::string::npos)
     {
-        const std::string key = "\"imageUrl\":\"";
-        const size_t pos = json.find(key);
+        const size_t pos = json.find("\"imageUrl\"");
+        size_t url_start = std::string::npos;
         if (pos != std::string::npos)
         {
-            const size_t url_start = pos + key.size();
+            const size_t colon = json.find(':', pos);
+            const size_t quote = colon == std::string::npos ? colon : json.find('"', colon);
+            if (quote != std::string::npos)
+                url_start = quote + 1;
+        }
+        if (url_start != std::string::npos)
+        {
             const size_t url_end = json.find('"', url_start);
             if (url_end != std::string::npos && url_end > url_start)
             {
@@ -1193,13 +1289,197 @@ bool fetch_localplayer_avatar(uint64_t userid)
             bytes.clear();
     }
     if (bytes.size() < 16)
+    {
+        LOGF("Profile", "avatar fetch failed for user %llu (api reply: %.120s)", static_cast<unsigned long long>(userid),
+             json.c_str());
         return false;
+    }
+    LOGF("Profile", "avatar downloaded for user %llu (%zu bytes)", static_cast<unsigned long long>(userid),
+         bytes.size());
+    save_avatar_cache(userid, bytes);
     // Never touch the D3D11 device from this worker thread. The render thread
     // uploads the pending bytes on its next frame.
     std::lock_guard<std::mutex> lock(g_avatar_pending_mutex);
     g_avatar_pending_bytes = std::move(bytes);
     g_avatar_pending_uid = userid;
     return true;
+}
+
+// Starts (at most one) background avatar download for the given UserId, with backoff after failures.
+void maybe_fetch_avatar(uint64_t uid)
+{
+    if (uid == 0 || g_localplayer_avatar_userid.load(std::memory_order_acquire) == uid)
+        return;
+    if (g_avatar_fail_uid.exchange(uid, std::memory_order_acq_rel) != uid)
+    {
+        g_avatar_fail_count.store(0, std::memory_order_release);
+        g_avatar_next_try_tick.store(0, std::memory_order_release);
+    }
+    if (GetTickCount64() < g_avatar_next_try_tick.load(std::memory_order_acquire) ||
+        g_avatar_fetch_busy.exchange(true, std::memory_order_acq_rel))
+        return;
+    std::thread(
+        [uid]()
+        {
+            const bool ok = fetch_localplayer_avatar(uid);
+            const uint32_t fails = ok ? 0 : g_avatar_fail_count.fetch_add(1, std::memory_order_acq_rel) + 1;
+            g_avatar_fail_count.store(fails, std::memory_order_release);
+            // Success: leave time for the render thread to upload before any re-fetch.
+            const uint64_t wait_ms =
+                ok ? 15000ull : ((std::min<uint64_t>)(60000ull, 2000ull << (std::min)(fails, 5u)));
+            g_avatar_next_try_tick.store(GetTickCount64() + wait_ms, std::memory_order_release);
+            g_avatar_fetch_busy.store(false, std::memory_order_release);
+        })
+        .detach();
+}
+
+// First launch with no cache: the Roblox client writes the signed-in account into its own logs
+// (%LOCALAPPDATA%\Roblox\logs). Heuristic, verified only against the formats listed in
+// scan_text_for_user_ids; the public users API then supplies the name and display name.
+struct LogUserIds
+{
+    uint64_t join_id = 0;                          // last "UserId":N next to "UserName": (join ticket JSON)
+    std::unordered_map<uint64_t, int> id_counts;   // "userid: N" occurrences
+};
+
+void scan_text_for_user_ids(const std::string& raw, LogUserIds& out)
+{
+    std::string t(raw);
+    for (char& c : t)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    auto parse_digits = [&](size_t pos, uint64_t& value) -> bool
+    {
+        while (pos < t.size() && (t[pos] == ' ' || t[pos] == '"'))
+            ++pos;
+        uint64_t v = 0;
+        size_t n = 0;
+        while (pos < t.size() && t[pos] >= '0' && t[pos] <= '9' && n < 16)
+        {
+            v = v * 10 + static_cast<uint64_t>(t[pos] - '0');
+            ++pos;
+            ++n;
+        }
+        if (n == 0 || v == 0 || v > (1ull << 53))
+            return false;
+        value = v;
+        return true;
+    };
+    // Join ticket JSON: "UserId":123,"UserName":"..." (also URL-encoded as %22UserId%22%3a123).
+    for (const char* needle : {"\"userid\":", "%22userid%22%3a"})
+    {
+        const size_t len = std::strlen(needle);
+        for (size_t pos = t.find(needle); pos != std::string::npos; pos = t.find(needle, pos + len))
+        {
+            uint64_t v = 0;
+            const std::string window = t.substr(pos, 160);
+            if (parse_digits(pos + len, v) &&
+                (window.find("\"username\"") != std::string::npos || window.find("%22username%22") != std::string::npos))
+                out.join_id = v;
+        }
+    }
+    for (size_t pos = t.find("userid:"); pos != std::string::npos; pos = t.find("userid:", pos + 7))
+    {
+        uint64_t v = 0;
+        if (parse_digits(pos + 7, v))
+            ++out.id_counts[v];
+    }
+}
+
+void discover_profile_from_logs()
+{
+    std::thread(
+        []()
+        {
+            char local[MAX_PATH]{};
+            if (!GetEnvironmentVariableA("LOCALAPPDATA", local, MAX_PATH))
+                return;
+            const std::filesystem::path dir = std::filesystem::path(local) / "Roblox" / "logs";
+            std::error_code ec;
+            std::vector<std::pair<std::filesystem::file_time_type, std::filesystem::path>> files;
+            for (const auto& e : std::filesystem::directory_iterator(dir, ec))
+            {
+                std::error_code fe;
+                if (!e.is_regular_file(fe))
+                    continue;
+                const auto ext = e.path().extension().string();
+                if (ext == ".log" || ext == ".txt")
+                    files.emplace_back(e.last_write_time(fe), e.path());
+            }
+            std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            if (files.size() > 4)
+                files.resize(4);
+            LogUserIds ids;
+            for (const auto& f : files)
+            {
+                std::ifstream in(f.second, std::ios::binary);
+                if (!in)
+                    continue;
+                constexpr std::streamoff kChunk = 1024 * 1024;
+                in.seekg(0, std::ios::end);
+                const std::streamoff size = in.tellg();
+                std::string head(static_cast<size_t>((std::min)(size, kChunk)), '\0');
+                in.seekg(0);
+                in.read(head.data(), static_cast<std::streamsize>(head.size()));
+                head.resize(static_cast<size_t>(in.gcount()));
+                scan_text_for_user_ids(head, ids);
+                if (size > kChunk)
+                {
+                    std::string tail(static_cast<size_t>((std::min)(size - kChunk, kChunk)), '\0');
+                    in.clear();
+                    in.seekg(size - static_cast<std::streamoff>(tail.size()));
+                    in.read(tail.data(), static_cast<std::streamsize>(tail.size()));
+                    tail.resize(static_cast<size_t>(in.gcount()));
+                    scan_text_for_user_ids(tail, ids);
+                }
+                if (ids.join_id != 0)
+                    break; // newest file with a join ticket wins
+            }
+            uint64_t uid = ids.join_id;
+            if (uid == 0)
+            {
+                int best = 0;
+                for (const auto& [id, count] : ids.id_counts)
+                    if (count > best)
+                    {
+                        best = count;
+                        uid = id;
+                    }
+            }
+            if (uid == 0)
+            {
+                LOGF("Profile", "no signed-in UserId found in %zu Roblox log file(s)", files.size());
+                return;
+            }
+            LOGF("Profile", "UserId %llu taken from the Roblox logs (%s)", static_cast<unsigned long long>(uid),
+                 ids.join_id ? "join ticket" : "most frequent userid");
+            std::string body;
+            std::string name, display;
+            if (winhttp_get_bytes("https://users.roblox.com/v1/users/" + std::to_string(uid), body, 64 * 1024))
+            {
+                const auto j = nlohmann::json::parse(body, nullptr, false);
+                if (j.is_object())
+                {
+                    name = j.value("name", "");
+                    display = j.value("displayName", "");
+                }
+            }
+            if (name.empty())
+            {
+                LOGF("Profile", "users API gave no name for %llu", static_cast<unsigned long long>(uid));
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lock(g_localplayer_mutex);
+                if (g_localplayer_userid != 0)
+                    return; // a live session already supplied the profile
+                g_localplayer_userid = uid;
+                g_localplayer_name = name;
+                g_localplayer_display = display.empty() ? name : display;
+            }
+            save_profile_cache(uid, name, display.empty() ? name : display);
+            maybe_fetch_avatar(uid);
+        })
+        .detach();
 }
 
 void request_localplayer_profile()
@@ -1226,48 +1506,32 @@ void request_localplayer_profile()
                 {
                     if (lua_pcall(L, 0, 3, 0) == LUA_OK && lua_isnumber(L, -3))
                     {
-                        const uint64_t uid = static_cast<uint64_t>(lua_tointeger(L, -3));
+                        // lua_tointeger is 32-bit in Luau; UserIds above 2^31 must go through the double.
+                        const double uid_num = lua_tonumber(L, -3);
+                        const uint64_t uid = uid_num > 0 ? static_cast<uint64_t>(uid_num) : 0;
                         const char* name = lua_isstring(L, -2) ? lua_tostring(L, -2) : nullptr;
                         const char* disp = lua_isstring(L, -1) ? lua_tostring(L, -1) : nullptr;
                         uint64_t previous = 0;
+                        bool changed = false;
                         {
                             std::lock_guard<std::mutex> lock(g_localplayer_mutex);
                             previous = g_localplayer_userid;
                             g_localplayer_userid = uid;
-                            if (name && name[0])
+                            if (name && name[0] && g_localplayer_name != name)
+                            {
                                 g_localplayer_name = name;
-                            if (disp && disp[0])
+                                changed = true;
+                            }
+                            if (disp && disp[0] && g_localplayer_display != disp)
+                            {
                                 g_localplayer_display = disp;
-                        }
-                        if (uid != 0 && g_localplayer_avatar_userid.load(std::memory_order_acquire) != uid)
-                        {
-                            if (g_avatar_fail_uid.exchange(uid, std::memory_order_acq_rel) != uid)
-                            {
-                                g_avatar_fail_count.store(0, std::memory_order_release);
-                                g_avatar_next_try_tick.store(0, std::memory_order_release);
+                                changed = true;
                             }
-                            const uint64_t tick = GetTickCount64();
-                            if (tick >= g_avatar_next_try_tick.load(std::memory_order_acquire) &&
-                                !g_avatar_fetch_busy.exchange(true, std::memory_order_acq_rel))
-                            {
-                                std::thread(
-                                    [uid]()
-                                    {
-                                        const bool ok = fetch_localplayer_avatar(uid);
-                                        const uint32_t fails =
-                                            ok ? 0 : g_avatar_fail_count.fetch_add(1, std::memory_order_acq_rel) + 1;
-                                        g_avatar_fail_count.store(fails, std::memory_order_release);
-                                        // Success: leave time for the render thread to upload before any re-fetch.
-                                        const uint64_t wait_ms =
-                                            ok ? 15000ull
-                                               : ((std::min<uint64_t>)(60000ull, 2000ull << (std::min)(fails, 5u)));
-                                        g_avatar_next_try_tick.store(GetTickCount64() + wait_ms,
-                                                                     std::memory_order_release);
-                                        g_avatar_fetch_busy.store(false, std::memory_order_release);
-                                    })
-                                    .detach();
-                            }
+                            changed = changed || uid != previous;
                         }
+                        if (changed)
+                            save_profile_cache(uid, name ? name : "", disp ? disp : "");
+                        maybe_fetch_avatar(uid);
                     }
                 }
             }
@@ -7116,6 +7380,7 @@ void module::core::graphics::ui::c_ui::draw()
         for (auto& f : opened)
             add_tab(f.name, f.content);
     }
+    load_profile_cache_once();
     {
         std::string bytes;
         uint64_t uid = 0;
