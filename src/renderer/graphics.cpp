@@ -1962,7 +1962,7 @@ void set_overlay_cursor(bool enabled)
     }
 }
 
-void release_held_game_inputs(HWND hwnd, WNDPROC org_proc)
+void release_held_game_inputs(HWND hwnd, WNDPROC org_proc, bool flush_focus = true)
 {
     if (!org_proc)
         return;
@@ -1988,7 +1988,10 @@ void release_held_game_inputs(HWND hwnd, WNDPROC org_proc)
         CallWindowProc(org_proc, hwnd, WM_MBUTTONUP, 0, 0);
 
     // Flush Roblox's internal UserInputService / RawInput held-key state immediately.
-    CallWindowProc(org_proc, hwnd, WM_KILLFOCUS, 0, 0);
+    // When the panel is opening, the per-frame capture handling in the Present hook sends the same
+    // WM_KILLFOCUS one frame later; sending it here too made Roblox process the focus loss twice.
+    if (flush_focus)
+        CallWindowProc(org_proc, hwnd, WM_KILLFOCUS, 0, 0);
 }
 
 void toggle_ui_now(HWND hwnd, WNDPROC org_proc)
@@ -1996,10 +1999,12 @@ void toggle_ui_now(HWND hwnd, WNDPROC org_proc)
     if (!FeatureGates::InternalUI() || module::core::graphics::ui::IsExternalUIMode())
         return;
     const bool now_open = toggle_ui_shown();
-    if (now_open || module::core::graphics::ui::c_ui::has_persistent_overlay())
-        release_held_game_inputs(hwnd, org_proc);
-    if (!now_open && org_proc)
-        CallWindowProc(org_proc, hwnd, WM_SETFOCUS, 0, 0);
+    // Closing with a persistent overlay still up: the capture handling below won't flush the held
+    // keys, so do it here. Opening, or closing with nothing left, is covered by that handling, which
+    // sends WM_KILLFOCUS/WM_SETFOCUS exactly once when the capture state changes.
+    const bool persistent = module::core::graphics::ui::c_ui::has_persistent_overlay();
+    if (now_open || persistent)
+        release_held_game_inputs(hwnd, org_proc, !now_open && persistent);
 }
 } // namespace
 
@@ -2022,16 +2027,15 @@ void module::core::graphics::c_graphics::set_ui_visible(bool visible)
             return;
         set_ui_shown(true);
         if (game || module::core::graphics::ui::c_ui::has_persistent_overlay())
-            release_held_game_inputs(game, org);
+            release_held_game_inputs(game, org, false); // focus loss is sent once by the Present hook
         if (game)
             SetForegroundWindow(game);
         return;
     }
     if (!ui_shown())
         return;
+    // WM_SETFOCUS is sent once by the Present hook when the capture state changes.
     set_ui_shown(false);
-    if (game && org)
-        CallWindowProc(org, game, WM_SETFOCUS, 0, 0);
 }
 
 LRESULT CALLBACK module::core::graphics::c_graphics::hk_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
