@@ -940,7 +940,6 @@ __forceinline int getscripts(lua_State* L)
                       return true;
                   });
 
-
     // The GC walk only sees instances that still have a Lua userdata alive. A
     // script that errors removes its running thread, and once nothing else
     // holds the wrapper the instance drops out of the walk even though it is

@@ -8,6 +8,7 @@
 #include "core/scheduler/scheduler.hpp"
 
 #include <Windows.h>
+
 #include <bcrypt.h>
 
 #include <atomic>

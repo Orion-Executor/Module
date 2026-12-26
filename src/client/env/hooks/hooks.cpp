@@ -1009,35 +1009,35 @@ struct ScopedMaxCapabilities
     uint64_t oldTlsCaps = 0;
     bool tlsWritten = false;
 
-static bool SafeReadIdentityU64(uintptr_t addr, uint64_t& out)
-{
-    if (addr < 0x10000)
-        return false;
-    __try
+    static bool SafeReadIdentityU64(uintptr_t addr, uint64_t& out)
     {
-        out = *reinterpret_cast<const uint64_t*>(addr);
-        return true;
+        if (addr < 0x10000)
+            return false;
+        __try
+        {
+            out = *reinterpret_cast<const uint64_t*>(addr);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
     }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        return false;
-    }
-}
 
-static bool SafeWriteIdentityU64(uintptr_t addr, uint64_t value)
-{
-    if (addr < 0x10000)
-        return false;
-    __try
+    static bool SafeWriteIdentityU64(uintptr_t addr, uint64_t value)
     {
-        *reinterpret_cast<uint64_t*>(addr) = value;
-        return true;
+        if (addr < 0x10000)
+            return false;
+        __try
+        {
+            *reinterpret_cast<uint64_t*>(addr) = value;
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
     }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        return false;
-    }
-}
 
     explicit ScopedMaxCapabilities(lua_State* state) : L(state)
     {

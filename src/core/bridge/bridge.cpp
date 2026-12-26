@@ -20,7 +20,6 @@
 #include <Windows.h>
 
 #include <bcrypt.h>
-
 #include <cpp-httplib/httplib.h>
 #include <cpr/cpr.h>
 #include <nlohmann/json.hpp>

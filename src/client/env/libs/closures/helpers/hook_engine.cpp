@@ -74,11 +74,12 @@ std::unordered_set<Closure*> ProtectedClosures;
 std::string MakeHookGuid()
 {
     static std::mutex rngMutex;
-    static std::mt19937_64 rng([]()
-                               {
-                                   std::random_device rd;
-                                   return (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
-                               }());
+    static std::mt19937_64 rng(
+        []()
+        {
+            std::random_device rd;
+            return (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
+        }());
     unsigned char bytes[16];
     {
         std::lock_guard<std::mutex> lock(rngMutex);
