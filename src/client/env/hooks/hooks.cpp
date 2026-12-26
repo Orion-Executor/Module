@@ -31,29 +31,6 @@
 lua_CFunction original_index = nullptr;
 lua_CFunction original_newindex = nullptr;
 lua_CFunction original_namecall = nullptr;
-static const char g_NativeInstanceIndexKey = 0;
-
-void PushPublicRegistry(lua_State* L)
-{
-    const int top = lua_gettop(L);
-    lua_createtable(L, 0, 0);
-    lua_pushvalue(L, LUA_REGISTRYINDEX);
-    lua_pushnil(L);
-    while (lua_next(L, -2) != 0)
-    {
-        // Skip lightuserdata-keyed C closures (our hidden native metamethods).
-        if (lua_type(L, -2) == LUA_TLIGHTUSERDATA && lua_isfunction(L, -1))
-        {
-            lua_pop(L, 1);
-            continue;
-        }
-        lua_pushvalue(L, -2);
-        lua_insert(L, -2);
-        lua_settable(L, -5);
-    }
-    lua_pop(L, 1);
-    lua_settop(L, top + 1);
-}
 
 static std::string AsciiLowerCopy(std::string_view value)
 {
@@ -1550,8 +1527,7 @@ int namecall_hook(lua_State* L)
         return RecordNamecallResult(L, entryNargs, original_namecall(L));
     TString* methodName = L->namecall;
     const int methodSlot = L->cachedslot;
-    lua_pushlightuserdata(L, const_cast<char*>(&g_NativeInstanceIndexKey));
-    lua_rawget(L, LUA_REGISTRYINDEX);
+    lua_pushcfunction(L, original_index, "native_index");
     lua_pushvalue(L, 1);
     lua_pushlstring(L, key.data(), key.size());
     const int lookupStatus = lua_pcall(L, 2, 1, 0);
@@ -1703,20 +1679,6 @@ void initialize_hooks(lua_State* L)
         Closure* index_closure = clvalue(luaA_toobject(L, -1));
         if (original_index == nullptr)
             original_index = index_closure->c.f;
-        lua_pushlightuserdata(L, const_cast<char*>(&g_NativeInstanceIndexKey));
-        lua_rawget(L, LUA_REGISTRYINDEX);
-        if (!lua_isfunction(L, -1))
-        {
-            lua_pop(L, 1);
-            Closure* native = Closures::clone_closure(L, index_closure);
-            native->c.f = original_index;
-            Closures::push_closure(L, native);
-            lua_pushlightuserdata(L, const_cast<char*>(&g_NativeInstanceIndexKey));
-            lua_insert(L, -2);
-            lua_rawset(L, LUA_REGISTRYINDEX);
-        }
-        else
-            lua_pop(L, 1);
         index_closure->c.f = index_hook;
     }
     lua_pop(L, 1);
