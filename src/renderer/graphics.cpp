@@ -28,6 +28,19 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "d3dcompiler.lib")
 
+// Entry sound: assets/Entry.mp3 baked into the binary (see entry_audio.hpp).
+#include "entry_audio.hpp"
+
+#include <mmsystem.h>
+
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <cstring>
+#include <string>
+#include <vector>
+#pragma comment(lib, "winmm.lib")
+
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 
 std::unique_ptr<module::core::graphics::c_graphics> graphics = std::make_unique<module::core::graphics::c_graphics>();
@@ -1135,6 +1148,120 @@ bool module::core::graphics::c_graphics::initialize_imgui()
     return true;
 }
 
+// ─── Entry sound ─────────────────────────────────────────────────────────────
+// winmm has no in-memory MP3 playback, so the embedded Entry.mp3 is written to a temp
+// file and played through MCI. The file is removed again when the splash ends.
+namespace
+{
+std::wstring s_entry_path;
+bool s_entry_playing = false;
+
+void entry_audio_start()
+{
+    wchar_t tmp[MAX_PATH]{};
+    const DWORD n = GetTempPathW(MAX_PATH, tmp);
+    if (n == 0 || n >= MAX_PATH)
+    {
+        LOGF("Graphics", "Entry audio: GetTempPath failed (gle=%lu)", GetLastError());
+        return;
+    }
+    s_entry_path = std::wstring(tmp) + L"orion_entry_" + std::to_wstring(GetCurrentProcessId()) + L".mp3";
+    HANDLE file = CreateFileW(s_entry_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+    {
+        LOGF("Graphics", "Entry audio: cannot create temp file (gle=%lu)", GetLastError());
+        s_entry_path.clear();
+        return;
+    }
+    DWORD written = 0;
+    const BOOL ok = WriteFile(file, kEntryMp3, static_cast<DWORD>(kEntryMp3Size), &written, nullptr);
+    CloseHandle(file);
+    if (!ok || written != kEntryMp3Size)
+    {
+        LOGF("Graphics", "Entry audio: temp file write failed (gle=%lu)", GetLastError());
+        DeleteFileW(s_entry_path.c_str());
+        s_entry_path.clear();
+        return;
+    }
+    const std::wstring open_cmd = L"open \"" + s_entry_path + L"\" type mpegvideo alias orion_entry";
+    MCIERROR err = mciSendStringW(open_cmd.c_str(), nullptr, 0, nullptr);
+    if (err == 0)
+        err = mciSendStringW(L"play orion_entry", nullptr, 0, nullptr);
+    if (err != 0)
+    {
+        char text[128]{};
+        mciGetErrorStringA(err, text, sizeof(text));
+        LOGF("Graphics", "Entry audio: MCI failed (%lu): %s", static_cast<unsigned long>(err), text);
+        mciSendStringW(L"close orion_entry", nullptr, 0, nullptr);
+        DeleteFileW(s_entry_path.c_str());
+        s_entry_path.clear();
+        return;
+    }
+    s_entry_playing = true;
+    LOGF("Graphics", "Entry audio: playing Entry.mp3 (%lu bytes)", static_cast<unsigned long>(kEntryMp3Size));
+}
+
+void entry_audio_stop()
+{
+    if (s_entry_playing)
+        mciSendStringW(L"close orion_entry", nullptr, 0, nullptr);
+    s_entry_playing = false;
+    if (!s_entry_path.empty())
+        DeleteFileW(s_entry_path.c_str());
+    s_entry_path.clear();
+}
+} // namespace
+
+// ─── Shooting star data ──────────────────────────────────────────────────────
+// Fixed pool initialized once; zero per-frame heap traffic.
+namespace
+{
+constexpr int kStarCount = 28;
+
+struct ShootingStar
+{
+    float x, y;       // normalized [0,1] start pos (re-mapped to screen each frame)
+    float dx, dy;     // velocity in normalized units per second
+    float length;     // trail length in normalized screen-width units
+    float speed;      // scalar multiplier
+    float phase;      // stagger offset so they don't all start at once (seconds)
+    float brightness; // base brightness [0.6, 1.0]
+};
+
+static ShootingStar s_stars[kStarCount];
+static bool s_stars_init = false;
+
+// Tiny deterministic LCG — no stdlib rand, no seeding needed.
+inline float lcg_next(unsigned& s)
+{
+    s = s * 1664525u + 1013904223u;
+    return static_cast<float>(s >> 8) / static_cast<float>(0x00FFFFFFu);
+}
+
+void init_stars()
+{
+    unsigned seed = 0xDEADBEEFu;
+    for (int i = 0; i < kStarCount; ++i)
+    {
+        ShootingStar& st = s_stars[i];
+        // Spawn anywhere across the full viewport width, top 60% vertically.
+        st.x = lcg_next(seed);
+        st.y = lcg_next(seed) * 0.6f;
+        // Angle: mostly rightward and slightly downward (classic meteor streak).
+        const float angle = 0.18f + lcg_next(seed) * 0.22f; // radians [~10°..~23°]
+        const float spd = 0.28f + lcg_next(seed) * 0.38f;   // normalized/s
+        st.dx = cosf(angle) * spd;
+        st.dy = sinf(angle) * spd;
+        st.length = 0.06f + lcg_next(seed) * 0.10f;
+        st.speed = 1.0f;
+        st.phase = lcg_next(seed) * 4.5f; // spread over the first 4.5 s
+        st.brightness = 0.60f + lcg_next(seed) * 0.40f;
+    }
+    s_stars_init = true;
+}
+} // namespace
+
 HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* swapchain, UINT sync, UINT flags)
 {
     // Toast layout reads this even when the internal main panel never opens.
@@ -1313,6 +1440,132 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
 
     ImGui::RenderNotifications();
 
+    // ─── Welcome splash with shooting stars ──────────────────────────────────
+    // Total duration: 5 s.  Fade-in: 0.4 s.  Hold: 3.6 s.  Fade-out: 1.0 s.
+    // Stars are pre-baked into s_stars[] so there's no allocation each frame.
+    {
+        constexpr float kDuration = 5.0f;
+        constexpr float kFadeIn = 0.40f;
+        constexpr float kFadeOut = 1.00f;
+
+        static bool splashDone = false;
+        static double splashStart = -1.0;
+
+        if (!splashDone)
+        {
+            if (splashStart < 0.0)
+            {
+                splashStart = ImGui::GetTime();
+                if (!s_stars_init)
+                    init_stars();
+                entry_audio_start();
+            }
+
+            const float elapsed = static_cast<float>(ImGui::GetTime() - splashStart);
+
+            if (elapsed >= kDuration)
+            {
+                splashDone = true;
+                entry_audio_stop();
+            }
+            else
+            {
+                // Smooth-step alpha — no jitter on entry, clean ease on exit.
+                const float fadeIn = std::clamp(elapsed / kFadeIn, 0.0f, 1.0f);
+                const float fadeOut = std::clamp((kDuration - elapsed) / kFadeOut, 0.0f, 1.0f);
+                const float tIn = fadeIn * fadeIn * (3.0f - 2.0f * fadeIn);
+                const float tOut = fadeOut * fadeOut * (3.0f - 2.0f * fadeOut);
+                const float alpha = tIn * tOut;
+
+                ImGuiViewport* vp = ImGui::GetMainViewport();
+                const ImVec2 vMin = vp->Pos;
+                const float vW = vp->Size.x;
+                const float vH = vp->Size.y;
+                ImDrawList* dl = ImGui::GetForegroundDrawList(vp);
+
+                dl->PushClipRect(vMin, ImVec2(vMin.x + vW, vMin.y + vH), true);
+
+                // Dark overlay — lighter than before so stars pop through.
+                dl->AddRectFilled(vMin, ImVec2(vMin.x + vW, vMin.y + vH),
+                                  IM_COL32(0, 0, 0, static_cast<int>(140.0f * alpha)));
+
+                // ── Shooting stars ────────────────────────────────────────────
+                // Each star has a phase offset; it only appears once its phase
+                // has elapsed and disappears when it exits the viewport.
+                for (int i = 0; i < kStarCount; ++i)
+                {
+                    const ShootingStar& st = s_stars[i];
+                    const float t = elapsed - st.phase;
+                    if (t <= 0.0f)
+                        continue;
+
+                    // Position in normalized [0,1] space, then mapped to pixels.
+                    const float nx = st.x + st.dx * t;
+                    const float ny = st.y + st.dy * t;
+
+                    // Skip once fully off-screen (right or bottom edge).
+                    if (nx > 1.3f || ny > 1.1f)
+                        continue;
+
+                    const float px = vMin.x + nx * vW;
+                    const float py = vMin.y + ny * vH;
+
+                    // Trail end (behind the head).
+                    const float tx = px - st.dx * st.length * vW;
+                    const float ty = py - st.dy * st.length * vW;
+
+                    // Per-star brightness modulated by global alpha.
+                    const int headA = static_cast<int>(255.0f * alpha * st.brightness);
+                    const int tailA = 0;
+
+                    // Thin white gradient line — head bright, tail transparent.
+                    dl->AddLine(ImVec2(tx, ty), ImVec2(px, py), IM_COL32(220, 230, 255, tailA));
+                    // Split into two segments so we get a gradient effect with
+                    // only the primitives ImDrawList exposes cheaply.
+                    const float mx = (tx + px) * 0.5f;
+                    const float my = (ty + py) * 0.5f;
+                    dl->AddLine(ImVec2(tx, ty), ImVec2(mx, my),
+                                IM_COL32(200, 215, 255, static_cast<int>(headA * 0.3f)));
+                    dl->AddLine(ImVec2(mx, my), ImVec2(px, py), IM_COL32(220, 235, 255, headA));
+
+                    // Bright head dot.
+                    dl->AddCircleFilled(ImVec2(px, py), 1.5f, IM_COL32(240, 248, 255, headA));
+                }
+
+                // ── Title text ────────────────────────────────────────────────
+                const char* text = "Welcome to Orion";
+                ImFont* font = ImGui::GetFont();
+                float fontSize = 28.0f * dpi_scale;
+                ImVec2 textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
+
+                if (textSize.x > vW - 40.0f && textSize.x > 0.0f)
+                {
+                    fontSize *= (std::max)(0.1f, (vW - 40.0f) / textSize.x);
+                    textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
+                }
+
+                // Slight upward drift on entry (settles at center).
+                const float drift = (1.0f - tIn) * 14.0f * dpi_scale;
+                const ImVec2 pos(vMin.x + (vW - textSize.x) * 0.5f, vMin.y + (vH - textSize.y) * 0.5f - drift);
+
+                // Soft shadow for readability over the stars.
+                dl->AddText(font, fontSize, ImVec2(pos.x + 2.0f, pos.y + 2.0f),
+                            IM_COL32(0, 0, 0, static_cast<int>(180.0f * alpha)), text);
+
+                dl->AddText(font, fontSize, pos, IM_COL32(240, 245, 255, static_cast<int>(255.0f * alpha)), text);
+
+                dl->PopClipRect();
+            }
+        }
+    }
+    // ─────────────────────────────────────────────────────────────────────────
+
+    // Fetched before Render(): after it the frame counter has moved on and asking
+    // ImGui for a per-frame draw list would reset it. The welcome splash lives on
+    // this list and has its own fade, so the panel fade below must skip it (the
+    // panel alpha is 0 while the menu is closed and would hide the splash).
+    const ImDrawList* splash_list = ImGui::GetForegroundDrawList(ImGui::GetMainViewport());
+
     ImGui::Render();
 
     // Global fade: scale every vertex's alpha by the panel's eased opacity.
@@ -1325,8 +1578,8 @@ HRESULT WINAPI module::core::graphics::c_graphics::hk_present(IDXGISwapChain* sw
         {
             ImDrawList* list = draw_data->CmdLists[list_index];
             // Notifications stay visible even while the main UI panel is
-            // hidden/faded out.
-            if (ImGui::IsNotificationDrawList(list))
+            // hidden/faded out; so does the welcome splash (own fade).
+            if (list == splash_list || ImGui::IsNotificationDrawList(list))
                 continue;
             // Only the main panel (##orion_root) fades with ui_alpha. Everything
             // else — background/foreground drawing lists, notifications, popups,
