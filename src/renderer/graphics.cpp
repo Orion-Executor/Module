@@ -1166,8 +1166,8 @@ void entry_audio_start()
         return;
     }
     s_entry_path = std::wstring(tmp) + L"orion_entry_" + std::to_wstring(GetCurrentProcessId()) + L".mp3";
-    HANDLE file = CreateFileW(s_entry_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                              FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    HANDLE file =
+        CreateFileW(s_entry_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
     if (file == INVALID_HANDLE_VALUE)
     {
         LOGF("Graphics", "Entry audio: cannot create temp file (gle=%lu)", GetLastError());

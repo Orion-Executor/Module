@@ -46,17 +46,17 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
-#include <iterator>
-#include <vector>
-#include <utility>
-#include <unordered_map>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <mutex>
 #include <sstream>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 std::deque<module::core::graphics::ui::ui_instruction_t> module::core::graphics::ui::ui_queue;
 std::mutex module::core::graphics::ui::ui_queue_mutex;
@@ -1290,8 +1290,8 @@ bool fetch_localplayer_avatar(uint64_t userid)
     }
     if (bytes.size() < 16)
     {
-        LOGF("Profile", "avatar fetch failed for user %llu (api reply: %.120s)", static_cast<unsigned long long>(userid),
-             json.c_str());
+        LOGF("Profile", "avatar fetch failed for user %llu (api reply: %.120s)",
+             static_cast<unsigned long long>(userid), json.c_str());
         return false;
     }
     LOGF("Profile", "avatar downloaded for user %llu (%zu bytes)", static_cast<unsigned long long>(userid),
@@ -1325,8 +1325,7 @@ void maybe_fetch_avatar(uint64_t uid)
             const uint32_t fails = ok ? 0 : g_avatar_fail_count.fetch_add(1, std::memory_order_acq_rel) + 1;
             g_avatar_fail_count.store(fails, std::memory_order_release);
             // Success: leave time for the render thread to upload before any re-fetch.
-            const uint64_t wait_ms =
-                ok ? 15000ull : ((std::min<uint64_t>)(60000ull, 2000ull << (std::min)(fails, 5u)));
+            const uint64_t wait_ms = ok ? 15000ull : ((std::min<uint64_t>)(60000ull, 2000ull << (std::min)(fails, 5u)));
             g_avatar_next_try_tick.store(GetTickCount64() + wait_ms, std::memory_order_release);
             g_avatar_fetch_busy.store(false, std::memory_order_release);
         })
@@ -1338,8 +1337,8 @@ void maybe_fetch_avatar(uint64_t uid)
 // scan_text_for_user_ids; the public users API then supplies the name and display name.
 struct LogUserIds
 {
-    uint64_t join_id = 0;                          // last "UserId":N next to "UserName": (join ticket JSON)
-    std::unordered_map<uint64_t, int> id_counts;   // "userid: N" occurrences
+    uint64_t join_id = 0;                        // last "UserId":N next to "UserName": (join ticket JSON)
+    std::unordered_map<uint64_t, int> id_counts; // "userid: N" occurrences
 };
 
 void scan_text_for_user_ids(const std::string& raw, LogUserIds& out)
@@ -1372,8 +1371,8 @@ void scan_text_for_user_ids(const std::string& raw, LogUserIds& out)
         {
             uint64_t v = 0;
             const std::string window = t.substr(pos, 160);
-            if (parse_digits(pos + len, v) &&
-                (window.find("\"username\"") != std::string::npos || window.find("%22username%22") != std::string::npos))
+            if (parse_digits(pos + len, v) && (window.find("\"username\"") != std::string::npos ||
+                                               window.find("%22username%22") != std::string::npos))
                 out.join_id = v;
         }
     }
