@@ -223,8 +223,57 @@ static bool ImGui_ImplWin32_UpdateMouseCursor()
     return true;
 }
 
+// Orion: Roblox's input path hooks the user32 key-state exports and reports
+// "nothing pressed" while the overlay is open. Polling GetKeyState for the
+// modifiers therefore wiped Ctrl/Shift/Alt every frame in NewFrame() and killed
+// Ctrl+A/C/V in the built-in editor. The overlay's WndProc sees every key
+// message, so track the modifier state from those messages and only fall back
+// to the polled state for keys the message stream never reports.
+static bool g_TrackedModDown[4] = {false, false, false, false}; // ctrl, shift, alt, super
+
+static int OrionModSlot(int vk)
+{
+    switch (vk)
+    {
+    case VK_CONTROL:
+    case VK_LCONTROL:
+    case VK_RCONTROL:
+        return 0;
+    case VK_SHIFT:
+    case VK_LSHIFT:
+    case VK_RSHIFT:
+        return 1;
+    case VK_MENU:
+    case VK_LMENU:
+    case VK_RMENU:
+        return 2;
+    case VK_LWIN:
+    case VK_RWIN:
+    case VK_APPS:
+        return 3;
+    default:
+        return -1;
+    }
+}
+
+static void OrionTrackModKey(int vk, bool down)
+{
+    const int slot = OrionModSlot(vk);
+    if (slot >= 0)
+        g_TrackedModDown[slot] = down;
+}
+
+static void OrionResetTrackedMods()
+{
+    for (int i = 0; i < 4; ++i)
+        g_TrackedModDown[i] = false;
+}
+
 static bool IsVkDown(int vk)
 {
+    const int slot = OrionModSlot(vk);
+    if (slot >= 0)
+        return g_TrackedModDown[slot];
     return (::GetKeyState(vk) & 0x8000) != 0;
 }
 
@@ -650,6 +699,10 @@ IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARA
         const bool is_key_down = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
         if (wParam < 256)
         {
+            // Orion: track the modifiers from the messages instead of the hooked
+            // user32 key-state exports (see IsVkDown).
+            OrionTrackModKey((int)wParam, is_key_down);
+
             // Submit modifiers
             ImGui_ImplWin32_UpdateKeyModifiers();
 
@@ -687,6 +740,8 @@ IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hwnd, UINT msg, WPARA
     }
     case WM_SETFOCUS:
     case WM_KILLFOCUS:
+        if (msg == WM_KILLFOCUS)
+            OrionResetTrackedMods();
         io.AddFocusEvent(msg == WM_SETFOCUS);
         return 0;
     case WM_CHAR:

@@ -1409,6 +1409,16 @@ __forceinline bool is_mouse_vk(int vk)
     return vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON || vk == VK_XBUTTON1 || vk == VK_XBUTTON2;
 }
 
+// Ctrl/Shift/Alt must always report their real state: the ImGui backend reads
+// them through these same exports to build io.KeyCtrl/KeyShift/KeyAlt, and a
+// filtered answer wipes every Ctrl+A/C/V shortcut in the editor. The game still
+// gets nothing else while the panel is open.
+__forceinline bool is_modifier_vk(int vk)
+{
+    return vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_SHIFT || vk == VK_LSHIFT ||
+           vk == VK_RSHIFT || vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU;
+}
+
 __forceinline bool imgui_mouse_hovered()
 {
     return ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantCaptureMouse;
@@ -1525,7 +1535,7 @@ UINT WINAPI hk_get_raw_input_buffer(PRAWINPUT data, PUINT size, UINT header_size
 
 SHORT WINAPI hk_get_async_key_state(int vk)
 {
-    if (!caller_is_overlay())
+    if (!caller_is_overlay() && !is_modifier_vk(vk))
     {
         if (ui_shown())
             return 0;
@@ -1537,7 +1547,7 @@ SHORT WINAPI hk_get_async_key_state(int vk)
 
 SHORT WINAPI hk_get_key_state(int vk)
 {
-    if (!caller_is_overlay())
+    if (!caller_is_overlay() && !is_modifier_vk(vk))
     {
         if (ui_shown())
             return 0;
