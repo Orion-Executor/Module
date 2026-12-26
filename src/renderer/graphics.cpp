@@ -1607,13 +1607,28 @@ void install_raw_input_hooks()
                    []()
                    {
                        // Module.dll is manually mapped, so GetModuleHandleExW does not see it.
-                       // VirtualQuery around one of our own functions gives the mapped region
-                       // that holds our code (including the statically linked ImGui backend).
+                       // Resolve the allocation base and read SizeOfImage from the mapped PE
+                       // headers: a single VirtualQuery RegionSize only covers one section,
+                       // which made ImGui backend calls (different section) look like Roblox
+                       // and returned GetKeyState=0, breaking Ctrl+A/C/V in the editor.
                        MEMORY_BASIC_INFORMATION mbi{};
                        if (VirtualQuery(reinterpret_cast<LPCVOID>(&caller_is_overlay), &mbi, sizeof(mbi)))
                        {
                            g_self_base = reinterpret_cast<uintptr_t>(mbi.AllocationBase);
                            g_self_end = g_self_base + mbi.RegionSize;
+                           __try
+                           {
+                               const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_self_base);
+                               if (dos->e_magic == IMAGE_DOS_SIGNATURE)
+                               {
+                                   const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(g_self_base + dos->e_lfanew);
+                                   if (nt->Signature == IMAGE_NT_SIGNATURE && nt->OptionalHeader.SizeOfImage > 0)
+                                       g_self_end = g_self_base + nt->OptionalHeader.SizeOfImage;
+                               }
+                           }
+                           __except (EXCEPTION_EXECUTE_HANDLER)
+                           {
+                           }
                        }
 
                        HMODULE user32 = GetModuleHandleW(L"user32.dll");
