@@ -541,7 +541,7 @@ const uintptr_t ConnectionDisconnect = REBASE(0x1FD8790);
 
 namespace Security
 {
-inline constexpr uintptr_t LuauLoadDtcPatch = 0x24E5570;
+inline constexpr uintptr_t LuauLoadDtcPatch = 0x24E5BC0;
 }
 const uintptr_t OpcodeDecodeTable = REBASE(0x77EBEA0);
 } // namespace ClientOffsets
