@@ -8211,12 +8211,12 @@ void module::core::graphics::ui::c_ui::draw()
                                             ldl->PushClipRect(
                                                 ImVec2(l_org.x + row_pad_l, y),
                                                 ImVec2(l_org.x + row_pad_l + ts_w - 4.0f * scale, y + row_h), true);
-                                            ldl->AddText(mono, ts_sz,
-                                                         ImVec2(l_org.x + row_pad_l, cy - ts_sz * 0.75f), kTextDim,
-                                                         g.time.c_str());
+                                            ldl->AddText(mono, ts_sz, ImVec2(l_org.x + row_pad_l, cy - ts_sz * 0.75f),
+                                                         kTextDim, g.time.c_str());
                                             ldl->PopClipRect();
                                             const float tag_x = l_org.x + row_pad_l + ts_w + col_gap;
-                                            const ImVec2 tsz = GetFont()->CalcTextSizeA(14.0f * scale, FLT_MAX, 0.0f, tag);
+                                            const ImVec2 tsz =
+                                                GetFont()->CalcTextSizeA(14.0f * scale, FLT_MAX, 0.0f, tag);
                                             const float tag_box_w = ImMax(tag_w, tsz.x + 14.0f * scale);
                                             ldl->AddRectFilled(ImVec2(tag_x, cy - tag_h * 0.5f),
                                                                ImVec2(tag_x + tag_box_w, cy + tag_h * 0.5f), tag_bg,
@@ -8225,14 +8225,14 @@ void module::core::graphics::ui::c_ui::draw()
                                                          ImVec2(tag_x + (tag_box_w - tsz.x) * 0.5f, cy - tsz.y * 0.5f),
                                                          tag_fg, tag);
                                             const float sx2 = l_org.x + row_pad_l + ts_w + col_gap + tag_w + col_gap;
-                                            ldl->AddText(reg, 14.0f * scale, ImVec2(sx2, cy - 7.0f * scale), kTextSecondary,
-                                                         "Game");
+                                            ldl->AddText(reg, 14.0f * scale, ImVec2(sx2, cy - 7.0f * scale),
+                                                         kTextSecondary, "Game");
                                             ldl->AddText(mono, msg_sz, ImVec2(l_org.x + msg_off, cy - msz.y * 0.5f),
                                                          kTextSecondary, g.text.c_str(), nullptr, wrap_w);
                                         }
                                         ldl->AddLine(ImVec2(l_org.x + 12.0f * scale, y + row_h - 0.5f),
-                                                     ImVec2(l_org.x + row_w - 12.0f * scale, y + row_h - 0.5f), kRowLine,
-                                                     1.0f);
+                                                     ImVec2(l_org.x + row_w - 12.0f * scale, y + row_h - 0.5f),
+                                                     kRowLine, 1.0f);
                                         y += row_h;
                                     }
                                 }
