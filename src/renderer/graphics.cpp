@@ -1621,7 +1621,8 @@ void install_raw_input_hooks()
                                const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(g_self_base);
                                if (dos->e_magic == IMAGE_DOS_SIGNATURE)
                                {
-                                   const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(g_self_base + dos->e_lfanew);
+                                   const auto* nt =
+                                       reinterpret_cast<const IMAGE_NT_HEADERS*>(g_self_base + dos->e_lfanew);
                                    if (nt->Signature == IMAGE_NT_SIGNATURE && nt->OptionalHeader.SizeOfImage > 0)
                                        g_self_end = g_self_base + nt->OptionalHeader.SizeOfImage;
                                }
