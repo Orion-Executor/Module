@@ -12009,8 +12009,20 @@ void module::core::graphics::ui::c_ui::draw()
                             ImDrawList* m = GetWindowDrawList();
                             const ImVec2 disp = GetIO().DisplaySize;
                             const ImVec2 wpos = GetWindowPos();
-                            // Clean dimmed backdrop (the old stretched blur looked banded).
-                            m->AddRectFilled(wpos, ImVec2(wpos.x + disp.x, wpos.y + disp.y), IM_COL32(4, 5, 8, 205));
+                            // Frosted blurred game/UI backdrop behind the modal, then a light dim.
+                            if (c_ui::backdrop_blur_texture)
+                            {
+                                const ImVec2 uv0(wpos.x / ImMax(1.0f, disp.x), wpos.y / ImMax(1.0f, disp.y));
+                                const ImVec2 uv1((wpos.x + disp.x) / ImMax(1.0f, disp.x),
+                                                 (wpos.y + disp.y) / ImMax(1.0f, disp.y));
+                                m->AddImage(reinterpret_cast<ImTextureID>(c_ui::backdrop_blur_texture), wpos,
+                                            ImVec2(wpos.x + disp.x, wpos.y + disp.y), uv0, uv1, IM_COL32_WHITE);
+                                m->AddRectFilled(wpos, ImVec2(wpos.x + disp.x, wpos.y + disp.y), IM_COL32(4, 5, 8, 130));
+                            }
+                            else
+                            {
+                                m->AddRectFilled(wpos, ImVec2(wpos.x + disp.x, wpos.y + disp.y), IM_COL32(4, 5, 8, 205));
+                            }
                             m->AddRectFilledMultiColor(wpos, ImVec2(wpos.x + disp.x, wpos.y + disp.y * 0.55f),
                                                        IM_COL32(0, 0, 0, 40), IM_COL32(0, 0, 0, 40),
                                                        IM_COL32(0, 0, 0, 0), IM_COL32(0, 0, 0, 0));
@@ -12027,12 +12039,28 @@ void module::core::graphics::ui::c_ui::draw()
                                 static std::string modal_src_text;
                                 static std::atomic_bool modal_src_loading{false};
                                 static std::mutex modal_src_mtx;
+                                struct ModalMeta
+                                {
+                                    std::string description;
+                                    int likes = 0;
+                                    int views = 0;
+                                    int executes = 0;
+                                };
+                                static ModalMeta modal_meta;
+                                static std::mutex modal_meta_mtx;
                                 if (modal_src_idx != script_modal_idx)
                                 {
                                     modal_src_idx = script_modal_idx;
                                     {
                                         std::lock_guard<std::mutex> lk(modal_src_mtx);
                                         modal_src_text = item.source;
+                                    }
+                                    {
+                                        std::lock_guard<std::mutex> lk(modal_meta_mtx);
+                                        modal_meta.description = item.description;
+                                        modal_meta.likes = item.likes;
+                                        modal_meta.views = item.views;
+                                        modal_meta.executes = item.executes;
                                     }
                                     if (!item.source_url.empty() && !modal_src_loading.load())
                                     {
@@ -12052,11 +12080,45 @@ void module::core::graphics::ui::c_ui::draw()
                                             })
                                             .detach();
                                     }
+                                    // ScriptBlox list rows omit description/likes; pull the detail endpoint.
+                                    if (item.provider == "ScriptBlox" && !item.slug.empty())
+                                    {
+                                        const std::string slug = item.slug;
+                                        std::thread([slug]()
+                                                    {
+                                                        std::string body;
+                                                        std::string err;
+                                                        if (!browser_http_get("https://scriptblox.com/api/script/" + slug,
+                                                                              body, err))
+                                                            return;
+                                                        const auto root =
+                                                            nlohmann::json::parse(body, nullptr, false);
+                                                        if (root.is_discarded() || !root.is_object())
+                                                            return;
+                                                        const auto it = root.find("script");
+                                                        if (it == root.end() || !it->is_object())
+                                                            return;
+                                                        std::lock_guard<std::mutex> lk(modal_meta_mtx);
+                                                        modal_meta.description = browser_json_string(*it, "features");
+                                                        if (modal_meta.description.empty())
+                                                            modal_meta.description =
+                                                                browser_json_string(*it, "description");
+                                                        modal_meta.likes = browser_json_int(*it, "likeCount");
+                                                        modal_meta.views = browser_json_int(*it, "views");
+                                                        modal_meta.executes = browser_json_int(*it, "executes");
+                                                    })
+                                            .detach();
+                                    }
                                 }
                                 std::string modal_source;
                                 {
                                     std::lock_guard<std::mutex> lk(modal_src_mtx);
                                     modal_source = modal_src_text;
+                                }
+                                ModalMeta meta_now;
+                                {
+                                    std::lock_guard<std::mutex> lk(modal_meta_mtx);
+                                    meta_now = modal_meta;
                                 }
                                 const bool modal_loading = modal_src_loading.load();
                                 const float cw = 520.0f * scale;
@@ -12109,9 +12171,8 @@ void module::core::graphics::ui::c_ui::draw()
                                 // Views pill top-left
                                 {
                                     char vbuf[48];
-                                    snprintf(vbuf, sizeof(vbuf), " %s ", browser_count_label(item.views).c_str());
-                                    const ImVec2 vs =
-                                        blaze_reg_font()->CalcTextSizeA(13.0f * scale, FLT_MAX, 0.0f, vbuf);
+                                    snprintf(vbuf, sizeof(vbuf), " %s ", browser_count_label(meta_now.views).c_str());
+                                    const ImVec2 vs = blaze_reg_font()->CalcTextSizeA(13.0f * scale, FLT_MAX, 0.0f, vbuf);
                                     const ImVec2 vmin(cmin.x + 14.0f * scale, cmin.y + 14.0f * scale);
                                     m->AddRectFilled(vmin,
                                                      ImVec2(vmin.x + vs.x + 34.0f * scale, vmin.y + 24.0f * scale),
@@ -12120,7 +12181,7 @@ void module::core::graphics::ui::c_ui::draw()
                                                     14.0f * scale, IM_COL32(235, 235, 245, 255));
                                     m->AddText(blaze_reg_font(), 13.0f * scale,
                                                ImVec2(vmin.x + 24.0f * scale, vmin.y + 4.0f * scale),
-                                               IM_COL32(235, 235, 245, 255), browser_count_label(item.views).c_str());
+                                               IM_COL32(235, 235, 245, 255), browser_count_label(meta_now.views).c_str());
                                 }
                                 // Close button top-right
                                 {
@@ -12285,7 +12346,7 @@ void module::core::graphics::ui::c_ui::draw()
                                     const float ssz = 13.0f * scale;
                                     float sx = cmin.x + pad;
                                     char lbuf[32];
-                                    snprintf(lbuf, sizeof(lbuf), "%d", item.likes);
+                                    snprintf(lbuf, sizeof(lbuf), "%d", meta_now.likes);
                                     m->AddRectFilled(ImVec2(sx, ty), ImVec2(sx + 58.0f * scale, ty + 26.0f * scale),
                                                      IM_COL32(28, 30, 40, 255), 13.0f * scale);
                                     m->AddText(rf, ssz, ImVec2(sx + 10.0f * scale, ty + 5.0f * scale),
@@ -12307,7 +12368,7 @@ void module::core::graphics::ui::c_ui::draw()
                                 m->AddText(bold, 12.5f * scale, ImVec2(cmin.x + pad, ty), IM_COL32(150, 154, 170, 255),
                                            "DESCRIPTION");
                                 ty += 20.0f * scale;
-                                std::string desc = item.description;
+                                std::string desc = meta_now.description;
                                 if (desc.empty())
                                     desc = item.game.empty()
                                                ? (item.author.empty() ? "No description." : "by " + item.author)

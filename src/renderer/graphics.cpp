@@ -561,6 +561,17 @@ VSOut vs_main(uint vid : SV_VertexID) {
     return o;
 }
 float4 ps_main(VSOut i) : SV_Target {
+    // mode flag in pad0: 1 = 4x4 box downsample from full-res texel grid.
+    if (pad0 > 0.5) {
+        float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                float2 o = (float2(x, y) - 1.5) * texel;
+                acc += src.Sample(smp, i.uv + o);
+            }
+        }
+        return float4(acc.rgb / 16.0, 1.0);
+    }
     if (dot(dir, dir) < 0.0001) return float4(src.Sample(smp, i.uv).rgb, 1.0);
     float step = max(1.0, sigma * 0.5);
     float4 acc = src.Sample(smp, i.uv);
@@ -689,13 +700,13 @@ void run_blur_pass(ID3D11DeviceContext* ctx, ID3D11Texture2D* backbuffer, float 
     ctx->PSSetShader(g_blur.ps, nullptr, 0);
     ctx->PSSetSamplers(0, 1, &g_blur.sampler);
 
-    auto draw_pass = [&](ID3D11RenderTargetView* rtv, ID3D11ShaderResourceView* src, float dx, float dy, float sg)
+    auto draw_pass = [&](ID3D11RenderTargetView* rtv, ID3D11ShaderResourceView* src, float tw, float th, float dx,
+                         float dy, float sg, float mode)
     {
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (SUCCEEDED(ctx->Map(g_blur.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
         {
-            float data[8] = {
-                1.0f / static_cast<float>(qw), 1.0f / static_cast<float>(qh), dx, dy, sg, 0.0f, 0.0f, 0.0f};
+            float data[8] = {tw, th, dx, dy, sg, mode, 0.0f, 0.0f};
             std::memcpy(mapped.pData, data, sizeof(data));
             ctx->Unmap(g_blur.cb, 0);
         }
@@ -707,9 +718,17 @@ void run_blur_pass(ID3D11DeviceContext* ctx, ID3D11Texture2D* backbuffer, float 
         ID3D11ShaderResourceView* null_srv = nullptr;
         ctx->PSSetShaderResources(0, 1, &null_srv);
     };
-    draw_pass(g_blur.rtv_a, g_blur.bb_srv, 0.0f, 0.0f, 1.0f);
-    draw_pass(g_blur.rtv_b, g_blur.srv_a, 1.0f, 0.0f, sigma);
-    draw_pass(g_blur.rtv_a, g_blur.srv_b, 0.0f, 1.0f, sigma);
+    const float qtw = 1.0f / static_cast<float>(qw);
+    const float qth = 1.0f / static_cast<float>(qh);
+    const float ftw = 1.0f / static_cast<float>(g_blur.w);
+    const float fth = 1.0f / static_cast<float>(g_blur.h);
+    draw_pass(g_blur.rtv_a, g_blur.bb_srv, ftw, fth, 0.0f, 0.0f, 1.0f, 1.0f);
+    // Two separable blur iterations smooth out any remaining sampling pattern.
+    for (int iter = 0; iter < 2; ++iter)
+    {
+        draw_pass(g_blur.rtv_b, g_blur.srv_a, qtw, qth, 1.0f, 0.0f, sigma, 0.0f);
+        draw_pass(g_blur.rtv_a, g_blur.srv_b, qtw, qth, 0.0f, 1.0f, sigma, 0.0f);
+    }
 }
 } // namespace
 
