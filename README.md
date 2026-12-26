@@ -659,4 +659,4 @@ module/
 
 ## License
 
-Orion Module is distributed under the **GNU General Public License v3.0**. See [`LICENSE`](LICENSE) for the full text.
+Orion Module is distributed under the **GNU General Public License v3.0**. See [`LICENSE`](LICENSE) for the full text. 
