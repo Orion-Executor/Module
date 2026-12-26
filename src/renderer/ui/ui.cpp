@@ -11595,7 +11595,9 @@ void module::core::graphics::ui::c_ui::draw()
                             {
                                 const float gap = 12.0f * scale;
                                 const float card_w = ImFloor((avail_w - gap) * 0.5f);
-                                const float card_h = 212.0f * scale;
+                                const float card_pad = 8.0f * scale;
+                                const float thumb_h = ImFloor((card_w - card_pad * 2.0f) * 9.0f / 16.0f);
+                                const float card_h = thumb_h + 124.0f * scale;
                                 const ImVec2 grid_origin = GetCursorScreenPos();
                                 float row_y = grid_origin.y;
                                 const float scale_f = scale;
@@ -11620,8 +11622,7 @@ void module::core::graphics::ui::c_ui::draw()
                                             p, e,
                                             mix_color(IM_COL32(255, 255, 255, 16), IM_COL32(255, 255, 255, 30), ht),
                                             12.0f * scale, 0, 1.0f);
-                                        const float pad = 8.0f * scale;
-                                        const float thumb_h = 92.0f * scale;
+                                        const float pad = card_pad;
                                         const ImVec2 tmin(p.x + pad, p.y + pad);
                                         const ImVec2 tmax(e.x - pad, p.y + pad + thumb_h);
                                         void* thumb_srv = nullptr;
