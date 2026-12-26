@@ -12017,11 +12017,13 @@ void module::core::graphics::ui::c_ui::draw()
                                                  (wpos.y + disp.y) / ImMax(1.0f, disp.y));
                                 m->AddImage(reinterpret_cast<ImTextureID>(c_ui::backdrop_blur_texture), wpos,
                                             ImVec2(wpos.x + disp.x, wpos.y + disp.y), uv0, uv1, IM_COL32_WHITE);
-                                m->AddRectFilled(wpos, ImVec2(wpos.x + disp.x, wpos.y + disp.y), IM_COL32(4, 5, 8, 130));
+                                m->AddRectFilled(wpos, ImVec2(wpos.x + disp.x, wpos.y + disp.y),
+                                                 IM_COL32(4, 5, 8, 130));
                             }
                             else
                             {
-                                m->AddRectFilled(wpos, ImVec2(wpos.x + disp.x, wpos.y + disp.y), IM_COL32(4, 5, 8, 205));
+                                m->AddRectFilled(wpos, ImVec2(wpos.x + disp.x, wpos.y + disp.y),
+                                                 IM_COL32(4, 5, 8, 205));
                             }
                             m->AddRectFilledMultiColor(wpos, ImVec2(wpos.x + disp.x, wpos.y + disp.y * 0.55f),
                                                        IM_COL32(0, 0, 0, 40), IM_COL32(0, 0, 0, 40),
@@ -12084,29 +12086,28 @@ void module::core::graphics::ui::c_ui::draw()
                                     if (item.provider == "ScriptBlox" && !item.slug.empty())
                                     {
                                         const std::string slug = item.slug;
-                                        std::thread([slug]()
-                                                    {
-                                                        std::string body;
-                                                        std::string err;
-                                                        if (!browser_http_get("https://scriptblox.com/api/script/" + slug,
-                                                                              body, err))
-                                                            return;
-                                                        const auto root =
-                                                            nlohmann::json::parse(body, nullptr, false);
-                                                        if (root.is_discarded() || !root.is_object())
-                                                            return;
-                                                        const auto it = root.find("script");
-                                                        if (it == root.end() || !it->is_object())
-                                                            return;
-                                                        std::lock_guard<std::mutex> lk(modal_meta_mtx);
-                                                        modal_meta.description = browser_json_string(*it, "features");
-                                                        if (modal_meta.description.empty())
-                                                            modal_meta.description =
-                                                                browser_json_string(*it, "description");
-                                                        modal_meta.likes = browser_json_int(*it, "likeCount");
-                                                        modal_meta.views = browser_json_int(*it, "views");
-                                                        modal_meta.executes = browser_json_int(*it, "executes");
-                                                    })
+                                        std::thread(
+                                            [slug]()
+                                            {
+                                                std::string body;
+                                                std::string err;
+                                                if (!browser_http_get("https://scriptblox.com/api/script/" + slug, body,
+                                                                      err))
+                                                    return;
+                                                const auto root = nlohmann::json::parse(body, nullptr, false);
+                                                if (root.is_discarded() || !root.is_object())
+                                                    return;
+                                                const auto it = root.find("script");
+                                                if (it == root.end() || !it->is_object())
+                                                    return;
+                                                std::lock_guard<std::mutex> lk(modal_meta_mtx);
+                                                modal_meta.description = browser_json_string(*it, "features");
+                                                if (modal_meta.description.empty())
+                                                    modal_meta.description = browser_json_string(*it, "description");
+                                                modal_meta.likes = browser_json_int(*it, "likeCount");
+                                                modal_meta.views = browser_json_int(*it, "views");
+                                                modal_meta.executes = browser_json_int(*it, "executes");
+                                            })
                                             .detach();
                                     }
                                 }
@@ -12172,7 +12173,8 @@ void module::core::graphics::ui::c_ui::draw()
                                 {
                                     char vbuf[48];
                                     snprintf(vbuf, sizeof(vbuf), " %s ", browser_count_label(meta_now.views).c_str());
-                                    const ImVec2 vs = blaze_reg_font()->CalcTextSizeA(13.0f * scale, FLT_MAX, 0.0f, vbuf);
+                                    const ImVec2 vs =
+                                        blaze_reg_font()->CalcTextSizeA(13.0f * scale, FLT_MAX, 0.0f, vbuf);
                                     const ImVec2 vmin(cmin.x + 14.0f * scale, cmin.y + 14.0f * scale);
                                     m->AddRectFilled(vmin,
                                                      ImVec2(vmin.x + vs.x + 34.0f * scale, vmin.y + 24.0f * scale),
@@ -12181,7 +12183,8 @@ void module::core::graphics::ui::c_ui::draw()
                                                     14.0f * scale, IM_COL32(235, 235, 245, 255));
                                     m->AddText(blaze_reg_font(), 13.0f * scale,
                                                ImVec2(vmin.x + 24.0f * scale, vmin.y + 4.0f * scale),
-                                               IM_COL32(235, 235, 245, 255), browser_count_label(meta_now.views).c_str());
+                                               IM_COL32(235, 235, 245, 255),
+                                               browser_count_label(meta_now.views).c_str());
                                 }
                                 // Close button top-right
                                 {
