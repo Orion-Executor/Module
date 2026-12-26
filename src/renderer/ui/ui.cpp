@@ -7417,6 +7417,7 @@ void module::core::graphics::ui::c_ui::draw()
                 }
                 else if (active_view == 1)
                 {
+                    game_console_poll_async();
                     SetCursorScreenPos(ImVec2(sx, hdr_y));
                     blaze_search_box("##hdr_log_filter", log_filter, sizeof(log_filter), "Filter logs...", search_w,
                                      search_h, scale);
@@ -8163,6 +8164,78 @@ void module::core::graphics::ui::c_ui::draw()
                                 ldl->AddLine(ImVec2(l_org.x + 12.0f * scale, y + row_h - 0.5f),
                                              ImVec2(l_org.x + row_w - 12.0f * scale, y + row_h - 0.5f), kRowLine, 1.0f);
                                 y += row_h;
+                            }
+                            // Merge LogService output (script print/warn/error) so the
+                            // Console tab shows captured game output alongside module logs.
+                            {
+                                std::vector<game_console_entry_t> game_entries;
+                                {
+                                    std::lock_guard<std::mutex> lock(g_game_console_mutex);
+                                    game_entries = g_game_console_entries;
+                                }
+                                const bool source_allows_game =
+                                    log_source_filter.empty() || log_source_filter == "Game";
+                                if (source_allows_game)
+                                {
+                                    for (const auto& g : game_entries)
+                                    {
+                                        if (log_filter[0] && !contains_icase(g.text, log_filter))
+                                            continue;
+                                        if (log_min_level > 2)
+                                            continue;
+                                        ++drawn_rows;
+                                        const char* tag = "PRINT";
+                                        ImU32 tag_fg = kAccentLight;
+                                        ImU32 tag_bg = kAccentSoft;
+                                        if (g.kind == "warn")
+                                        {
+                                            tag = "WARN";
+                                            tag_fg = kBlazeWarn;
+                                            tag_bg = kBlazeWarnBg;
+                                        }
+                                        else if (g.kind == "error")
+                                        {
+                                            tag = "ERROR";
+                                            tag_fg = kBlazeDanger;
+                                            tag_bg = kBlazeErrorBg;
+                                        }
+                                        else if (g.kind == "info")
+                                        {
+                                            tag = "INFO";
+                                        }
+                                        const ImVec2 msz = mono->CalcTextSizeA(msg_sz, FLT_MAX, wrap_w, g.text.c_str());
+                                        const float row_h = ImMax(34.0f * scale, msz.y + 14.0f * scale);
+                                        const float cy = y + row_h * 0.5f;
+                                        if (y + row_h >= l_org.y && y <= l_org.y + (card_max.y - card_min.y))
+                                        {
+                                            ldl->PushClipRect(
+                                                ImVec2(l_org.x + row_pad_l, y),
+                                                ImVec2(l_org.x + row_pad_l + ts_w - 4.0f * scale, y + row_h), true);
+                                            ldl->AddText(mono, ts_sz,
+                                                         ImVec2(l_org.x + row_pad_l, cy - ts_sz * 0.75f), kTextDim,
+                                                         g.time.c_str());
+                                            ldl->PopClipRect();
+                                            const float tag_x = l_org.x + row_pad_l + ts_w + col_gap;
+                                            const ImVec2 tsz = GetFont()->CalcTextSizeA(14.0f * scale, FLT_MAX, 0.0f, tag);
+                                            const float tag_box_w = ImMax(tag_w, tsz.x + 14.0f * scale);
+                                            ldl->AddRectFilled(ImVec2(tag_x, cy - tag_h * 0.5f),
+                                                               ImVec2(tag_x + tag_box_w, cy + tag_h * 0.5f), tag_bg,
+                                                               6.0f * scale);
+                                            ldl->AddText(GetFont(), 14.0f * scale,
+                                                         ImVec2(tag_x + (tag_box_w - tsz.x) * 0.5f, cy - tsz.y * 0.5f),
+                                                         tag_fg, tag);
+                                            const float sx2 = l_org.x + row_pad_l + ts_w + col_gap + tag_w + col_gap;
+                                            ldl->AddText(reg, 14.0f * scale, ImVec2(sx2, cy - 7.0f * scale), kTextSecondary,
+                                                         "Game");
+                                            ldl->AddText(mono, msg_sz, ImVec2(l_org.x + msg_off, cy - msz.y * 0.5f),
+                                                         kTextSecondary, g.text.c_str(), nullptr, wrap_w);
+                                        }
+                                        ldl->AddLine(ImVec2(l_org.x + 12.0f * scale, y + row_h - 0.5f),
+                                                     ImVec2(l_org.x + row_w - 12.0f * scale, y + row_h - 0.5f), kRowLine,
+                                                     1.0f);
+                                        y += row_h;
+                                    }
+                                }
                             }
                             if (drawn_rows == 0)
                             {
