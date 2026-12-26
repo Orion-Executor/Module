@@ -9678,7 +9678,7 @@ void module::core::graphics::ui::c_ui::draw()
                                 const char* rows[][2] = {
                                     {"Version", ModuleInfo::VersionLabel},
                                     {"Target Roblox build", ClientBuild::Version},
-                                    {"Editor", "Monaco (local bundle)"},
+                                    {"Editor", "ImGuiColorTextEdit (built-in)"},
                                     {"Icon set", "Solar bold-duotone"},
                                 };
                                 float ry = top + 84.0f * scale;
@@ -11657,10 +11657,16 @@ void module::core::graphics::ui::c_ui::draw()
                             script_modal_request = false;
                             OpenPopup("##script_modal");
                         }
+                        // The modal draws a centered card with manual SetCursorScreenPos
+                        // buttons; without a full-viewport window rect the invisible buttons
+                        // sit outside the popup clip rect and clicks fall through.
+                        const ImVec2 modal_vp = GetMainViewport()->Size;
+                        SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+                        SetNextWindowSize(modal_vp, ImGuiCond_Always);
                         if (BeginPopupModal("##script_modal", nullptr,
                                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
-                                                ImGuiWindowFlags_NoSavedSettings))
+                                                ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground))
                         {
                             g_blaze_popup_frame = GetFrameCount();
                             ImDrawList* m = GetWindowDrawList();
