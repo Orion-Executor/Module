@@ -33,6 +33,28 @@ lua_CFunction original_newindex = nullptr;
 lua_CFunction original_namecall = nullptr;
 static const char g_NativeInstanceIndexKey = 0;
 
+void PushPublicRegistry(lua_State* L)
+{
+    const int top = lua_gettop(L);
+    lua_createtable(L, 0, 0);
+    lua_pushvalue(L, LUA_REGISTRYINDEX);
+    lua_pushnil(L);
+    while (lua_next(L, -2) != 0)
+    {
+        // Skip lightuserdata-keyed C closures (our hidden native metamethods).
+        if (lua_type(L, -2) == LUA_TLIGHTUSERDATA && lua_isfunction(L, -1))
+        {
+            lua_pop(L, 1);
+            continue;
+        }
+        lua_pushvalue(L, -2);
+        lua_insert(L, -2);
+        lua_settable(L, -5);
+    }
+    lua_pop(L, 1);
+    lua_settop(L, top + 1);
+}
+
 static std::string AsciiLowerCopy(std::string_view value)
 {
     std::string out;

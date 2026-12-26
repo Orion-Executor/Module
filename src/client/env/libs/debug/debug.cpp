@@ -1,6 +1,7 @@
 #include "client/env/libs/debug/Debug.hpp"
 
 #include "client/env/env.hpp"
+#include "client/env/hooks/hooks.hpp"
 #include "client/env/libs/cache/cache.hpp"
 #include "client/env/libs/closures/closures.hpp"
 #include "client/env/libs/script/script.hpp"
@@ -1177,7 +1178,7 @@ int debug_getinfo(lua_State* L)
 }
 int debug_getregistry(lua_State* L)
 {
-    lua_pushvalue(L, LUA_REGISTRYINDEX);
+    PushPublicRegistry(L);
     return 1;
 }
 

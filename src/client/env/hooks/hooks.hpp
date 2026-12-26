@@ -14,6 +14,10 @@ void initialize_hooks(lua_State* L);
 bool IsInstanceNamecallFunction(lua_CFunction function);
 bool IsInstanceMetamethodFunction(lua_CFunction function);
 void EnsureExtraIndexHook(lua_State* L, int udIndex);
+// Pushes a copy of the Lua registry with internal lightuserdata-keyed
+// closures (the cloned native instance index/namecall) removed, so scripts
+// cannot fetch the unpatched metamethods and call them directly.
+void PushPublicRegistry(lua_State* L);
 
 namespace Hooks
 {
