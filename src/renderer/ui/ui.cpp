@@ -43,6 +43,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -3374,6 +3375,9 @@ struct browser_script_t
     std::string image_url;
     int views = 0;
     int likes = 0;
+    int executes = 0;
+    std::string description;
+    std::string created_at;
     bool verified = false;
     bool key = false;
     bool keyless = false;
@@ -3594,6 +3598,40 @@ std::string browser_tab_name(const std::string& title)
     return name + ".lua";
 }
 
+std::string browser_time_ago(const std::string& iso)
+{
+    if (iso.size() < 19)
+        return {};
+    int year = 0, mon = 0, day = 0, hour = 0, minute = 0, second = 0;
+    if (sscanf(iso.c_str(), "%d-%d-%dT%d:%d:%d", &year, &mon, &day, &hour, &minute, &second) != 6)
+        return {};
+    std::tm tm{};
+    tm.tm_year = year - 1900;
+    tm.tm_mon = mon - 1;
+    tm.tm_mday = day;
+    tm.tm_hour = hour;
+    tm.tm_min = minute;
+    tm.tm_sec = second;
+    const long long then = static_cast<long long>(_mkgmtime(&tm));
+    if (then <= 0)
+        return {};
+    const long long now = static_cast<long long>(std::time(nullptr));
+    long long delta = now - then;
+    if (delta < 0)
+        delta = 0;
+    if (delta < 60)
+        return std::to_string(delta) + " seconds ago";
+    if (delta < 3600)
+        return std::to_string(delta / 60) + " minutes ago";
+    if (delta < 86400)
+        return std::to_string(delta / 3600) + " hours ago";
+    if (delta < 86400 * 30)
+        return std::to_string(delta / 86400) + " days ago";
+    if (delta < 86400LL * 365)
+        return std::to_string(delta / (86400 * 30)) + " months ago";
+    return std::to_string(delta / (86400 * 365)) + " years ago";
+}
+
 std::vector<browser_script_t> browser_parse_scriptblox(const std::string& body, std::string& error, int& total_pages)
 {
     total_pages = 1;
@@ -3637,6 +3675,12 @@ std::vector<browser_script_t> browser_parse_scriptblox(const std::string& body, 
             script.game = browser_json_string(*game, "name");
         script.views = browser_json_int(item, "views");
         script.likes = browser_json_int(item, "likeCount");
+        script.executes = browser_json_int(item, "executes");
+        script.description = browser_json_string(item, "description");
+        script.created_at = browser_json_string(item, "createdAt");
+        script.executes = browser_json_int(item, "executes");
+        script.description = browser_json_string(item, "description");
+        script.created_at = browser_json_string(item, "createdAt");
         script.verified = browser_json_bool(item, "verified");
         script.key = browser_json_bool(item, "key");
         script.patched = browser_json_bool(item, "isPatched");
@@ -11551,11 +11595,9 @@ void module::core::graphics::ui::c_ui::draw()
                             {
                                 const float gap = 12.0f * scale;
                                 const float card_w = ImFloor((avail_w - gap) * 0.5f);
-                                const float card_h = 68.0f * scale;
+                                const float card_h = 212.0f * scale;
                                 const ImVec2 grid_origin = GetCursorScreenPos();
                                 float row_y = grid_origin.y;
-                                const float icon_sz = 22.0f * scale;
-                                const float tile = 44.0f * scale;
                                 const float scale_f = scale;
                                 for (size_t v = 0; v < visible.size(); v += 2)
                                 {
@@ -11572,110 +11614,139 @@ void module::core::graphics::ui::c_ui::draw()
                                         const bool hovered = IsItemHovered();
                                         const float ht = smooth_value(cid, hovered ? 1.0f : 0.0f, 20.0f);
                                         ldl->AddRectFilled(
-                                            p, e, mix_color(IM_COL32(28, 29, 38, 204), IM_COL32(38, 40, 52, 224), ht),
+                                            p, e, mix_color(IM_COL32(24, 26, 36, 235), IM_COL32(34, 38, 52, 245), ht),
                                             12.0f * scale);
                                         ldl->AddRect(
                                             p, e,
-                                            mix_color(IM_COL32(255, 255, 255, 13), IM_COL32(255, 255, 255, 23), ht),
+                                            mix_color(IM_COL32(255, 255, 255, 16), IM_COL32(255, 255, 255, 30), ht),
                                             12.0f * scale, 0, 1.0f);
-                                        // Tile: show the ScriptBlox thumbnail when fetched, else icon fallback.
-                                        const ImVec2 tmin(p.x + 12.0f * scale, p.y + (card_h - tile) * 0.5f);
-                                        const ImVec2 tmax(tmin.x + tile, tmin.y + tile);
+                                        const float pad = 8.0f * scale;
+                                        const float thumb_h = 92.0f * scale;
+                                        const ImVec2 tmin(p.x + pad, p.y + pad);
+                                        const ImVec2 tmax(e.x - pad, p.y + pad + thumb_h);
                                         void* thumb_srv = nullptr;
-                                        int thumb_w = 0, thumb_h = 0;
+                                        int thumb_w = 0, thumb_h_px = 0;
                                         const bool has_thumb =
-                                            browser_thumb_ready(item.image_url, thumb_srv, thumb_w, thumb_h) &&
-                                            thumb_w > 0 && thumb_h > 0;
+                                            browser_thumb_ready(item.image_url, thumb_srv, thumb_w, thumb_h_px) &&
+                                            thumb_w > 0 && thumb_h_px > 0;
                                         if (has_thumb)
                                         {
-                                            // Cover-fit UV crop (center) so any banner aspect fills the square tile.
                                             const float img_ar =
-                                                static_cast<float>(thumb_w) / static_cast<float>(thumb_h);
-                                            const float tile_ar = tile / tile;
+                                                static_cast<float>(thumb_w) / static_cast<float>(thumb_h_px);
+                                            const float box_ar = (tmax.x - tmin.x) / ImMax(1.0f, tmax.y - tmin.y);
                                             ImVec2 uv0(0.0f, 0.0f), uv1(1.0f, 1.0f);
-                                            if (img_ar > tile_ar)
+                                            if (img_ar > box_ar)
                                             {
-                                                const float u = (1.0f - tile_ar / img_ar) * 0.5f;
+                                                const float u = (1.0f - box_ar / img_ar) * 0.5f;
                                                 uv0.x = u;
                                                 uv1.x = 1.0f - u;
                                             }
                                             else
                                             {
-                                                const float v = (1.0f - img_ar / tile_ar) * 0.5f;
-                                                uv0.y = v;
-                                                uv1.y = 1.0f - v;
+                                                const float vv = (1.0f - img_ar / box_ar) * 0.5f;
+                                                uv0.y = vv;
+                                                uv1.y = 1.0f - vv;
                                             }
-                                            ldl->PushClipRect(tmin, tmax, true);
-                                            ldl->AddImageRounded(reinterpret_cast<ImTextureID>(thumb_srv), tmin, tmax,
-                                                                 uv0, uv1, IM_COL32_WHITE, 9.0f * scale);
-                                            ldl->PopClipRect();
-                                            ldl->AddRect(tmin, tmax, IM_COL32(255, 255, 255, 28), 9.0f * scale, 0,
-                                                         1.0f);
+                                            ldl->AddImageRounded(reinterpret_cast<ImTextureID>(thumb_srv), tmin, tmax, uv0,
+                                                                 uv1, IM_COL32_WHITE, 8.0f * scale);
                                         }
                                         else
                                         {
-                                            ldl->AddRectFilled(tmin, tmax, IM_COL32(0x2B, 0x2D, 0x38, 255),
-                                                               9.0f * scale);
-                                            draw_solar_icon(ldl, ICON_SCRIPT,
-                                                            ImVec2(tmin.x + tile * 0.5f, tmin.y + tile * 0.5f), icon_sz,
-                                                            kAccentLight);
+                                            ldl->AddRectFilled(tmin, tmax, IM_COL32(0x2B, 0x2D, 0x40, 255), 8.0f * scale);
+                                            draw_solar_icon(
+                                                ldl, ICON_SCRIPT,
+                                                ImVec2((tmin.x + tmax.x) * 0.5f, (tmin.y + tmax.y) * 0.5f),
+                                                26.0f * scale, kAccentLight);
                                         }
-                                        // Meta
-                                        const float mx = tmin.x + tile + 12.0f * scale;
-                                        const float chev_w = 16.0f * scale + 8.0f * scale;
-                                        const float mw = card_w - (mx - p.x) - chev_w - 12.0f * scale;
+                                        ldl->AddRect(tmin, tmax, IM_COL32(255, 255, 255, 24), 8.0f * scale, 0, 1.0f);
+                                        {
+                                            const char* badge = item.keyless ? "Keyless" : "Key System";
+                                            const float bsz = 14.0f * scale;
+                                            ImFont* bf = blaze_bold_font();
+                                            const ImVec2 bts = bf->CalcTextSizeA(bsz, FLT_MAX, 0.0f, badge);
+                                            const float bw = bts.x + 14.0f * scale;
+                                            const float bh = 20.0f * scale;
+                                            const ImVec2 bmin(tmin.x + 8.0f * scale, tmax.y - bh - 8.0f * scale);
+                                            ldl->AddRectFilled(bmin, ImVec2(bmin.x + bw, bmin.y + bh),
+                                                               item.keyless ? kAccentSoft : kBlazeKeyBg, 6.0f * scale);
+                                            ldl->AddText(bf, bsz, ImVec2(bmin.x + 7.0f * scale, bmin.y + 3.0f * scale),
+                                                         item.keyless ? kAccentLight : kBlazeWarn, badge);
+                                        }
+                                        const float tx = p.x + pad + 2.0f * scale;
+                                        float ty = tmax.y + 8.0f * scale;
                                         const float tsz = 14.0f * scale;
-                                        const float title_y = p.y + 12.0f * scale;
-                                        ldl->PushClipRect(ImVec2(mx, title_y), ImVec2(mx + mw, title_y + 18.0f * scale),
-                                                          true);
-                                        ldl->AddText(GetFont(), tsz, ImVec2(mx, title_y), kTextPrimary,
-                                                     item.title.c_str());
+                                        ldl->PushClipRect(ImVec2(tx, ty), ImVec2(e.x - pad, ty + 18.0f * scale), true);
+                                        ldl->AddText(GetFont(), tsz, ImVec2(tx, ty), kAccentLight, item.title.c_str());
                                         ldl->PopClipRect();
-                                        // Sub line: game/author + badges
-                                        const float sub_y = p.y + 34.0f * scale;
-                                        ImFont* rf = blaze_reg_font();
-                                        const float ssz = 14.0f * scale;
-                                        float sub_x = mx;
-                                        std::string meta = item.game.empty()
-                                                               ? (item.author.empty() ? "" : "@" + item.author)
-                                                               : item.game;
-                                        if (!meta.empty())
+                                        ty += 20.0f * scale;
+                                        const std::string game_line = item.game.empty() ? item.author : item.game;
+                                        if (!game_line.empty())
                                         {
-                                            ldl->PushClipRect(ImVec2(sub_x, sub_y),
-                                                              ImVec2(mx + mw, sub_y + 18.0f * scale), true);
-                                            const float meta_w = rf->CalcTextSizeA(ssz, FLT_MAX, 0.0f, meta.c_str()).x;
-                                            ldl->AddText(rf, ssz, ImVec2(sub_x, sub_y), kTextMuted, meta.c_str());
+                                            float gx = tx;
+                                            if (item.verified)
+                                            {
+                                                draw_solar_icon(ldl, ICON_CHECK,
+                                                                ImVec2(gx + 7.0f * scale, ty + 8.0f * scale),
+                                                                14.0f * scale, kAccentLight);
+                                                gx += 18.0f * scale;
+                                            }
+                                            ImFont* rf2 = blaze_reg_font();
+                                            const float ssz = 13.0f * scale;
+                                            ldl->PushClipRect(ImVec2(gx, ty), ImVec2(e.x - pad, ty + 16.0f * scale), true);
+                                            ldl->AddText(rf2, ssz, ImVec2(gx, ty), kTextSecondary, game_line.c_str());
                                             ldl->PopClipRect();
-                                            sub_x += ImMin(meta_w, mw * 0.55f) + 6.0f * scale;
                                         }
-                                        if (sub_x < mx + mw - 20.0f * scale)
+                                        ty += 18.0f * scale;
                                         {
-                                            const float bsz = 17.0f * scale;
-                                            if (item.keyless)
-                                                sub_x += blaze_badge(ldl, ImVec2(sub_x, sub_y - 1.0f * scale),
-                                                                     "Keyless", kAccentLight, kAccentSoft, scale_f) +
-                                                         4.0f * scale;
-                                            if (item.key)
-                                                sub_x += blaze_badge(ldl, ImVec2(sub_x, sub_y - 1.0f * scale),
-                                                                     "Key system", kBlazeWarn, kBlazeKeyBg, scale_f) +
-                                                         4.0f * scale;
-                                            if (item.verified && sub_x < mx + mw - 44.0f * scale)
-                                                sub_x +=
-                                                    blaze_badge(ldl, ImVec2(sub_x, sub_y - 1.0f * scale), "Verified",
-                                                                kTextMuted, IM_COL32(0x28, 0x2A, 0x34, 255), scale_f) +
-                                                    4.0f * scale;
-                                            (void)bsz;
+                                            std::string desc = item.description;
+                                            if (desc.empty())
+                                                desc = item.author.empty() ? std::string() : ("by " + item.author);
+                                            ImFont* rf2 = blaze_reg_font();
+                                            const float dsz = 13.0f * scale;
+                                            const float maxw = e.x - p.x - pad * 2.0f;
+                                            if (!desc.empty())
+                                            {
+                                                ldl->PushClipRect(ImVec2(tx, ty),
+                                                                  ImVec2(e.x - pad, ty + 34.0f * scale), true);
+                                                ldl->AddText(rf2, dsz, ImVec2(tx, ty), kTextMuted, desc.c_str(), nullptr,
+                                                             maxw);
+                                                ldl->PopClipRect();
+                                            }
                                         }
-                                        draw_solar_icon(ldl, ICON_CHEV_RIGHT,
-                                                        ImVec2(e.x - 12.0f * scale - 8.0f * scale, p.y + card_h * 0.5f),
-                                                        16.0f * scale, mix_color(kTextMuted, kTextPrimary, ht));
+                                        ty += 38.0f * scale;
+                                        {
+                                            ImFont* rf2 = blaze_reg_font();
+                                            const float msz = 12.5f * scale;
+                                            float fx = tx;
+                                            draw_solar_icon(ldl, ICON_EYE, ImVec2(fx + 6.0f * scale, ty + 7.0f * scale),
+                                                            13.0f * scale, kTextMuted);
+                                            fx += 16.0f * scale;
+                                            char vbuf[32];
+                                            snprintf(vbuf, sizeof(vbuf), "%d", item.views);
+                                            ldl->AddText(rf2, msz, ImVec2(fx, ty), kTextMuted, vbuf);
+                                            fx += rf2->CalcTextSizeA(msz, FLT_MAX, 0.0f, vbuf).x + 10.0f * scale;
+                                            draw_solar_icon(ldl, ICON_PLAY, ImVec2(fx + 6.0f * scale, ty + 7.0f * scale),
+                                                            13.0f * scale, kTextMuted);
+                                            fx += 16.0f * scale;
+                                            snprintf(vbuf, sizeof(vbuf), "%d", item.executes);
+                                            ldl->AddText(rf2, msz, ImVec2(fx, ty), kTextMuted, vbuf);
+                                            fx += rf2->CalcTextSizeA(msz, FLT_MAX, 0.0f, vbuf).x + 10.0f * scale;
+                                            const std::string ago = browser_time_ago(item.created_at);
+                                            if (!ago.empty())
+                                            {
+                                                ldl->PushClipRect(ImVec2(fx, ty), ImVec2(e.x - pad, ty + 16.0f * scale),
+                                                                  true);
+                                                ldl->AddText(rf2, msz, ImVec2(fx, ty), kTextMuted, ago.c_str());
+                                                ldl->PopClipRect();
+                                            }
+                                        }
                                         if (clicked)
                                         {
                                             script_modal_idx = static_cast<int>(i);
                                             script_modal_request = true;
                                         }
                                         if (hovered)
-                                            SetTooltip("%s\n%s · %s views", item.title.c_str(),
+                                            SetTooltip("%s\n%s \u00b7 %s views", item.title.c_str(),
                                                        item.game.empty() ? item.author.c_str() : item.game.c_str(),
                                                        browser_count_label(item.views).c_str());
                                     }

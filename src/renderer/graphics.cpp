@@ -713,6 +713,77 @@ void run_blur_pass(ID3D11DeviceContext* ctx, ID3D11Texture2D* backbuffer, float 
 }
 } // namespace
 
+namespace
+{
+std::string g_clipboard_fallback;
+
+const char* OrionGetClipboardText(void*)
+{
+    for (int attempt = 0; attempt < 8; ++attempt)
+    {
+        if (OpenClipboard(nullptr))
+        {
+            HANDLE handle = GetClipboardData(CF_UNICODETEXT);
+            if (handle)
+            {
+                if (const WCHAR* wide = static_cast<const WCHAR*>(GlobalLock(handle)))
+                {
+                    const int len = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+                    if (len > 1)
+                    {
+                        std::string out(static_cast<size_t>(len - 1), '\0');
+                        WideCharToMultiByte(CP_UTF8, 0, wide, -1, out.data(), len, nullptr, nullptr);
+                        g_clipboard_fallback = out;
+                        GlobalUnlock(handle);
+                        CloseClipboard();
+                        return g_clipboard_fallback.c_str();
+                    }
+                    GlobalUnlock(handle);
+                }
+            }
+            CloseClipboard();
+            break;
+        }
+        Sleep(2);
+    }
+    return g_clipboard_fallback.c_str();
+}
+
+void OrionSetClipboardText(void*, const char* text)
+{
+    if (!text)
+        text = "";
+    g_clipboard_fallback = text;
+    const int len = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
+    if (len <= 0)
+        return;
+    const size_t bytes = static_cast<size_t>(len) * sizeof(WCHAR);
+    for (int attempt = 0; attempt < 8; ++attempt)
+    {
+        if (OpenClipboard(nullptr))
+        {
+            EmptyClipboard();
+            HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            if (mem)
+            {
+                if (void* dst = GlobalLock(mem))
+                {
+                    MultiByteToWideChar(CP_UTF8, 0, text, -1, static_cast<WCHAR*>(dst), len);
+                    GlobalUnlock(mem);
+                    if (SetClipboardData(CF_UNICODETEXT, mem))
+                        mem = nullptr;
+                }
+                if (mem)
+                    GlobalFree(mem);
+            }
+            CloseClipboard();
+            break;
+        }
+        Sleep(2);
+    }
+}
+} // namespace
+
 bool module::core::graphics::c_graphics::initialize_imgui()
 {
     ImGui::CreateContext();
@@ -742,6 +813,9 @@ bool module::core::graphics::c_graphics::initialize_imgui()
     }
 
     ImGui_ImplWin32_Init(window_handle);
+    io.GetClipboardTextFn = OrionGetClipboardText;
+    io.SetClipboardTextFn = OrionSetClipboardText;
+    io.ClipboardUserData = nullptr;
     ImGui_ImplDX11_Init(d3d11_device, d3d11_devicecontext);
 
     // Real's menu draws with Segoe UI and merges Segoe UI Emoji over it, which
