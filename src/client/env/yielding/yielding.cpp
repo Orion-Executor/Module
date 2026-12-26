@@ -87,8 +87,32 @@ std::atomic<uint32_t> g_ActiveYieldResumptions{0};
 
 void Yielding::RunYield()
 {
-    // No forced stop-the-world full GC here; it stalled 100-170ms on large
-    // clients every 3s and caused 60->30 fps dips and early-loading freezes.
+    // Keep the collector cycling for scripts that only allocate small chunks,
+    // but only while there was recent user script activity. AnyUserScriptRequested
+    // stays true forever after the first request, which made this stop-the-world
+    // collection run every 3s even on idle games; a parked yield never expires it
+    // either, so the GC gate must not depend on the active-yield count.
+    constexpr ULONGLONG kGcIntervalMs = 3000;
+    constexpr ULONGLONG kActivityWindowMs = 5000;
+    static ULONGLONG s_lastForcedGc = GetTickCount64();
+    const ULONGLONG now = GetTickCount64();
+    const ULONGLONG lastActivity = g_LastUserScriptActivityMs.load(std::memory_order_acquire);
+    const bool recentActivity = lastActivity != 0 && now >= lastActivity && (now - lastActivity) <= kActivityWindowMs;
+    if (recentActivity && now - s_lastForcedGc >= kGcIntervalMs && Shared::ExploitThread &&
+        Shared::ExploitThread->global)
+    {
+        auto* g = Shared::ExploitThread->global;
+        // Never interfere with code that deliberately pauses GC (getgc grace).
+        if (g->GCthreshold != SIZE_MAX)
+        {
+            s_lastForcedGc = now;
+            const ULONGLONG start = GetTickCount64();
+            luaC_fullgc(Shared::ExploitThread);
+            const ULONGLONG took = GetTickCount64() - start;
+            if (took >= 50)
+                LOGF("Yielding", "periodic GC took %llu ms", took);
+        }
+    }
     std::queue<std::function<void()>> batch;
     {
         std::lock_guard<std::mutex> lock(Shared::YieldQueueMutex);
