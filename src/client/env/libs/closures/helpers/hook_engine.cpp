@@ -671,12 +671,45 @@ struct BuiltinPcallDepthGuard
 };
 
 static inline int call_referenced_function(lua_State* L, int ref, bool allowBuiltinPcall = true,
-                                           int callerWhereLevel = 1)
+                                           int callerWhereLevel = 1, bool transparent = false)
 {
+    Closure* pcallCl = (allowBuiltinPcall && t_inBuiltinPcall == 0 && L->global) ? L->global->builtinPcall : nullptr;
+    if (pcallCl)
+    {
+        std::shared_lock<std::shared_mutex> lk(HookRecordsMutex);
+        auto rec = HookRecords.find(pcallCl);
+        if (rec != HookRecords.end() && rec->second.OriginalClosure)
+            pcallCl = rec->second.OriginalClosure;
+    }
+
+    // A newcclosure wrapper must behave like the native C closure it replaces
+    // when called at extreme C-call depths: it must not consume extra C->Lua
+    // call depth. Only close to LUAI_MAXCCALLS (deep coroutine.wrap nesting)
+    // temporarily lower the counters, so ordinary calls keep the exact engine
+    // C-call accounting they always had (some Roblox engine code depends on it).
+    const unsigned short savedNCcalls = L->nCcalls;
+    const unsigned short savedBaseCcalls = L->baseCcalls;
+    int depthDrop = 0;
+    if (transparent && savedNCcalls >= static_cast<unsigned short>(LUAI_MAXCCALLS - 16))
+    {
+        depthDrop = pcallCl ? 2 : 1;
+        // The VM lets a freshly resumed coroutine sit right at LUAI_MAXCCALLS
+        // before any C->Lua transition happens (native C callbacks run fine at
+        // that depth). Leave one slot for the wrapper's own transition(s).
+        if (savedNCcalls >= LUAI_MAXCCALLS)
+            ++depthDrop;
+    }
+    int adjustedNCcalls = int(savedNCcalls) - depthDrop;
+    int adjustedBaseCcalls = int(savedBaseCcalls) - depthDrop;
+    if (adjustedNCcalls < 0)
+        adjustedNCcalls = 0;
+    if (adjustedBaseCcalls < 0)
+        adjustedBaseCcalls = 0;
+
     // If the next C->Lua transition would reach LUAI_MAXCCALLS, raise from the
     // dispatcher with the caller's source:line so Luau stack walkers do not lose
     // the invoking frame (pusherror omits location when L->ci is a C frame).
-    if (L->nCcalls >= LUAI_MAXCCALLS - 1)
+    if (adjustedNCcalls + 1 >= LUAI_MAXCCALLS)
     {
         EndNamecallFrame(L);
         luaL_where(L, callerWhereLevel);
@@ -695,15 +728,14 @@ static inline int call_referenced_function(lua_State* L, int ref, bool allowBuil
 
     lua_insert(L, 1);
 
-    Closure* pcallCl = (allowBuiltinPcall && t_inBuiltinPcall == 0 && L->global) ? L->global->builtinPcall : nullptr;
+    if (depthDrop > 0)
+    {
+        L->nCcalls = static_cast<unsigned short>(adjustedNCcalls);
+        L->baseCcalls = static_cast<unsigned short>(adjustedBaseCcalls);
+    }
+
     if (pcallCl)
     {
-        {
-            std::shared_lock<std::shared_mutex> lk(HookRecordsMutex);
-            auto rec = HookRecords.find(pcallCl);
-            if (rec != HookRecords.end() && rec->second.OriginalClosure)
-                pcallCl = rec->second.OriginalClosure;
-        }
         luaC_threadbarrier(L);
         setclvalue(L, L->top, pcallCl);
         incr_top(L);
@@ -713,6 +745,11 @@ static inline int call_referenced_function(lua_State* L, int ref, bool allowBuil
         {
             BuiltinPcallDepthGuard depthGuard;
             luaD_callint(L, L->base, LUA_MULTRET, lua_isyieldable(L) != 0);
+        }
+        if (depthDrop > 0)
+        {
+            L->nCcalls = savedNCcalls;
+            L->baseCcalls = savedBaseCcalls;
         }
         if (isyielded(L) || L->status == SCHEDULED_REENTRY || L->status == LUA_YIELD || L->status == LUA_BREAK)
         {
@@ -729,6 +766,11 @@ static inline int call_referenced_function(lua_State* L, int ref, bool allowBuil
     }
 
     luaD_callint(L, L->base, LUA_MULTRET, lua_isyieldable(L) != 0);
+    if (depthDrop > 0)
+    {
+        L->nCcalls = savedNCcalls;
+        L->baseCcalls = savedBaseCcalls;
+    }
     return finish_yieldable_call(L);
 }
 
@@ -870,7 +912,7 @@ static inline int call_hook_body(lua_State* L, int reference)
                           IsInstanceNamecallFunction(record->second.OriginalClosure->c.f);
     if (namecall)
         BeginNamecallFrame(L, current);
-    const int result = call_referenced_function(L, reference);
+    const int result = call_referenced_function(L, reference, true, 1, true);
     if (namecall && result != C_CALL_YIELD)
         EndNamecallFrame(L);
     return result;

@@ -135,6 +135,7 @@ struct connection_struct
     std::uintptr_t weakIdentity;
     std::uintptr_t waitIdentity;
     uint64_t generation;
+    std::uintptr_t owningInstance; // BindableEvent owner, for native foreign-state dispatch
 };
 
 static bool connection_proxy_live(connection_struct* con);
@@ -548,7 +549,132 @@ static lua_State* get_wait_thread(std::uintptr_t signalPtr);
 
 namespace Signals
 {
-static bool fire_foreign_function(lua_State* source, lua_State* owner, Closure* function, int firstArg, int argCount);
+static bool is_foreign_state(lua_State* source, lua_State* target);
+static bool read_instance_class_name(uintptr_t instance, char* out, size_t outSize);
+} // namespace Signals
+
+static uintptr_t owning_bindable_from_signal_object(uintptr_t signalObject)
+{
+    if (!signalObject || !IsPtrValid(signalObject))
+        return 0;
+    uintptr_t owner = 0;
+    if (!signal_safe_read(reinterpret_cast<void*>(signalObject + ClientOffsets::RemoteEvent::OwningInstance), &owner,
+                          sizeof(owner)) ||
+        !owner || !IsPtrValid(owner))
+        return 0;
+    char className[128]{};
+    if (!Signals::read_instance_class_name(owner, className, sizeof(className)) ||
+        strcmp(className, "BindableEvent") != 0)
+        return 0;
+    return owner;
+}
+
+static uintptr_t get_owning_bindable_instance(lua_State* L, int signalIndex)
+{
+    if (!L || !lua_isuserdata(L, signalIndex))
+        return 0;
+    void* ud = lua_touserdata(L, signalIndex);
+    const size_t len = lua_objlen(L, signalIndex);
+    if (!ud || len < sizeof(uintptr_t))
+        return 0;
+
+    uintptr_t signalObject = 0;
+    if (signal_safe_read(ud, &signalObject, sizeof(signalObject)))
+    {
+        if (const uintptr_t owner = owning_bindable_from_signal_object(signalObject))
+            return owner;
+    }
+    if (len >= 24 && signal_safe_read(reinterpret_cast<char*>(ud) + 16, &signalObject, sizeof(signalObject)))
+        return owning_bindable_from_signal_object(signalObject);
+    return 0;
+}
+
+struct InstanceSharedPtrSlot
+{
+    void* raw;
+    void* control;
+};
+
+static bool try_native_fire_owning_instance(lua_State* L, uintptr_t owningInstance, int firstArg, int argCount,
+                                            bool deferred)
+{
+    if (!L || !owningInstance || argCount < 0)
+        return false;
+
+    char className[128]{};
+    if (!Signals::read_instance_class_name(owningInstance, className, sizeof(className)) ||
+        strcmp(className, "BindableEvent") != 0)
+        return false;
+
+    const int top = lua_gettop(L);
+    // InstanceBridge::Push takes a shared_ptr slot: raw pointer plus control block.
+    // A null control block is supported and creates a non-owning wrapper; the
+    // owning instance stays alive through the signal/connection for this call.
+    InstanceSharedPtrSlot owningSlot{reinterpret_cast<void*>(owningInstance), nullptr};
+
+    if (deferred)
+    {
+        lua_getglobal(L, ("task"));
+        lua_getfield(L, -1, ("defer"));
+        lua_remove(L, -2); // task.defer
+
+        Roblox::PushInstance(L, &owningSlot);
+        if (!lua_isuserdata(L, -1))
+        {
+            lua_settop(L, top);
+            return false;
+        }
+        lua_getfield(L, -1, ("Fire")); // ud, Fire
+        if (!lua_isfunction(L, -1))
+        {
+            lua_settop(L, top);
+            return false;
+        }
+        lua_pushvalue(L, -2); // ud, Fire, self
+        for (int i = 0; i < argCount; ++i)
+            lua_pushvalue(L, firstArg + i);
+        // Drop the extra instance userdata below Fire: defer, Fire, self, args...
+        lua_remove(L, top + 2);
+        lua_call(L, argCount + 2, 0);
+    }
+    else
+    {
+        Roblox::PushInstance(L, &owningSlot);
+        if (!lua_isuserdata(L, -1))
+        {
+            lua_settop(L, top);
+            return false;
+        }
+        lua_getfield(L, -1, ("Fire"));
+        if (!lua_isfunction(L, -1))
+        {
+            lua_settop(L, top);
+            return false;
+        }
+        lua_pushvalue(L, -2); // self
+        for (int i = 0; i < argCount; ++i)
+            lua_pushvalue(L, firstArg + i);
+
+        const int status = lua_pcall(L, argCount + 1, 0, 0);
+        if (status != LUA_OK)
+        {
+            const char* error = lua_tostring(L, -1);
+            LOGF("Signals", "BindableEvent:Fire failed: %s", error ? error : "unknown error");
+        }
+    }
+
+    lua_settop(L, top);
+    return true;
+}
+
+static bool proxy_native_fire_foreign(lua_State* L, connection_struct* con, int firstArg, int argCount, bool deferred)
+{
+    if (!con || !con->owningInstance)
+        return false;
+    if (!try_native_fire_owning_instance(L, con->owningInstance, firstArg, argCount, deferred))
+        return false;
+    g_fired_connections.insert(con->connection);
+    return true;
 }
 
 static bool try_resume_waiting_connection(lua_State* L, connection_struct* con, bool deferred)
@@ -602,18 +728,13 @@ static int conn_fire(lua_State* L)
     if (weak_ref)
     {
         lua_State* thread = get_connection_thread(weak_ref);
-        const bool foreign = thread ? (thread->global->mainthread != L->global->mainthread) : false;
-        if (foreign)
+        if (thread && Signals::is_foreign_state(L, thread))
         {
-            // Connection made inside another Luau state (Actor): invoke its
-            // handler on the owning state instead of dropping the Fire.
-            Closure* fn = get_connection_function(weak_ref);
-            if (fn && fn->tt == LUA_TFUNCTION)
-            {
-                const int argc = lua_gettop(L) - 1;
-                if (Signals::fire_foreign_function(L, thread, fn, 2, argc))
-                    g_fired_connections.insert(con->connection);
-            }
+            // Never resume a foreign (Actor) Luau state through the module's
+            // linked VM: its bytecode/registry belongs to the engine's own VM.
+            // For BindableEvent connections dispatch the owning event natively so
+            // the engine runs the foreign handler in its own Luau state.
+            proxy_native_fire_foreign(L, con, 2, lua_gettop(L) - 1, false);
             return 0;
         }
         function = get_connection_function(weak_ref);
@@ -694,6 +815,12 @@ static int conn_defer(lua_State* L)
     const auto weak_ref = get_weak_object_ptr(con->connection);
     if (!weak_ref)
         return 0;
+
+    if (lua_State* thread = get_connection_thread(weak_ref); thread && Signals::is_foreign_state(L, thread))
+    {
+        proxy_native_fire_foreign(L, con, 2, lua_gettop(L) - 1, true);
+        return 0;
+    }
 
     const auto function = get_connection_function(weak_ref);
     if (!function || function->tt != LUA_TFUNCTION)
@@ -915,6 +1042,7 @@ static void initialize_connection_proxy(connection_struct* con, std::uintptr_t c
     if (!con)
         return;
     con->connection = connection;
+    con->owningInstance = 0;
     con->oldEnabled = 0;
     con->IsValid = connection != 0 && IsReadableRangeCached(connection, sizeof(std::uintptr_t));
     con->ForeignState = false;
@@ -960,8 +1088,22 @@ static int connection_index(lua_State* L)
             lua_pushboolean(L, con->ForeignState);
             return 1;
         }
-        if (strcmp(key, ("Function")) == 0 || strcmp(key, ("Thread")) == 0)
+        if (strcmp(key, ("Function")) == 0)
         {
+            // Snapshot survives event/connection destruction.
+            lua_rawgetfield(L, 1, ("_FN"));
+            if (!lua_isnil(L, -1))
+                return 1;
+            lua_pop(L, 1);
+            lua_pushnil(L);
+            return 1;
+        }
+        if (strcmp(key, ("Thread")) == 0)
+        {
+            lua_rawgetfield(L, 1, ("_TH"));
+            if (!lua_isnil(L, -1))
+                return 1;
+            lua_pop(L, 1);
             lua_pushnil(L);
             return 1;
         }
@@ -1180,6 +1322,8 @@ static int push_connection_mt(lua_State* L, uintptr_t signalPtr)
 {
     auto* conn = static_cast<connection_struct*>(lua_newuserdata(L, sizeof(connection_struct)));
     initialize_connection_proxy(conn, signalPtr);
+    if (conn->IsValid)
+        conn->owningInstance = get_owning_bindable_instance(L, 1);
     if (!conn->IsValid)
     {
         lua_pop(L, 1);
@@ -1983,114 +2127,6 @@ int getconnections(lua_State* L)
     return 1;
 }
 
-struct CrossStateCopy
-{
-    std::unordered_map<const void*, int> tableRefs;
-    std::vector<int> refs;
-};
-
-static bool copy_signal_value(lua_State* from, int index, lua_State* to, CrossStateCopy& copy, int depth = 0)
-{
-    index = lua_absindex(from, index);
-
-    switch (lua_type(from, index))
-    {
-    case LUA_TNIL:
-        lua_pushnil(to);
-        return true;
-    case LUA_TBOOLEAN:
-        lua_pushboolean(to, lua_toboolean(from, index));
-        return true;
-    case LUA_TNUMBER:
-        lua_pushnumber(to, lua_tonumber(from, index));
-        return true;
-    case LUA_TINTEGER:
-        lua_pushinteger(to, lua_tointeger(from, index));
-        return true;
-    case LUA_TVECTOR:
-    {
-        const float* value = lua_tovector(from, index);
-#if LUA_VECTOR_SIZE == 4
-        lua_pushvector(to, value[0], value[1], value[2], value[3]);
-#else
-        lua_pushvector(to, value[0], value[1], value[2]);
-#endif
-        return true;
-    }
-    case LUA_TSTRING:
-    {
-        size_t length = 0;
-        const char* value = lua_tolstring(from, index, &length);
-        lua_pushlstring(to, value, length);
-        return true;
-    }
-    case LUA_TBUFFER:
-    {
-        size_t length = 0;
-        const void* value = lua_tobuffer(from, index, &length);
-        void* result = lua_newbuffer(to, length);
-        if (length)
-            memcpy(result, value, length);
-        return true;
-    }
-    case LUA_TUSERDATA:
-        if (strcmp(luaL_typename(from, index), ("Instance")) == 0 && lua_objlen(from, index) >= sizeof(uintptr_t))
-        {
-            const uintptr_t instance = *reinterpret_cast<uintptr_t*>(lua_touserdata(from, index));
-            if (instance)
-            {
-                Roblox::PushInstance(to, reinterpret_cast<void*>(instance));
-                return !lua_isnil(to, -1);
-            }
-        }
-        lua_pushnil(to);
-        return false;
-    case LUA_TTABLE:
-    {
-        if (depth >= 32)
-        {
-            lua_pushnil(to);
-            return false;
-        }
-
-        const void* identity = lua_topointer(from, index);
-        const auto existing = copy.tableRefs.find(identity);
-        if (existing != copy.tableRefs.end())
-        {
-            lua_getref(to, existing->second);
-            return true;
-        }
-
-        lua_newtable(to);
-        const int destination = lua_gettop(to);
-        const int ref = lua_ref(to, destination);
-        copy.tableRefs.emplace(identity, ref);
-        copy.refs.push_back(ref);
-
-        lua_pushnil(from);
-        while (lua_next(from, index) != 0)
-        {
-            const int valueIndex = lua_gettop(from);
-            const int keyIndex = valueIndex - 1;
-            copy_signal_value(from, keyIndex, to, copy, depth + 1);
-            copy_signal_value(from, valueIndex, to, copy, depth + 1);
-            lua_settable(to, destination);
-            lua_pop(from, 1);
-        }
-        return true;
-    }
-    default:
-        lua_pushnil(to);
-        return false;
-    }
-}
-
-static void release_cross_state_refs(lua_State* state, CrossStateCopy& copy)
-{
-    for (const int ref : copy.refs)
-        lua_unref(state, ref);
-}
-
 static bool is_foreign_state(lua_State* source, lua_State* target)
 {
     if (!source || !target)
@@ -2103,54 +2139,67 @@ static bool is_foreign_state(lua_State* source, lua_State* target)
            sourceGlobal != targetGlobal;
 }
 
-static bool fire_foreign_function(lua_State* source, lua_State* owner, Closure* function, int firstArg, int argCount)
+// BindableEvent signals are backed by an owning Instance whose native Fire
+// method dispatches to every engine connection, including connections owned by
+// Actor/secondary Luau states. Executing a foreign Actor closure/thread through
+// the module's linked Luau VM is unsafe (different VM/bytecode state) and
+// crashes the client, so use the engine path whenever it is available.
+static bool try_fire_bindable_event_native(lua_State* L, int signalIndex, int argCount)
 {
-    if (!owner || !function || function->tt != LUA_TFUNCTION)
+    if (!L || !lua_isuserdata(L, signalIndex) || argCount < 1)
+        return false;
+    if (strcmp(luaL_typename(L, signalIndex), ("RBXScriptSignal")) != 0)
         return false;
 
-    const int ownerTop = lua_gettop(owner);
-    lua_State* callback = lua_newthread(owner);
-    if (!callback)
+    void* ud = lua_touserdata(L, signalIndex);
+    if (!ud || lua_objlen(L, signalIndex) < sizeof(uintptr_t))
         return false;
 
-    setclvalue(callback, callback->top, function);
-    incr_top(callback);
+    uintptr_t signalObject = 0;
+    if (!signal_safe_read(ud, &signalObject, sizeof(signalObject)) || !signalObject || !IsPtrValid(signalObject))
+        return false;
 
-    CrossStateCopy copy;
-    for (int i = 0; i < argCount; ++i)
-        copy_signal_value(source, firstArg + i, callback, copy);
+    uintptr_t owningInstance = 0;
+    if (!signal_safe_read(reinterpret_cast<void*>(signalObject + ClientOffsets::RemoteEvent::OwningInstance),
+                          &owningInstance, sizeof(owningInstance)) ||
+        !owningInstance || !IsPtrValid(owningInstance))
+        return false;
 
-    const int status = lua_resume(callback, owner, argCount);
-    if (status != LUA_OK && status != LUA_YIELD)
+    char className[128]{};
+    if (!read_instance_class_name(owningInstance, className, sizeof(className)) ||
+        strcmp(className, "BindableEvent") != 0)
+        return false;
+
+    const int top = lua_gettop(L);
+    // InstanceBridge::Push takes a shared_ptr slot (raw pointer + control block);
+    // a null control block yields a non-owning wrapper safe for this call.
+    InstanceSharedPtrSlot owningSlot{reinterpret_cast<void*>(owningInstance), nullptr};
+    Roblox::PushInstance(L, &owningSlot);
+    if (!lua_isuserdata(L, -1))
     {
-        const char* error = lua_tostring(callback, -1);
-        Roblox::Print(3, ("Foreign signal callback error: %s"), error ? error : ("unknown error"));
+        lua_settop(L, top);
+        return false;
     }
 
-    release_cross_state_refs(callback, copy);
-    lua_settop(owner, ownerTop);
-    return status == LUA_OK || status == LUA_YIELD;
-}
-
-static bool resume_foreign_wait(lua_State* source, lua_State* waiting, int firstArg, int argCount)
-{
-    if (!waiting || lua_status(waiting) != LUA_YIELD)
-        return false;
-
-    CrossStateCopy copy;
-    for (int i = 0; i < argCount; ++i)
-        copy_signal_value(source, firstArg + i, waiting, copy);
-
-    lua_State* parent = waiting->global ? waiting->global->mainthread : nullptr;
-    const int status = lua_resume(waiting, parent, argCount);
-    if (status != LUA_OK && status != LUA_YIELD)
+    lua_getfield(L, -1, ("Fire"));
+    if (!lua_isfunction(L, -1))
     {
-        const char* error = lua_tostring(waiting, -1);
-        Roblox::Print(3, ("Foreign signal wait error: %s"), error ? error : ("unknown error"));
+        lua_settop(L, top);
+        return false;
     }
 
-    release_cross_state_refs(waiting, copy);
-    return status == LUA_OK || status == LUA_YIELD;
+    lua_pushvalue(L, -2); // self
+    for (int i = 2; i <= argCount; ++i)
+        lua_pushvalue(L, i);
+
+    const int status = lua_pcall(L, argCount, 0, 0);
+    if (status != LUA_OK)
+    {
+        const char* error = lua_tostring(L, -1);
+        LOGF("Signals", "BindableEvent:Fire failed: %s", error ? error : "unknown error");
+    }
+    lua_settop(L, top);
+    return true;
 }
 
 static int firesignal_impl(lua_State* L, bool respectEnabled)
@@ -2161,6 +2210,9 @@ static int firesignal_impl(lua_State* L, bool respectEnabled)
         luaL_typeerror(L, 1, ("RBXScriptSignal"));
 
     const int argCount = lua_gettop(L);
+
+    if (try_fire_bindable_event_native(L, 1, argCount))
+        return 0;
 
     getconnections(L);
     const int conns_idx = lua_gettop(L);
@@ -2191,28 +2243,22 @@ static int firesignal_impl(lua_State* L, bool respectEnabled)
             lua_State* waiting = get_wait_thread(con->connection);
             if (waiting && waiting != L && lua_status(waiting) == LUA_YIELD)
             {
-                set_enabled(con, 0);
-                con->IsValid = false;
-
-                bool resumed = false;
                 if (is_foreign_state(L, waiting))
                 {
-                    resumed = resume_foreign_wait(L, waiting, 2, argCount - 1);
-                }
-                else
-                {
-                    setthvalue(L, L->top, waiting);
-                    incr_top(L);
-                    spawn_signal_callback(L, -1, 2, argCount - 1);
+                    // A foreign Actor wait thread must not be resumed through
+                    // our linked VM; native Fire handles BindableEvent above.
                     lua_pop(L, 1);
-                    resumed = true;
+                    continue;
                 }
 
-                if (resumed)
-                {
-                    g_fired_connections.insert(con->connection);
-                    fired++;
-                }
+                set_enabled(con, 0);
+                con->IsValid = false;
+                setthvalue(L, L->top, waiting);
+                incr_top(L);
+                spawn_signal_callback(L, -1, 2, argCount - 1);
+                lua_pop(L, 1);
+                g_fired_connections.insert(con->connection);
+                fired++;
                 lua_pop(L, 1);
                 continue;
             }
@@ -2223,11 +2269,8 @@ static int firesignal_impl(lua_State* L, bool respectEnabled)
 
             if (owner && function && is_foreign_state(L, owner))
             {
-                if (fire_foreign_function(L, owner, function, 2, argCount - 1))
-                {
-                    g_fired_connections.insert(con->connection);
-                    fired++;
-                }
+                // Skip foreign Actor callbacks rather than resuming their
+                // engine VM from the module's linked Luau VM.
                 lua_pop(L, 1);
                 continue;
             }
@@ -2621,7 +2664,7 @@ static void dispatch_touch_signal(lua_State* L, int ownerIndex, int otherIndex, 
     // signal is now at top of L; push other instance as arg
     lua_pushvalue(L, otherIndex);
 
-    // Stack: [... signal, other] — firesignal(L) expects L[1]=signal, L[2..]=args
+    // Stack: [... signal, other] ÔÇö firesignal(L) expects L[1]=signal, L[2..]=args
     // We need to call firesignal with signal at index (originalTop+1)
     // Temporarily set base so index 1 = signal
     lua_State* co = lua_newthread(L);

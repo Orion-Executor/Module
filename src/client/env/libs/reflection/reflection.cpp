@@ -13,6 +13,8 @@
 
 #include <atomic>
 #include <cmath>
+#include <memory>
+#include <mutex>
 #include <string>
 
 namespace Reflection
@@ -20,6 +22,20 @@ namespace Reflection
 std::unordered_map<uintptr_t, std::unordered_map<uintptr_t, bool>> scriptable_overrides;
 std::unordered_map<uintptr_t, std::unordered_map<std::string, CallbackRecord>> callback_values;
 static lua_State* g_callbackLua = nullptr;
+
+struct ClassPropertyCache
+{
+    std::unordered_map<std::string, uintptr_t> byName;
+};
+
+static std::mutex g_classPropertyCacheMutex;
+static std::unordered_map<uintptr_t, std::shared_ptr<const ClassPropertyCache>> g_classPropertyCache;
+
+static void clear_class_property_cache()
+{
+    std::lock_guard<std::mutex> lk(g_classPropertyCacheMutex);
+    g_classPropertyCache.clear();
+}
 
 bool can_read(uintptr_t address, size_t size) noexcept
 {
@@ -76,11 +92,20 @@ template <typename T> static bool read_value(std::uintptr_t address, T& result)
 {
     static_assert(std::is_trivially_copyable_v<T>);
 
-    if (!address || !can_read(address, sizeof(T)))
+    if (address < 0x10000)
         return false;
 
-    std::memcpy(&result, reinterpret_cast<const void*>(address), sizeof(T));
-    return true;
+    // SEH-guarded direct read: x64 SEH has no cost on the non-faulting path,
+    // unlike VirtualQuery which dominated property descriptor scans.
+    __try
+    {
+        std::memcpy(&result, reinterpret_cast<const void*>(address), sizeof(T));
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
 }
 
 namespace Checker
@@ -122,7 +147,7 @@ static bool CheckPointer(uintptr_t Address)
 
 static const char* decode_interned_name(uintptr_t namePtr)
 {
-    if (!namePtr || !can_read(namePtr, 1))
+    if (namePtr < 0x10000)
         return nullptr;
 
     // 0.751 NameManager stores interned names in an MSVC std::string-like
@@ -131,42 +156,40 @@ static const char* decode_interned_name(uintptr_t namePtr)
     // namePtr; longer names (e.g. AttributesSerialize) use the heap pointer.
     size_t size = 0;
     size_t capacity = 0;
-    if (can_read(namePtr + 0x10, sizeof(size_t) * 2) && read_value(namePtr + 0x10, size) &&
-        read_value(namePtr + 0x18, capacity) && size > 0 && size < 4096 && capacity >= size && capacity < 0x100000)
+    if (read_value(namePtr + 0x10, size) && read_value(namePtr + 0x18, capacity) && size > 0 && size < 4096 &&
+        capacity >= size && capacity < 0x100000)
     {
         uintptr_t dataAddress = namePtr;
         if (capacity >= 16)
         {
-            if (!read_value(namePtr, dataAddress) || !dataAddress || !can_read(dataAddress, size + 1))
+            if (!read_value(namePtr, dataAddress) || dataAddress < 0x10000)
                 dataAddress = 0;
-        }
-        else if (!can_read(namePtr, size + 1))
-        {
-            dataAddress = 0;
         }
 
         if (dataAddress)
         {
-            const char* str = reinterpret_cast<const char*>(dataAddress);
-            if (str[0] >= 0x20 && str[0] <= 0x7E && str[size] == '\0')
-                return str;
+            uint8_t first = 0;
+            uint8_t terminator = 0;
+            if (read_value(dataAddress, first) && read_value(dataAddress + size, terminator) && first >= 0x20 &&
+                first <= 0x7E && terminator == '\0')
+                return reinterpret_cast<const char*>(dataAddress);
         }
     }
 
-    const char* direct = reinterpret_cast<const char*>(namePtr);
-    if (direct[0] >= 0x20 && direct[0] <= 0x7E)
-        return direct;
+    uint8_t direct = 0;
+    if (read_value(namePtr, direct) && direct >= 0x20 && direct <= 0x7E)
+        return reinterpret_cast<const char*>(namePtr);
     return nullptr;
 }
 
 const char* get_property_name(uintptr_t prop)
 {
-    if (!prop)
+    if (prop < 0x10000)
         return nullptr;
 
-    if (can_read(prop + 0x8, sizeof(uintptr_t)))
+    uintptr_t namePtr = 0;
+    if (read_value(prop + 0x8, namePtr) && namePtr)
     {
-        uintptr_t namePtr = seh_read_ptr(prop + 0x8);
         if (const char* name = decode_interned_name(namePtr))
             return name;
     }
@@ -174,9 +197,8 @@ const char* get_property_name(uintptr_t prop)
     // Some descriptor layouts keep the name only at +0x68 (verified:
     // removing this source breaks real properties like Transparency in
     // debUNC, so it stays despite sharing the Instance::Name offset).
-    if (can_read(prop + Offsets::Instance::Name, sizeof(uintptr_t)))
+    if (read_value(prop + Offsets::Instance::Name, namePtr) && namePtr)
     {
-        uintptr_t namePtr = seh_read_ptr(prop + Offsets::Instance::Name);
         if (const char* name = decode_interned_name(namePtr))
             return name;
     }
@@ -186,97 +208,134 @@ const char* get_property_name(uintptr_t prop)
 
 static void collect_class_properties(std::uintptr_t classDescriptor, std::vector<uintptr_t>& props);
 
-uintptr_t get_instance_prop_by_name(lua_State* L, uintptr_t instance, const char* propName)
+static void add_class_property_descriptor(ClassPropertyCache& cache, std::unordered_set<uintptr_t>& seen,
+                                          uintptr_t descriptor)
 {
-    if (!instance || !propName || !can_read(instance + Offsets::Instance::ClassDescriptor, sizeof(uintptr_t)))
-        return 0;
+    if (!descriptor || !seen.insert(descriptor).second)
+        return;
 
-    uintptr_t classDescriptor = seh_read_ptr(instance + Offsets::Instance::ClassDescriptor);
-    if (!classDescriptor)
-        return 0;
+    uint32_t flags = 0;
+    if (!read_value(descriptor + Offsets::Instance::PropertyDescriptorBitFlags, flags))
+        return;
 
-    uintptr_t super = classDescriptor;
-    std::unordered_set<uintptr_t> visited;
+    const char* name = get_property_name(descriptor);
+    if (!name || !name[0])
+        return;
 
-    while (super && visited.find(super) == visited.end())
+    cache.byName.try_emplace(name, descriptor);
+}
+
+static void collect_class_descriptor_entries(std::uintptr_t classDescriptor, ClassPropertyCache& cache,
+                                             std::unordered_set<uintptr_t>& seen)
+{
+    constexpr std::uintptr_t PropertyTableOffset = ClientOffsets::RobloxProperty::PropertyMapOffset + 0x20;
+    constexpr std::uintptr_t BucketMaskOffset = ClientOffsets::MemberMap::Mask;
+    constexpr std::uintptr_t PropertyEntrySize = 0x10;
+
+    std::uintptr_t propertyTable = 0;
+    std::uint32_t bucketMask = 0;
+    if (read_value(classDescriptor + PropertyTableOffset, propertyTable) && propertyTable &&
+        read_value(classDescriptor + BucketMaskOffset, bucketMask) && bucketMask != 0xFFFFFFFFu)
     {
-        visited.insert(super);
-
-        std::vector<uintptr_t> tableProps;
-        collect_class_properties(super, tableProps);
-        for (uintptr_t prop : tableProps)
+        const std::uint32_t slots = bucketMask + 1;
+        if (slots <= 8192)
         {
-            const char* name = get_property_name(prop);
-            if (name && std::strcmp(name, propName) == 0)
-                return prop;
-        }
-
-        if (can_read(super + 0x28, sizeof(uintptr_t) * 2))
-        {
-            uintptr_t start = seh_read_ptr(super + 0x28);
-            uintptr_t end = seh_read_ptr(super + 0x30);
-
-            if (start && end && end >= start && (end - start) <= 4096 * sizeof(uintptr_t))
+            for (std::uint32_t i = 0; i < slots; ++i)
             {
-                for (uintptr_t cur = start; cur < end; cur += sizeof(uintptr_t))
-                {
-                    uintptr_t prop = seh_read_ptr(cur);
-                    if (!prop)
-                        continue;
-
-                    const char* name = get_property_name(prop);
-                    if (name && std::strcmp(name, propName) == 0)
-                        return prop;
-                }
-            }
-            else if (start)
-            {
-                for (uint32_t i = 0; i < 512; ++i)
-                {
-                    uintptr_t entry = start + (i * 0x10);
-                    if (!can_read(entry, sizeof(uintptr_t)))
-                        break;
-
-                    uintptr_t prop = seh_read_ptr(entry);
-                    if (!prop)
-                        continue;
-
-                    const char* name = get_property_name(prop);
-                    if (name && std::strcmp(name, propName) == 0)
-                        return prop;
-                }
+                std::uintptr_t descriptor = 0;
+                if (read_value(propertyTable + static_cast<std::uintptr_t>(i) * PropertyEntrySize, descriptor))
+                    add_class_property_descriptor(cache, seen, descriptor);
             }
         }
+    }
 
-        if (can_read(super + Offsets::Instance::Properties, sizeof(uintptr_t) * 2))
+    uintptr_t start = 0;
+    uintptr_t end = 0;
+    if (read_value(classDescriptor + 0x28, start) && read_value(classDescriptor + 0x30, end))
+    {
+        if (start && end && end >= start && (end - start) <= 4096 * sizeof(uintptr_t))
         {
-            uintptr_t start = seh_read_ptr(super + Offsets::Instance::Properties);
-            uintptr_t end = seh_read_ptr(super + Offsets::Instance::Properties + 0x8);
-
-            if (start && end && end >= start && (end - start) <= 4096 * sizeof(uintptr_t))
+            for (uintptr_t cur = start; cur < end; cur += sizeof(uintptr_t))
             {
-                for (uintptr_t cur = start; cur < end; cur += sizeof(uintptr_t))
-                {
-                    uintptr_t prop = seh_read_ptr(cur);
-                    if (!prop)
-                        continue;
-
-                    const char* name = get_property_name(prop);
-                    if (name && std::strcmp(name, propName) == 0)
-                        return prop;
-                }
+                uintptr_t descriptor = 0;
+                if (read_value(cur, descriptor))
+                    add_class_property_descriptor(cache, seen, descriptor);
             }
         }
+        else if (start)
+        {
+            for (uint32_t i = 0; i < 512; ++i)
+            {
+                uintptr_t descriptor = 0;
+                if (!read_value(start + (i * 0x10), descriptor))
+                    break;
+                add_class_property_descriptor(cache, seen, descriptor);
+            }
+        }
+    }
 
-        if (!can_read(super + 0x8, sizeof(uintptr_t)))
-            break;
-        uintptr_t parent = seh_read_ptr(super + 0x8);
-        if (!parent || parent == super)
+    if (read_value(classDescriptor + Offsets::Instance::Properties, start) &&
+        read_value(classDescriptor + Offsets::Instance::Properties + 0x8, end))
+    {
+        if (start && end && end >= start && (end - start) <= 4096 * sizeof(uintptr_t))
+        {
+            for (uintptr_t cur = start; cur < end; cur += sizeof(uintptr_t))
+            {
+                uintptr_t descriptor = 0;
+                if (read_value(cur, descriptor))
+                    add_class_property_descriptor(cache, seen, descriptor);
+            }
+        }
+    }
+}
+
+static std::shared_ptr<const ClassPropertyCache> build_class_property_cache(uintptr_t classDescriptor)
+{
+    auto cache = std::make_shared<ClassPropertyCache>();
+    cache->byName.reserve(256);
+
+    std::unordered_set<uintptr_t> visitedClasses;
+    std::unordered_set<uintptr_t> seenDescriptors;
+    uintptr_t super = classDescriptor;
+    while (super && visitedClasses.insert(super).second)
+    {
+        collect_class_descriptor_entries(super, *cache, seenDescriptors);
+
+        uintptr_t parent = 0;
+        if (!read_value(super + 0x8, parent) || !parent || parent == super)
             break;
         super = parent;
     }
 
-    return 0;
+    return cache;
+}
+
+uintptr_t get_instance_prop_by_name(lua_State* L, uintptr_t instance, const char* propName)
+{
+    if (!instance || !propName || !propName[0])
+        return 0;
+
+    uintptr_t classDescriptor = 0;
+    if (!read_value(instance + Offsets::Instance::ClassDescriptor, classDescriptor) || !classDescriptor)
+        return 0;
+
+    std::shared_ptr<const ClassPropertyCache> cache;
+    {
+        std::lock_guard<std::mutex> lk(g_classPropertyCacheMutex);
+        auto it = g_classPropertyCache.find(classDescriptor);
+        if (it != g_classPropertyCache.end())
+        {
+            cache = it->second;
+        }
+        else
+        {
+            cache = build_class_property_cache(classDescriptor);
+            g_classPropertyCache.emplace(classDescriptor, cache);
+        }
+    }
+
+    const auto found = cache->byName.find(std::string(propName));
+    return found != cache->byName.end() ? found->second : 0;
 }
 
 static void collect_class_properties(std::uintptr_t classDescriptor, std::vector<uintptr_t>& props)
@@ -396,6 +455,7 @@ std::vector<uintptr_t> get_all_properties_for_instance(uintptr_t instance)
 void ResetLibraryState()
 {
     scriptable_overrides.clear();
+    clear_class_property_cache();
     // Only release refs while the owning Lua state is still the live one. On
     // a DataModel reset the old state may already be freed; touching it here
     // would be a use-after-free.

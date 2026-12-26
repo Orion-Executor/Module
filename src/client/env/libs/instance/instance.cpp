@@ -12,8 +12,11 @@
 #include <ltable.h>
 #include <lualib.h>
 
+#include <cstring>
 #include <memory>
 #include <string>
+#include <unordered_set>
+#include <vector>
 static bool can_read(uintptr_t address, size_t size = 1) noexcept
 {
     if (address < 0x10000)
@@ -47,6 +50,54 @@ static bool IsRobloxInstance(lua_State* L, int idx)
     return ok;
 }
 
+namespace
+{
+constexpr uintptr_t kInstanceScanMinPtr = 0x10000;
+constexpr uintptr_t kInstanceScanMaxPtr = 0x7FFFFFFFFFFFULL;
+constexpr size_t kChildStride = 16;
+constexpr size_t kMaxChildrenPerInstance = 10000;
+
+bool safe_read_u64(uintptr_t address, uintptr_t& out) noexcept
+{
+    if (address < kInstanceScanMinPtr)
+        return false;
+    __try
+    {
+        out = *reinterpret_cast<const uintptr_t*>(address);
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+bool plausible_instance_ptr(uintptr_t ptr)
+{
+    return ptr >= kInstanceScanMinPtr && ptr <= kInstanceScanMaxPtr && (ptr & 7) == 0;
+}
+
+bool instance_has_engine_children(uintptr_t instance)
+{
+    if (!plausible_instance_ptr(instance))
+        return false;
+
+    uintptr_t container = 0;
+    if (!safe_read_u64(instance + Offsets::DataModel::Children, container) || !plausible_instance_ptr(container))
+        return false;
+
+    uintptr_t start = 0;
+    uintptr_t end = 0;
+    if (!safe_read_u64(container, start) || !safe_read_u64(container + sizeof(uintptr_t), end))
+        return false;
+    if (!plausible_instance_ptr(start) || end <= start)
+        return false;
+
+    const uintptr_t bytes = end - start;
+    return bytes <= kMaxChildrenPerInstance * kChildStride && (bytes % kChildStride) == 0;
+}
+} // namespace
+
 int Instance::getinstances(lua_State* L)
 {
     luaL_trimstack(L, 0);
@@ -55,6 +106,7 @@ int Instance::getinstances(lua_State* L)
     const int resultIdx = lua_gettop(L);
     int index = 0;
     std::unordered_set<const void*> seen;
+    std::unordered_set<uintptr_t> knownInstances;
 
     lua_pushvalue(L, LUA_REGISTRYINDEX);
     lua_pushlightuserdata(L, reinterpret_cast<void*>(Roblox::InstanceBridge::UintPtr));
@@ -83,10 +135,17 @@ int Instance::getinstances(lua_State* L)
             const char* tn = luaL_typename(L, -1);
             if (tn && strcmp(tn, ("Instance")) == 0)
             {
-                if (seen.insert(lua_touserdata(L, -1)).second)
+                void* ud = lua_touserdata(L, -1);
+                uintptr_t raw = 0;
+                if (ud && lua_objlen(L, -1) >= sizeof(uintptr_t))
+                    std::memcpy(&raw, ud, sizeof(raw));
+                if (!raw || knownInstances.insert(raw).second)
                 {
-                    lua_pushvalue(L, -1);
-                    lua_rawseti(L, resultIdx, ++index);
+                    if (seen.insert(ud).second)
+                    {
+                        lua_pushvalue(L, -1);
+                        lua_rawseti(L, resultIdx, ++index);
+                    }
                 }
             }
             lua_pop(L, 1);
@@ -94,6 +153,71 @@ int Instance::getinstances(lua_State* L)
         lua_pop(L, 1); // snapIdx
     }
     lua_pop(L, 2);
+
+    // Include engine children of cached instances (for example the child of a
+    // clone, which has no Lua userdata wrapper until someone touches it).
+    // Breadth-first ensures direct children of every known instance are
+    // discovered before deeper levels.
+    constexpr int kMaxNewInstances = 8192;
+    int newCount = 0;
+    for (int qi = 1; qi <= index && newCount < kMaxNewInstances; ++qi)
+    {
+        lua_rawgeti(L, resultIdx, qi);
+        if (!lua_isuserdata(L, -1) || strcmp(luaL_typename(L, -1), ("Instance")) != 0)
+        {
+            lua_pop(L, 1);
+            continue;
+        }
+
+        void* ud = lua_touserdata(L, -1);
+        uintptr_t raw = 0;
+        if (!ud || lua_objlen(L, -1) < sizeof(uintptr_t))
+        {
+            lua_pop(L, 1);
+            continue;
+        }
+        std::memcpy(&raw, ud, sizeof(raw));
+        if (!raw || !instance_has_engine_children(raw))
+        {
+            lua_pop(L, 1);
+            continue;
+        }
+
+        const int instIdx = lua_gettop(L);
+        lua_getfield(L, instIdx, ("GetChildren"));
+        if (!lua_isfunction(L, -1))
+        {
+            lua_pop(L, 2);
+            continue;
+        }
+        lua_pushvalue(L, instIdx);
+        if (lua_pcall(L, 1, 1, 0) != LUA_OK)
+        {
+            lua_pop(L, 2);
+            continue;
+        }
+
+        if (lua_istable(L, -1))
+        {
+            const int childListIdx = lua_gettop(L);
+            const int n = static_cast<int>(lua_objlen(L, childListIdx));
+            for (int ci = 1; ci <= n && newCount < kMaxNewInstances; ++ci)
+            {
+                lua_rawgeti(L, childListIdx, ci);
+                if (lua_isuserdata(L, -1) && strcmp(luaL_typename(L, -1), ("Instance")) == 0 &&
+                    seen.insert(lua_touserdata(L, -1)).second)
+                {
+                    lua_pushvalue(L, -1);
+                    lua_rawseti(L, resultIdx, ++index);
+                    ++newCount;
+                }
+                lua_pop(L, 1);
+            }
+        }
+
+        lua_pop(L, 2);
+    }
+
     lua_settop(L, resultIdx);
     return 1;
 }
