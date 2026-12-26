@@ -440,6 +440,7 @@ void register_lib(lua_State* L)
 
     // rconsoleinfo
     Environment->make_global(L, "rconsoleinfo", rconsoleinfo, funcnameinc++);
+    Environment->make_global(L, "info", rconsoleinfo, funcnameinc++);
 
     // rconsolewarn
     Environment->make_global(L, "rconsolewarn", rconsolewarn, funcnameinc++);

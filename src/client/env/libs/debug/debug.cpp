@@ -1499,6 +1499,8 @@ void debug_library::initialize(lua_State* L)
     Environment->make_table_function(L, ("validlevel"), Debug::debug_validlevel, Debug::funcnameinc++);
     Environment->make_table_function(L, ("isvalidlevel"), Debug::debug_validlevel, Debug::funcnameinc++);
     Environment->make_table_function(L, ("getcallstack"), Debug::debug_getcallstack, Debug::funcnameinc++);
+    Environment->make_global(L, ("isvalidlevel"), Debug::debug_validlevel, Debug::funcnameinc++);
+    Environment->make_global(L, ("validlevel"), Debug::debug_validlevel, Debug::funcnameinc++);
     Environment->make_global(L, ("setstack"), Debug::debug_setstack, Debug::funcnameinc++);
     Environment->make_global(L, ("getstack"), Debug::debug_getstack, Debug::funcnameinc++);
     Environment->make_global(L, ("getconstant"), Debug::debug_getconstant, Debug::funcnameinc++);
