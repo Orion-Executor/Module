@@ -1341,8 +1341,7 @@ void PushGCObjects(lua_State* L, bool includeTables, bool liveFirst)
             markObj(reinterpret_cast<GCObject*>(g->builtinXpcall), 0);
         {
             int guard = 0;
-            for (UpVal* uv = g->uvhead.u.open.next; uv && uv != &g->uvhead && guard++ < 100000;
-                 uv = uv->u.open.next)
+            for (UpVal* uv = g->uvhead.u.open.next; uv && uv != &g->uvhead && guard++ < 100000; uv = uv->u.open.next)
             {
                 if (!rangeOk(uv, sizeof(UpVal)))
                     break;
@@ -1543,24 +1542,23 @@ void PushGCObjects(lua_State* L, bool includeTables, bool liveFirst)
     }
 
     // Single GC page walk; luaM_visitgco visits every live block exactly once.
-    luaM_visitgco(
-        L, &gcCtx,
-        [](void* ctx, lua_Page*, GCObject* gcObj) -> bool
-        {
-            auto* c = static_cast<GCOContext*>(ctx);
-            if (isdead(c->g, gcObj))
-                return false;
-            if (!gc_object_wanted(gcObj->gch.tt, c->includeTables))
-                return false;
-            if (c->skipLive && c->liveSet->count(gcObj))
-                return false;
-            lua_rawcheckstack(c->luaThread, 2);
-            c->luaThread->top->value.gc = gcObj;
-            c->luaThread->top->tt = gcObj->gch.tt;
-            incr_top(c->luaThread);
-            lua_rawseti(c->luaThread, -2, ++c->itemsFound);
-            return false;
-        });
+    luaM_visitgco(L, &gcCtx,
+                  [](void* ctx, lua_Page*, GCObject* gcObj) -> bool
+                  {
+                      auto* c = static_cast<GCOContext*>(ctx);
+                      if (isdead(c->g, gcObj))
+                          return false;
+                      if (!gc_object_wanted(gcObj->gch.tt, c->includeTables))
+                          return false;
+                      if (c->skipLive && c->liveSet->count(gcObj))
+                          return false;
+                      lua_rawcheckstack(c->luaThread, 2);
+                      c->luaThread->top->value.gc = gcObj;
+                      c->luaThread->top->tt = gcObj->gch.tt;
+                      incr_top(c->luaThread);
+                      lua_rawseti(c->luaThread, -2, ++c->itemsFound);
+                      return false;
+                  });
 
     gcPauseExtend();
 }
