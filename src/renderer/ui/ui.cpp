@@ -43,8 +43,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <ctime>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -11647,16 +11647,16 @@ void module::core::graphics::ui::c_ui::draw()
                                                 uv0.y = vv;
                                                 uv1.y = 1.0f - vv;
                                             }
-                                            ldl->AddImageRounded(reinterpret_cast<ImTextureID>(thumb_srv), tmin, tmax, uv0,
-                                                                 uv1, IM_COL32_WHITE, 8.0f * scale);
+                                            ldl->AddImageRounded(reinterpret_cast<ImTextureID>(thumb_srv), tmin, tmax,
+                                                                 uv0, uv1, IM_COL32_WHITE, 8.0f * scale);
                                         }
                                         else
                                         {
-                                            ldl->AddRectFilled(tmin, tmax, IM_COL32(0x2B, 0x2D, 0x40, 255), 8.0f * scale);
-                                            draw_solar_icon(
-                                                ldl, ICON_SCRIPT,
-                                                ImVec2((tmin.x + tmax.x) * 0.5f, (tmin.y + tmax.y) * 0.5f),
-                                                26.0f * scale, kAccentLight);
+                                            ldl->AddRectFilled(tmin, tmax, IM_COL32(0x2B, 0x2D, 0x40, 255),
+                                                               8.0f * scale);
+                                            draw_solar_icon(ldl, ICON_SCRIPT,
+                                                            ImVec2((tmin.x + tmax.x) * 0.5f, (tmin.y + tmax.y) * 0.5f),
+                                                            26.0f * scale, kAccentLight);
                                         }
                                         ldl->AddRect(tmin, tmax, IM_COL32(255, 255, 255, 24), 8.0f * scale, 0, 1.0f);
                                         {
@@ -11692,7 +11692,8 @@ void module::core::graphics::ui::c_ui::draw()
                                             }
                                             ImFont* rf2 = blaze_reg_font();
                                             const float ssz = 13.0f * scale;
-                                            ldl->PushClipRect(ImVec2(gx, ty), ImVec2(e.x - pad, ty + 16.0f * scale), true);
+                                            ldl->PushClipRect(ImVec2(gx, ty), ImVec2(e.x - pad, ty + 16.0f * scale),
+                                                              true);
                                             ldl->AddText(rf2, ssz, ImVec2(gx, ty), kTextSecondary, game_line.c_str());
                                             ldl->PopClipRect();
                                         }
@@ -11706,10 +11707,10 @@ void module::core::graphics::ui::c_ui::draw()
                                             const float maxw = e.x - p.x - pad * 2.0f;
                                             if (!desc.empty())
                                             {
-                                                ldl->PushClipRect(ImVec2(tx, ty),
-                                                                  ImVec2(e.x - pad, ty + 34.0f * scale), true);
-                                                ldl->AddText(rf2, dsz, ImVec2(tx, ty), kTextMuted, desc.c_str(), nullptr,
-                                                             maxw);
+                                                ldl->PushClipRect(ImVec2(tx, ty), ImVec2(e.x - pad, ty + 34.0f * scale),
+                                                                  true);
+                                                ldl->AddText(rf2, dsz, ImVec2(tx, ty), kTextMuted, desc.c_str(),
+                                                             nullptr, maxw);
                                                 ldl->PopClipRect();
                                             }
                                         }
@@ -11725,8 +11726,9 @@ void module::core::graphics::ui::c_ui::draw()
                                             snprintf(vbuf, sizeof(vbuf), "%d", item.views);
                                             ldl->AddText(rf2, msz, ImVec2(fx, ty), kTextMuted, vbuf);
                                             fx += rf2->CalcTextSizeA(msz, FLT_MAX, 0.0f, vbuf).x + 10.0f * scale;
-                                            draw_solar_icon(ldl, ICON_PLAY, ImVec2(fx + 6.0f * scale, ty + 7.0f * scale),
-                                                            13.0f * scale, kTextMuted);
+                                            draw_solar_icon(ldl, ICON_PLAY,
+                                                            ImVec2(fx + 6.0f * scale, ty + 7.0f * scale), 13.0f * scale,
+                                                            kTextMuted);
                                             fx += 16.0f * scale;
                                             snprintf(vbuf, sizeof(vbuf), "%d", item.executes);
                                             ldl->AddText(rf2, msz, ImVec2(fx, ty), kTextMuted, vbuf);
