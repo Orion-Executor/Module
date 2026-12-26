@@ -15,7 +15,7 @@
   <img alt="License" src="https://img.shields.io/badge/license-GPL--3.0-blue">
 </p>
 
-> **Module version:** `1.6.6`
+> **Module version:** `1.6.8`
 > **Target client:** `0.751.0.7511605` (`version-52ce6b53b208434f supported`)
 > **Repository:** [Orion-Executor/Module](https://github.com/Orion-Executor/Module)
 
@@ -50,7 +50,7 @@
 - [Repository Layout](#repository-layout)
 - [Troubleshooting](#troubleshooting)
 - [Security and Responsible Use](#security-and-responsible-use)
-- [Contributors](#contributors)
+- [Special thanks](#special-thanks)
 - [License](#license)
 
 ---
@@ -127,6 +127,7 @@ The module includes an ImGui-based overlay rendered over the Roblox window:
 - Properties view with reflection metadata and editable property controls.
 - Output viewer with level/source filters, search, copy and `.log` export.
 - Script editor tabs with persistent tab state.
+- Built-in editor shortcuts (`Ctrl+A/C/V/X`, undo/redo) keep working while the panel holds the keyboard: ImGui modifiers are tracked from the window key messages instead of the hooked key-state exports.
 - Independent Lua-created `imgui` windows for scripts.
 - Drawing and DrawingImmediate overlay rendered through the shared overlay draw list.
 - FPS overlay (opt-in) and optional custom shader overlay pass.
@@ -461,7 +462,7 @@ Override the toolset or version when needed:
 msbuild Orion.sln /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v145 /m /v:minimal
 
 # Custom version (default comes from src/core/module_info.hpp)
-msbuild Orion.sln /p:Configuration=Release /p:Platform=x64 /p:OrionVersion=1.6.6 /m /v:minimal
+msbuild Orion.sln /p:Configuration=Release /p:Platform=x64 /p:OrionVersion=1.6.8 /m /v:minimal
 ```
 
 `ORION_VERSION` in `src/core/module_info.hpp` is the single source of truth for the module version. `Orion.vcxproj` and `.github/workflows/release.yml` read it from there.
@@ -478,7 +479,7 @@ is vendored under `third_party/tovek`. Rebuild it with the pinned nightly
 toolchain when changing the wrapper:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File toolsuild_tovek.ps1
+powershell -ExecutionPolicy Bypass -File tools\build_tovek.ps1
 ```
 
 ### Generated Files
