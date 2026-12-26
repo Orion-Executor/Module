@@ -3378,6 +3378,8 @@ struct browser_script_t
     int executes = 0;
     std::string description;
     std::string created_at;
+    std::string provider;
+    std::string source_url;
     bool verified = false;
     bool key = false;
     bool keyless = false;
@@ -3666,6 +3668,7 @@ std::vector<browser_script_t> browser_parse_scriptblox(const std::string& body, 
         if (!item.is_object())
             continue;
         browser_script_t script;
+        script.provider = "ScriptBlox";
         script.title = browser_json_string(item, "title");
         if (script.title.empty())
             script.title = "Untitled";
@@ -3710,19 +3713,208 @@ std::vector<browser_script_t> browser_parse_scriptblox(const std::string& body, 
     return out;
 }
 
+std::vector<browser_script_t> browser_parse_rscripts(const std::string& body, std::string& error, int& total_pages)
+{
+    total_pages = 1;
+    const nlohmann::json root = nlohmann::json::parse(body, nullptr, false);
+    if (root.is_discarded() || !root.is_object())
+    {
+        error = "Invalid RScripts response";
+        return {};
+    }
+    const auto info = root.find("info");
+    if (info != root.end() && info->is_object())
+        total_pages = (std::max)(1, browser_json_int(*info, "totalPages"));
+    const auto scripts = root.find("scripts");
+    if (scripts == root.end() || !scripts->is_array())
+    {
+        error = "RScripts returned no results";
+        return {};
+    }
+    std::vector<browser_script_t> out;
+    for (const auto& item : *scripts)
+    {
+        if (!item.is_object())
+            continue;
+        browser_script_t script;
+        script.provider = "RScripts";
+        script.title = browser_json_string(item, "title");
+        if (script.title.empty())
+            script.title = "Untitled";
+        script.slug = browser_json_string(item, "slug");
+        script.description = browser_json_string(item, "description");
+        script.created_at = browser_json_string(item, "createdAt");
+        script.views = browser_json_int(item, "views");
+        script.likes = browser_json_int(item, "likes");
+        script.key = browser_json_bool(item, "keySystem");
+        script.keyless = !script.key;
+        const auto game = item.find("game");
+        if (game != item.end() && game->is_object())
+        {
+            script.game = browser_json_string(*game, "title");
+            std::string gameImg = browser_json_string(*game, "imgurl");
+            if (script.image_url.empty() && !gameImg.empty())
+                script.image_url = gameImg;
+        }
+        const auto user = item.find("user");
+        if (user != item.end() && user->is_object())
+        {
+            script.author = browser_json_string(*user, "username");
+            script.verified = browser_json_bool(*user, "verified");
+        }
+        script.image_url = browser_json_string(item, "image");
+        if (script.image_url.empty() && game != item.end() && game->is_object())
+            script.image_url = browser_json_string(*game, "imgurl");
+        script.source_url = browser_json_string(item, "rawScript");
+        if (script.source_url.find("http") != 0)
+            script.source_url.clear();
+        if (!script.source_url.empty())
+            script.source = "loadstring(game:HttpGet(\"" + script.source_url + "\"))()";
+        out.push_back(std::move(script));
+    }
+    return out;
+}
+
+std::vector<browser_script_t> browser_parse_haxhell(const std::string& body, std::string& error, int& total_pages)
+{
+    total_pages = 1;
+    const nlohmann::json root = nlohmann::json::parse(body, nullptr, false);
+    if (root.is_discarded() || !root.is_object())
+    {
+        error = "Invalid HaxHell response";
+        return {};
+    }
+    const auto pagination = root.find("pagination");
+    if (pagination != root.end() && pagination->is_object())
+        total_pages = (std::max)(1, browser_json_int(*pagination, "totalPages"));
+    const auto data = root.find("data");
+    if (data == root.end() || !data->is_array())
+    {
+        error = "HaxHell returned no results";
+        return {};
+    }
+    std::vector<browser_script_t> out;
+    for (const auto& item : *data)
+    {
+        if (!item.is_object())
+            continue;
+        browser_script_t script;
+        script.provider = "HaxHell";
+        script.title = browser_json_string(item, "title");
+        if (script.title.empty())
+            script.title = "Untitled";
+        script.slug = browser_json_string(item, "slug");
+        script.description = browser_json_string(item, "description");
+        script.created_at = browser_json_string(item, "createdAt");
+        const auto game = item.find("game");
+        if (game != item.end() && game->is_object())
+            script.game = browser_json_string(*game, "name");
+        const auto author = item.find("author");
+        if (author != item.end() && author->is_object())
+            script.author = browser_json_string(*author, "username");
+        const auto stats = item.find("stats");
+        if (stats != item.end() && stats->is_object())
+        {
+            script.views = browser_json_int(*stats, "views");
+            script.likes = browser_json_int(*stats, "likes");
+        }
+        const auto flags = item.find("flags");
+        if (flags != item.end() && flags->is_object())
+        {
+            script.key = browser_json_bool(*flags, "keySystem");
+            script.verified = browser_json_bool(*flags, "verified");
+            script.patched = browser_json_bool(*flags, "patched");
+        }
+        script.keyless = !script.key;
+        const auto media = item.find("media");
+        if (media != item.end() && media->is_object())
+            script.image_url = browser_json_string(*media, "thumbnailUrl");
+        if (!script.slug.empty())
+        {
+            script.source_url = "https://haxhell.com/api/raw/" + script.slug;
+            script.source = "loadstring(game:HttpGet(\"" + script.source_url + "\"))()";
+        }
+        out.push_back(std::move(script));
+    }
+    return out;
+}
+
 std::vector<browser_script_t> browser_fetch(const std::string& query, int page, std::string& error, int& total_pages)
 {
     total_pages = 1;
-    std::string body;
-    std::string url;
-    if (query.empty())
-        url = "https://scriptblox.com/api/script/fetch?page=" + std::to_string(page);
-    else
-        url = "https://scriptblox.com/api/script/search?q=" + browser_url_encode(query) +
-              "&page=" + std::to_string(page) + "&mode=free";
-    if (!browser_http_get(url, body, error))
-        return {};
-    return browser_parse_scriptblox(body, error, total_pages);
+    std::vector<browser_script_t> merged;
+    std::string lastError;
+
+    auto append = [&](std::vector<browser_script_t> part, int pages)
+    {
+        total_pages = (std::max)(total_pages, pages);
+        for (auto& item : part)
+            merged.push_back(std::move(item));
+    };
+
+    {
+        std::string body;
+        std::string err;
+        std::string url;
+        if (query.empty())
+            url = "https://scriptblox.com/api/script/fetch?page=" + std::to_string(page);
+        else
+            url = "https://scriptblox.com/api/script/search?q=" + browser_url_encode(query) +
+                  "&page=" + std::to_string(page) + "&mode=free";
+        int pages = 1;
+        if (browser_http_get(url, body, err))
+            append(browser_parse_scriptblox(body, err, pages), pages);
+        else
+            lastError = err;
+    }
+    {
+        std::string body;
+        std::string err;
+        std::string url = "https://rscripts.net/api/v2/scripts?page=" + std::to_string(page) +
+                          "&orderBy=date&sort=desc";
+        if (!query.empty())
+            url += "&search=" + browser_url_encode(query);
+        int pages = 1;
+        if (browser_http_get(url, body, err))
+            append(browser_parse_rscripts(body, err, pages), pages);
+        else if (lastError.empty())
+            lastError = err;
+    }
+    {
+        std::string body;
+        std::string err;
+        std::string url = "https://haxhell.com/api/v1/scripts?page=" + std::to_string(page);
+        if (!query.empty())
+            url += "&search=" + browser_url_encode(query);
+        int pages = 1;
+        if (browser_http_get(url, body, err))
+            append(browser_parse_haxhell(body, err, pages), pages);
+        else if (lastError.empty())
+            lastError = err;
+    }
+    if (merged.empty() && !lastError.empty())
+        error = lastError;
+    return merged;
+}
+
+bool browser_fetch_source_text(const browser_script_t& item, std::string& out)
+{
+    if (!item.source_url.empty())
+    {
+        std::string body;
+        std::string err;
+        if (browser_http_get(item.source_url, body, err))
+        {
+            out = std::move(body);
+            return true;
+        }
+    }
+    if (!item.source.empty())
+    {
+        out = item.source;
+        return true;
+    }
+    return false;
 }
 
 void browser_start_search(std::string query)
@@ -11804,9 +11996,7 @@ void module::core::graphics::ui::c_ui::draw()
                             script_modal_request = false;
                             OpenPopup("##script_modal");
                         }
-                        // The modal draws a centered card with manual SetCursorScreenPos
-                        // buttons; without a full-viewport window rect the invisible buttons
-                        // sit outside the popup clip rect and clicks fall through.
+                        // Full-viewport popup so manual SetCursorScreenPos buttons stay inside the clip rect.
                         const ImVec2 modal_vp = GetMainViewport()->Size;
                         SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
                         SetNextWindowSize(modal_vp, ImGuiCond_Always);
@@ -11819,12 +12009,11 @@ void module::core::graphics::ui::c_ui::draw()
                             ImDrawList* m = GetWindowDrawList();
                             const ImVec2 disp = GetIO().DisplaySize;
                             const ImVec2 wpos = GetWindowPos();
-                            // Fullscreen blurred backdrop + dim
-                            if (c_ui::backdrop_blur_texture)
-                                m->AddImage(reinterpret_cast<ImTextureID>(c_ui::backdrop_blur_texture), wpos,
-                                            ImVec2(wpos.x + disp.x, wpos.y + disp.y), ImVec2(0.0f, 0.0f),
-                                            ImVec2(1.0f, 1.0f), IM_COL32_WHITE);
-                            m->AddRectFilled(wpos, ImVec2(wpos.x + disp.x, wpos.y + disp.y), IM_COL32(8, 8, 12, 133));
+                            // Clean dimmed backdrop (the old stretched blur looked banded).
+                            m->AddRectFilled(wpos, ImVec2(wpos.x + disp.x, wpos.y + disp.y), IM_COL32(4, 5, 8, 205));
+                            m->AddRectFilledMultiColor(wpos, ImVec2(wpos.x + disp.x, wpos.y + disp.y * 0.55f),
+                                                       IM_COL32(0, 0, 0, 40), IM_COL32(0, 0, 0, 40),
+                                                       IM_COL32(0, 0, 0, 0), IM_COL32(0, 0, 0, 0));
                             const bool valid_item =
                                 script_modal_idx >= 0 && script_modal_idx < static_cast<int>(items.size());
                             if (!valid_item)
@@ -11834,150 +12023,411 @@ void module::core::graphics::ui::c_ui::draw()
                             else
                             {
                                 const browser_script_t& item = items[script_modal_idx];
-                                const float cw = 560.0f * scale;
-                                const float ch = 392.0f * scale;
+                                static int modal_src_idx = -1;
+                                static std::string modal_src_text;
+                                static std::atomic_bool modal_src_loading{false};
+                                static std::mutex modal_src_mtx;
+                                if (modal_src_idx != script_modal_idx)
+                                {
+                                    modal_src_idx = script_modal_idx;
+                                    {
+                                        std::lock_guard<std::mutex> lk(modal_src_mtx);
+                                        modal_src_text = item.source;
+                                    }
+                                    if (!item.source_url.empty() && !modal_src_loading.load())
+                                    {
+                                        modal_src_loading.store(true);
+                                        const std::string url = item.source_url;
+                                        std::thread([url]()
+                                                    {
+                                                        std::string body;
+                                                        std::string err;
+                                                        if (browser_http_get(url, body, err))
+                                                        {
+                                                            std::lock_guard<std::mutex> lk(modal_src_mtx);
+                                                            modal_src_text = std::move(body);
+                                                        }
+                                                        modal_src_loading.store(false);
+                                                    })
+                                            .detach();
+                                    }
+                                }
+                                std::string modal_source;
+                                {
+                                    std::lock_guard<std::mutex> lk(modal_src_mtx);
+                                    modal_source = modal_src_text;
+                                }
+                                const bool modal_loading = modal_src_loading.load();
+                                const float cw = 520.0f * scale;
+                                const float ch = ImMin(disp.y - 40.0f * scale, 680.0f * scale);
                                 const ImVec2 cmin((disp.x - cw) * 0.5f + wpos.x, (disp.y - ch) * 0.5f + wpos.y);
                                 const ImVec2 cmax(cmin.x + cw, cmin.y + ch);
-                                // Card (no drop shadow)
-                                m->AddRectFilled(cmin, cmax, with_alpha(kGlassPopup, 1.0f), 16.0f * scale);
-                                m->AddRect(cmin, cmax, kBorder, 16.0f * scale, 0, 1.0f);
-                                const float pad = 20.0f * scale;
-                                float ty = cmin.y + pad;
-                                // Title + subtitle
-                                ImFont* tf = blaze_bold_font();
-                                const float tsz = 15.0f * scale;
-                                const float th = tf->CalcTextSizeA(tsz, FLT_MAX, 0.0f, item.title.c_str()).y;
-                                m->PushClipRect(ImVec2(cmin.x + pad, ty),
-                                                ImVec2(cmax.x - pad - 34.0f * scale, ty + th + 2.0f * scale), true);
-                                m->AddText(tf, tsz, ImVec2(cmin.x + pad, ty), kTextPrimary, item.title.c_str());
-                                m->PopClipRect();
-                                ty += th + 4.0f * scale;
-                                ImFont* rf = blaze_reg_font();
-                                const float ssz = 14.0f * scale;
-                                const std::string sub = item.game.empty()
-                                                            ? (item.author.empty() ? "ScriptBlox" : "@" + item.author)
-                                                            : item.game;
-                                m->AddText(rf, ssz, ImVec2(cmin.x + pad, ty), kTextMuted, sub.c_str());
-                                ty += ssz * 1.5f + 8.0f * scale;
-                                // Badges row
-                                float bx = cmin.x + pad;
-                                if (item.keyless)
-                                    bx += blaze_badge(m, ImVec2(bx, ty), "Keyless", kAccentLight, kAccentSoft, scale) +
-                                          8.0f * scale;
-                                else
-                                    bx += blaze_badge(m, ImVec2(bx, ty), "Key system", kBlazeWarn, kBlazeKeyBg, scale) +
-                                          8.0f * scale;
-                                bx += blaze_badge(m, ImVec2(bx, ty), "Lua", kTextMuted, IM_COL32(0x28, 0x2A, 0x34, 255),
-                                                  scale) +
-                                      8.0f * scale;
-                                if (item.verified)
-                                    bx += blaze_badge(m, ImVec2(bx, ty), "ScriptBlox verified", kTextMuted,
-                                                      IM_COL32(0x28, 0x2A, 0x34, 255), scale) +
-                                          8.0f * scale;
-                                ty += 17.0f * scale + 12.0f * scale;
-                                // Code preview box
-                                const ImVec2 box_min(cmin.x + pad, ty);
-                                const ImVec2 box_max(cmax.x - pad, ty + 118.0f * scale);
-                                m->AddRectFilled(box_min, box_max, kEditorBg, 10.0f * scale);
-                                m->AddRect(box_min, box_max, kBorder, 10.0f * scale, 0, 1.0f);
-                                ImFont* mf = blaze_mono_font();
-                                const float csz = 13.5f * scale;
-                                const float lh = 19.0f * scale;
-                                float cy2 = box_min.y + 12.0f * scale;
-                                auto code_line = [&](const std::string& prefix, const char* rest, ImU32 prefix_col)
+                                const float round = 16.0f * scale;
+                                m->AddRectFilled(cmin, cmax, IM_COL32(18, 19, 25, 255), round);
+                                m->AddRect(cmin, cmax, IM_COL32(255, 255, 255, 20), round, 0, 1.0f);
+                                // Push clip for rounded card content.
+                                m->PushClipRect(cmin, cmax, true);
+                                const float pad = 18.0f * scale;
+                                const float banner_h = 190.0f * scale;
+                                const ImVec2 bmin(cmin.x, cmin.y);
+                                const ImVec2 bmax(cmax.x, cmin.y + banner_h);
+                                void* banner_srv = nullptr;
+                                int bw = 0, bh = 0;
+                                const bool has_banner =
+                                    browser_thumb_ready(item.image_url, banner_srv, bw, bh) && bw > 0 && bh > 0;
+                                if (has_banner)
                                 {
-                                    m->AddText(mf, csz, ImVec2(box_min.x + 14.0f * scale, cy2), prefix_col,
-                                               prefix.c_str());
-                                    if (rest && rest[0])
+                                    const float img_ar = static_cast<float>(bw) / static_cast<float>(bh);
+                                    const float box_ar = (bmax.x - bmin.x) / ImMax(1.0f, bmax.y - bmin.y);
+                                    ImVec2 uv0(0.0f, 0.0f), uv1(1.0f, 1.0f);
+                                    if (img_ar > box_ar)
                                     {
-                                        const float pw = mf->CalcTextSizeA(csz, FLT_MAX, 0.0f, prefix.c_str()).x;
-                                        m->AddText(mf, csz, ImVec2(box_min.x + 14.0f * scale + pw, cy2), kTextSecondary,
-                                                   rest);
+                                        const float u = (1.0f - box_ar / img_ar) * 0.5f;
+                                        uv0.x = u;
+                                        uv1.x = 1.0f - u;
                                     }
-                                    cy2 += lh;
-                                };
-                                code_line("-- " + item.title, "", kTextDim);
-                                code_line("local", " ok, err = pcall(function()", kAccentLight);
-                                code_line("    loadstring", "(game:HttpGet(\"https://api.scriptblox.com/...\"))()",
-                                          kAccentLight);
-                                code_line("end)", " if not ok then warn(err)", kAccentLight);
-                                ty = box_max.y + 16.0f * scale;
-                                // CTA: Execute script
-                                const float cta_h = 38.0f * scale;
-                                const ImVec2 cta_min(cmin.x + pad, ty);
-                                const ImVec2 cta_max(cmax.x - pad, ty + cta_h);
-                                SetCursorScreenPos(cta_min);
-                                if (InvisibleButton("##modal_exec", ImVec2(cta_max.x - cta_min.x, cta_h)))
+                                    else
+                                    {
+                                        const float vv = (1.0f - img_ar / box_ar) * 0.5f;
+                                        uv0.y = vv;
+                                        uv1.y = 1.0f - vv;
+                                    }
+                                    m->AddImageRounded(reinterpret_cast<ImTextureID>(banner_srv), bmin, bmax, uv0, uv1,
+                                                       IM_COL32_WHITE, round);
+                                }
+                                else
                                 {
-                                    if (item.source.empty())
+                                    m->AddRectFilledMultiColor(bmin, bmax, IM_COL32(58, 34, 120, 255),
+                                                               IM_COL32(96, 48, 156, 255), IM_COL32(42, 24, 80, 255),
+                                                               IM_COL32(30, 18, 54, 255));
+                                }
+                                // Fade banner into card bottom.
+                                m->AddRectFilledMultiColor(ImVec2(bmin.x, bmax.y - 70.0f * scale), bmax,
+                                                           IM_COL32(18, 19, 25, 0), IM_COL32(18, 19, 25, 0),
+                                                           IM_COL32(18, 19, 25, 255), IM_COL32(18, 19, 25, 255));
+                                // Views pill top-left
+                                {
+                                    char vbuf[48];
+                                    snprintf(vbuf, sizeof(vbuf), " %s ", browser_count_label(item.views).c_str());
+                                    const ImVec2 vs = blaze_reg_font()->CalcTextSizeA(13.0f * scale, FLT_MAX, 0.0f, vbuf);
+                                    const ImVec2 vmin(cmin.x + 14.0f * scale, cmin.y + 14.0f * scale);
+                                    m->AddRectFilled(vmin, ImVec2(vmin.x + vs.x + 34.0f * scale, vmin.y + 24.0f * scale),
+                                                     IM_COL32(0, 0, 0, 170), 8.0f * scale);
+                                    draw_solar_icon(m, ICON_EYE,
+                                                    ImVec2(vmin.x + 13.0f * scale, vmin.y + 12.0f * scale),
+                                                    14.0f * scale, IM_COL32(235, 235, 245, 255));
+                                    m->AddText(blaze_reg_font(), 13.0f * scale,
+                                               ImVec2(vmin.x + 24.0f * scale, vmin.y + 4.0f * scale),
+                                               IM_COL32(235, 235, 245, 255), browser_count_label(item.views).c_str());
+                                }
+                                // Close button top-right
+                                {
+                                    const float xb = 28.0f * scale;
+                                    const ImVec2 xp(cmax.x - 14.0f * scale - xb, cmin.y + 14.0f * scale);
+                                    SetCursorScreenPos(xp);
+                                    if (InvisibleButton("##modal_close", ImVec2(xb, xb)))
+                                        CloseCurrentPopup();
+                                    const bool xh = IsItemHovered();
+                                    m->AddRectFilled(xp, ImVec2(xp.x + xb, xp.y + xb),
+                                                     xh ? IM_COL32(70, 72, 88, 230) : IM_COL32(20, 20, 28, 180), 8.0f * scale);
+                                    draw_solar_icon(m, ICON_X, ImVec2(xp.x + xb * 0.5f, xp.y + xb * 0.5f), 14.0f * scale,
+                                                    IM_COL32(235, 235, 245, 255));
+                                }
+                                // Icon tile + title + subtitle
+                                const float icon_sz = 56.0f * scale;
+                                const ImVec2 ibox(cmin.x + pad, bmax.y - icon_sz * 0.55f);
+                                m->AddRectFilled(ImVec2(ibox.x - 2.0f * scale, ibox.y - 2.0f * scale),
+                                                 ImVec2(ibox.x + icon_sz + 2.0f * scale, ibox.y + icon_sz + 2.0f * scale),
+                                                 IM_COL32(18, 19, 25, 255), 12.0f * scale);
+                                if (has_banner)
+                                {
+                                    const float img_ar = static_cast<float>(bw) / static_cast<float>(bh);
+                                    ImVec2 uv0(0.0f, 0.0f), uv1(1.0f, 1.0f);
+                                    if (img_ar > 1.0f)
+                                    {
+                                        const float u = (1.0f - 1.0f / img_ar) * 0.5f;
+                                        uv0.x = u;
+                                        uv1.x = 1.0f - u;
+                                    }
+                                    else if (img_ar < 1.0f)
+                                    {
+                                        const float vv = (1.0f - img_ar) * 0.5f;
+                                        uv0.y = vv;
+                                        uv1.y = 1.0f - vv;
+                                    }
+                                    m->AddImageRounded(reinterpret_cast<ImTextureID>(banner_srv), ibox,
+                                                       ImVec2(ibox.x + icon_sz, ibox.y + icon_sz), uv0, uv1,
+                                                       IM_COL32_WHITE, 10.0f * scale);
+                                }
+                                else
+                                {
+                                    m->AddRectFilled(ibox, ImVec2(ibox.x + icon_sz, ibox.y + icon_sz),
+                                                     IM_COL32(56, 42, 110, 255), 10.0f * scale);
+                                    draw_solar_icon(m, ICON_SCRIPT,
+                                                    ImVec2(ibox.x + icon_sz * 0.5f, ibox.y + icon_sz * 0.5f),
+                                                    24.0f * scale, IM_COL32(235, 235, 245, 255));
+                                }
+                                float ty = ibox.y + 2.0f * scale;
+                                const float tx = ibox.x + icon_sz + 12.0f * scale;
+                                ImFont* bold = blaze_bold_font();
+                                m->PushClipRect(ImVec2(tx, ty), ImVec2(cmax.x - pad, ty + 22.0f * scale), true);
+                                m->AddText(bold, 16.0f * scale, ImVec2(tx, ty), IM_COL32(240, 241, 248, 255),
+                                           item.title.c_str());
+                                m->PopClipRect();
+                                ty += 22.0f * scale;
+                                const std::string sub = (item.game.empty() ? "" : item.game) +
+                                                        (item.author.empty() ? "" : (" \u00b7 " + item.author));
+                                m->PushClipRect(ImVec2(tx, ty), ImVec2(cmax.x - pad, ty + 18.0f * scale), true);
+                                m->AddText(blaze_reg_font(), 13.0f * scale, ImVec2(tx, ty),
+                                           IM_COL32(150, 154, 170, 255), sub.c_str());
+                                m->PopClipRect();
+                                ty = ibox.y + icon_sz + 14.0f * scale;
+                                // Execute pill + round action buttons
+                                const float exec_h = 40.0f * scale;
+                                const float round_btn = 38.0f * scale;
+                                const float exec_w = cw - pad * 2.0f - (round_btn + 8.0f * scale) * 3.0f;
+                                const ImVec2 exec_min(cmin.x + pad, ty);
+                                const ImVec2 exec_max(exec_min.x + exec_w, ty + exec_h);
+                                SetCursorScreenPos(exec_min);
+                                if (InvisibleButton("##modal_exec", ImVec2(exec_w, exec_h)))
+                                {
+                                    const std::string run_src =
+                                        !modal_source.empty() ? modal_source : item.source;
+                                    if (run_src.empty())
                                         queue_toast("Script browser", "Script source is empty");
                                     else
                                     {
-                                        execute_script(item.source);
+                                        execute_script(run_src);
                                         queue_toast("Scripts", "Script dispatched to current instance");
                                     }
                                     CloseCurrentPopup();
                                 }
                                 const bool exec_hov = IsItemHovered();
                                 const bool exec_held = IsItemActive();
-                                m->AddRectFilled(cta_min, cta_max,
-                                                 exec_held ? kAccentPressed : (exec_hov ? kAccentHover : kAccent),
-                                                 10.0f * scale);
-                                draw_solar_icon(
-                                    m, ICON_CHECK,
-                                    ImVec2(cta_min.x + 14.0f * scale + 8.0f * scale, cta_min.y + cta_h * 0.5f),
-                                    16.0f * scale, kOnAccent);
-                                m->AddText(ImVec2(cta_min.x + 14.0f * scale + 16.0f * scale + 10.0f * scale,
-                                                  cta_min.y + (cta_h - GetFontSize()) * 0.5f),
-                                           kOnAccent, "Execute script");
-                                draw_solar_icon(
-                                    m, ICON_PLAY,
-                                    ImVec2(cta_max.x - 14.0f * scale - 10.0f * scale, cta_min.y + cta_h * 0.5f),
-                                    20.0f * scale, with_alpha(kOnAccent, 0.8f));
-                                ty += cta_h + 14.0f * scale;
-                                // Secondary buttons row
-                                const float bw = (cta_max.x - cta_min.x - 10.0f * scale) * 0.5f;
-                                const float bh = 38.0f * scale;
-                                SetCursorScreenPos(ImVec2(cta_min.x, ty));
-                                if (blaze_btn("##modal_editor", "Open in editor", bh, scale, blaze_btn_kind::normal,
-                                              ICON_CODE) &&
-                                    true)
+                                m->AddRectFilled(exec_min, exec_max,
+                                                 exec_held ? IM_COL32(220, 220, 226, 255)
+                                                           : (exec_hov ? IM_COL32(255, 255, 255, 255)
+                                                                       : IM_COL32(238, 239, 244, 255)),
+                                                 exec_h * 0.5f);
+                                draw_solar_icon(m, ICON_PLAY,
+                                                ImVec2(exec_min.x + exec_w * 0.5f - 44.0f * scale,
+                                                       exec_min.y + exec_h * 0.5f),
+                                                15.0f * scale, IM_COL32(16, 17, 22, 255));
+                                m->AddText(bold, 14.5f * scale,
+                                           ImVec2(exec_min.x + exec_w * 0.5f - 26.0f * scale,
+                                                  exec_min.y + (exec_h - 18.0f * scale) * 0.5f),
+                                           IM_COL32(16, 17, 22, 255), "Execute");
+                                float bx = exec_max.x + 8.0f * scale;
+                                auto round_button = [&](const char* id, int icon, const char* tip, auto&& on_click)
                                 {
-                                    if (item.source.empty())
-                                        queue_toast("Script browser", "Script source is empty");
-                                    else
-                                    {
-                                        add_tab(browser_tab_name(item.title), item.source);
-                                        active_view = 0;
-                                    }
-                                    CloseCurrentPopup();
-                                }
-                                (void)bw;
-                                SetCursorScreenPos(
-                                    ImVec2(cta_min.x + (cta_max.x - cta_min.x) * 0.5f + 5.0f * scale, ty));
-                                if (blaze_btn("##modal_copy", "Copy source", bh, scale, blaze_btn_kind::normal,
-                                              ICON_COPY))
+                                    const ImVec2 bp(bx, ty);
+                                    SetCursorScreenPos(bp);
+                                    if (InvisibleButton(id, ImVec2(round_btn, round_btn)))
+                                        on_click();
+                                    const bool bh2 = IsItemHovered();
+                                    m->AddRectFilled(bp, ImVec2(bp.x + round_btn, bp.y + round_btn),
+                                                     bh2 ? IM_COL32(58, 60, 76, 255) : IM_COL32(32, 34, 44, 255),
+                                                     round_btn * 0.5f);
+                                    draw_solar_icon(m, icon,
+                                                    ImVec2(bp.x + round_btn * 0.5f, bp.y + round_btn * 0.5f),
+                                                    17.0f * scale, IM_COL32(220, 222, 232, 255));
+                                    if (bh2)
+                                        SetTooltip("%s", tip);
+                                    bx += round_btn + 8.0f * scale;
+                                };
+                                round_button("##modal_editor", ICON_CODE, "Open in editor",
+                                             [&]()
+                                             {
+                                                 const std::string open_src =
+                                                     !modal_source.empty() ? modal_source : item.source;
+                                                 if (open_src.empty())
+                                                     queue_toast("Script browser", "Script source is empty");
+                                                 else
+                                                 {
+                                                     add_tab(browser_tab_name(item.title), open_src);
+                                                     active_view = 0;
+                                                 }
+                                                 CloseCurrentPopup();
+                                             });
+                                round_button("##modal_copy", ICON_COPY, "Copy source",
+                                             [&]()
+                                             {
+                                                 const std::string copy_src =
+                                                     !modal_source.empty() ? modal_source : item.source;
+                                                 if (copy_src.empty())
+                                                     queue_toast("Script browser", "Script source is empty");
+                                                 else
+                                                 {
+                                                     SetClipboardText(copy_src.c_str());
+                                                     queue_toast("Clipboard", "Script source copied");
+                                                 }
+                                             });
+                                round_button("##modal_link", ICON_EXPORT, "Open provider page",
+                                             [&]()
+                                             {
+                                                 std::string url = item.source_url;
+                                                 if (item.provider == "ScriptBlox" && !item.slug.empty())
+                                                     url = "https://scriptblox.com/script/" + item.slug;
+                                                 if (!url.empty())
+                                                 {
+                                                     wchar_t wurl[1024]{};
+                                                     if (MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, wurl,
+                                                                             1024) > 0)
+                                                         ShellExecuteW(nullptr, L"open", wurl, nullptr, nullptr,
+                                                                       SW_SHOWNORMAL);
+                                                 }
+                                             });
+                                ty += exec_h + 14.0f * scale;
+                                // Stats row
                                 {
-                                    if (item.source.empty())
-                                        queue_toast("Script browser", "Script source is empty");
-                                    else
-                                    {
-                                        SetClipboardText(item.source.c_str());
-                                        queue_toast("Clipboard", "Script source copied");
-                                    }
-                                    CloseCurrentPopup();
+                                    ImFont* rf = blaze_reg_font();
+                                    const float ssz = 13.0f * scale;
+                                    float sx = cmin.x + pad;
+                                    char lbuf[32];
+                                    snprintf(lbuf, sizeof(lbuf), "%d", item.likes);
+                                    m->AddRectFilled(ImVec2(sx, ty), ImVec2(sx + 58.0f * scale, ty + 26.0f * scale),
+                                                     IM_COL32(28, 30, 40, 255), 13.0f * scale);
+                                    m->AddText(rf, ssz, ImVec2(sx + 10.0f * scale, ty + 5.0f * scale),
+                                               IM_COL32(190, 194, 210, 255), lbuf);
+                                    m->AddText(rf, ssz, ImVec2(sx + 36.0f * scale, ty + 5.0f * scale),
+                                               IM_COL32(140, 144, 160, 255), "likes");
+                                    sx += 66.0f * scale;
+                                    const std::string prov =
+                                        item.provider.empty() ? "ScriptBlox" : item.provider;
+                                    const ImVec2 ps = bold->CalcTextSizeA(ssz, FLT_MAX, 0.0f, prov.c_str());
+                                    const float pw = ps.x + 20.0f * scale;
+                                    m->AddRectFilled(ImVec2(sx, ty), ImVec2(sx + pw, ty + 26.0f * scale),
+                                                     IM_COL32(58, 30, 38, 255), 13.0f * scale);
+                                    m->AddText(bold, ssz, ImVec2(sx + 10.0f * scale, ty + 5.0f * scale),
+                                               IM_COL32(245, 110, 120, 255), prov.c_str());
                                 }
-                                // Close button (top right)
-                                const float xb = 26.0f * scale;
-                                const ImVec2 xp(cmax.x - 16.0f * scale - xb, cmin.y + 16.0f * scale);
-                                SetCursorScreenPos(xp);
-                                if (InvisibleButton("##modal_close", ImVec2(xb, xb)))
-                                    CloseCurrentPopup();
-                                const bool xh = IsItemHovered();
-                                if (xh)
-                                    m->AddRectFilled(xp, ImVec2(xp.x + xb, xp.y + xb), kRaisedBg, 7.0f * scale);
-                                draw_solar_icon(m, ICON_X, ImVec2(xp.x + xb * 0.5f, xp.y + xb * 0.5f), 14.0f * scale,
-                                                xh ? kTextPrimary : kTextMuted);
+                                ty += 26.0f * scale + 16.0f * scale;
+                                // Description
+                                ImFont* rf = blaze_reg_font();
+                                m->AddText(bold, 12.5f * scale, ImVec2(cmin.x + pad, ty),
+                                           IM_COL32(150, 154, 170, 255), "DESCRIPTION");
+                                ty += 20.0f * scale;
+                                std::string desc = item.description;
+                                if (desc.empty())
+                                    desc = item.game.empty() ? (item.author.empty() ? "No description." : "by " + item.author)
+                                                             : item.game;
+                                const float desc_max = cw - pad * 2.0f;
+                                m->PushClipRect(ImVec2(cmin.x + pad, ty), ImVec2(cmax.x - pad, ty + 62.0f * scale), true);
+                                m->AddText(rf, 13.0f * scale, ImVec2(cmin.x + pad, ty), IM_COL32(205, 208, 222, 255),
+                                           desc.c_str(), nullptr, desc_max);
+                                m->PopClipRect();
+                                ty += 66.0f * scale;
+                                // Script Preview card
+                                const float prev_h = (cmax.y - pad) - ty;
+                                const ImVec2 pmin(cmin.x + pad, ty);
+                                const ImVec2 pmax(cmax.x - pad, cmax.y - pad);
+                                m->AddRectFilled(pmin, pmax, IM_COL32(13, 14, 19, 255), 12.0f * scale);
+                                m->AddRect(pmin, pmax, IM_COL32(255, 255, 255, 14), 12.0f * scale, 0, 1.0f);
+                                const float head_h = 44.0f * scale;
+                                draw_solar_icon(m, ICON_CODE, ImVec2(pmin.x + 18.0f * scale, pmin.y + 17.0f * scale),
+                                                16.0f * scale, IM_COL32(200, 204, 220, 255));
+                                m->AddText(bold, 14.0f * scale, ImVec2(pmin.x + 32.0f * scale, pmin.y + 8.0f * scale),
+                                           IM_COL32(235, 236, 244, 255), "Script Preview");
+                                int line_count = 0;
+                                for (char ch : modal_source)
+                                    if (ch == '\n')
+                                        ++line_count;
+                                if (!modal_source.empty())
+                                    ++line_count;
+                                std::string line_label = modal_loading
+                                                             ? "loading..."
+                                                             : (std::to_string(line_count) + " lines");
+                                m->AddText(rf, 12.0f * scale, ImVec2(pmin.x + 32.0f * scale, pmin.y + 25.0f * scale),
+                                           IM_COL32(130, 134, 150, 255), line_label.c_str());
+                                // Copy button
+                                {
+                                    const ImVec2 cbtn(pmax.x - 138.0f * scale, pmin.y + 10.0f * scale);
+                                    SetCursorScreenPos(cbtn);
+                                    if (InvisibleButton("##preview_copy", ImVec2(62.0f * scale, 24.0f * scale)))
+                                    {
+                                        const std::string cs = !modal_source.empty() ? modal_source : item.source;
+                                        if (!cs.empty())
+                                        {
+                                            SetClipboardText(cs.c_str());
+                                            queue_toast("Clipboard", "Script source copied");
+                                        }
+                                    }
+                                    const bool ch2 = IsItemHovered();
+                                    draw_solar_icon(m, ICON_COPY,
+                                                    ImVec2(cbtn.x + 8.0f * scale, cbtn.y + 12.0f * scale),
+                                                    13.0f * scale,
+                                                    ch2 ? IM_COL32(240, 241, 248, 255) : IM_COL32(150, 154, 170, 255));
+                                    m->AddText(rf, 12.5f * scale, ImVec2(cbtn.x + 20.0f * scale, cbtn.y + 4.0f * scale),
+                                               ch2 ? IM_COL32(240, 241, 248, 255) : IM_COL32(150, 154, 170, 255),
+                                               "Copy");
+                                    const ImVec2 ebtn(pmax.x - 76.0f * scale, pmin.y + 10.0f * scale);
+                                    SetCursorScreenPos(ebtn);
+                                    if (InvisibleButton("##preview_expand", ImVec2(68.0f * scale, 24.0f * scale)))
+                                    {
+                                        const std::string os = !modal_source.empty() ? modal_source : item.source;
+                                        if (!os.empty())
+                                        {
+                                            add_tab(browser_tab_name(item.title), os);
+                                            active_view = 0;
+                                            CloseCurrentPopup();
+                                        }
+                                    }
+                                    const bool eh2 = IsItemHovered();
+                                    draw_solar_icon(m, ICON_EXPORT,
+                                                    ImVec2(ebtn.x + 8.0f * scale, ebtn.y + 12.0f * scale),
+                                                    13.0f * scale,
+                                                    eh2 ? IM_COL32(240, 241, 248, 255) : IM_COL32(150, 154, 170, 255));
+                                    m->AddText(bold, 12.5f * scale, ImVec2(ebtn.x + 20.0f * scale, ebtn.y + 4.0f * scale),
+                                               eh2 ? IM_COL32(240, 241, 248, 255) : IM_COL32(150, 154, 170, 255),
+                                               "Expand");
+                                }
+                                m->AddLine(ImVec2(pmin.x, pmin.y + head_h), ImVec2(pmax.x, pmin.y + head_h),
+                                           IM_COL32(255, 255, 255, 12), 1.0f);
+                                // Code preview
+                                const float code_top = pmin.y + head_h + 8.0f * scale;
+                                const float code_bottom = pmax.y - 8.0f * scale;
+                                if (code_bottom > code_top + 10.0f * scale)
+                                {
+                                    ImFont* mf = blaze_mono_font();
+                                    const float csz = 12.5f * scale;
+                                    const float lh = 17.0f * scale;
+                                    m->PushClipRect(ImVec2(pmin.x + 4.0f * scale, code_top),
+                                                    ImVec2(pmax.x - 4.0f * scale, code_bottom), true);
+                                    if (modal_source.empty() && item.image_url.empty())
+                                    {
+                                        bool wrote = false;
+                                        if (!modal_source.empty())
+                                            wrote = true;
+                                        (void)wrote;
+                                    }
+                                    std::string code = modal_source;
+                                    if (code.empty())
+                                        code = item.source.empty()
+                                                   ? ("-- " + item.title + "\n-- loading source...")
+                                                   : item.source;
+                                    int line = 0;
+                                    size_t pos = 0;
+                                    while (pos <= code.size() && line < 12)
+                                    {
+                                        size_t nl = code.find('\n', pos);
+                                        std::string text = code.substr(pos, nl == std::string::npos ? std::string::npos
+                                                                                                     : nl - pos);
+                                        while (!text.empty() && text.back() == '\r')
+                                            text.pop_back();
+                                        char num[8];
+                                        snprintf(num, sizeof(num), "%3d", line + 1);
+                                        m->AddText(mf, csz, ImVec2(pmin.x + 14.0f * scale, code_top + line * lh + 2.0f * scale),
+                                                   IM_COL32(88, 92, 108, 255), num);
+                                        m->AddText(mf, csz, ImVec2(pmin.x + 44.0f * scale, code_top + line * lh + 2.0f * scale),
+                                                   IM_COL32(155, 220, 160, 255), text.c_str());
+                                        if (nl == std::string::npos)
+                                            break;
+                                        pos = nl + 1;
+                                        ++line;
+                                    }
+                                    m->PopClipRect();
+                                }
+                                m->PopClipRect();
                             }
                             EndPopup();
                         }
