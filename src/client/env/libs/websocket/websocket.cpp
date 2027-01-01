@@ -169,16 +169,21 @@ void release_handles(const std::shared_ptr<connection>& state)
 
 void release(const std::shared_ptr<connection>& state)
 {
-    const bool hadReader = state->reader.joinable();
+    bool hadReader = false;
+    {
+        std::lock_guard<std::mutex> guard(state->lock);
+        hadReader = state->reader.joinable();
+        if (hadReader)
+            state->reader.detach();
+    }
     state->stopping = true;
     shut(state);
 
     if (hadReader)
     {
-        // The reader still owns its HINTERNET snapshot; detach and let pump()
-        // close the handles after its receive wakes up and exits. Closing them
-        // here would race with WinHttpWebSocketReceive in the reader thread.
-        state->reader.detach();
+        // The reader still owns its HINTERNET snapshot; it closes the
+        // handles after its receive wakes up and exits. Closing them here
+        // would race with WinHttpWebSocketReceive in the reader thread.
         return;
     }
     // No reader was started (failed connect path): close handles now.
@@ -256,6 +261,16 @@ void pump(std::shared_ptr<connection> state)
 
     state->closed = true;
     release_handles(state);
+
+    // The reader thread owns its std::thread object only until it ends.
+    // A joinable std::thread destroyed with the connection aborts the
+    // process (0xC0000409); detach it here so shutdown()/release() can
+    // still detach safely when they get there first.
+    {
+        std::lock_guard<std::mutex> guard(state->lock);
+        if (state->reader.joinable() && state->reader.get_id() == std::this_thread::get_id())
+            state->reader.detach();
+    }
 }
 
 std::shared_ptr<connection> find(std::uint64_t id)

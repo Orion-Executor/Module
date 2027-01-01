@@ -488,9 +488,11 @@ const uint32_t OwnerConnScanLimit = 0x1200;
 
 namespace Signal
 {
-const uintptr_t FunctionSlotVftable = REBASE(0x7564FD0);
-const uintptr_t FunctionSlotAlternateVftable = REBASE(0x7564E50);
-const uintptr_t WaitSlotVftable = REBASE(0x7564D30);
+// Measured live on 0.751.0.7511608: wrapper vftables sit +0x20D0 above the
+// previous build's values (generic slot wrapper and wait slot wrapper).
+const uintptr_t FunctionSlotVftable = REBASE(0x75670A0);
+const uintptr_t FunctionSlotAlternateVftable = REBASE(0x7566F20);
+const uintptr_t WaitSlotVftable = REBASE(0x7566E00);
 } // namespace Signal
 
 namespace SharedString

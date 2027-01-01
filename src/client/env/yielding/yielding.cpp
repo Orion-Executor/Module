@@ -121,12 +121,10 @@ void Yielding::RunYield()
             lua_gc(Shared::ExploitThread, LUA_GCSTEP, 64);
         }
     }
-    std::queue<std::function<void()>> batch;
     {
         std::lock_guard<std::mutex> lock(Shared::YieldQueueMutex);
         if (Shared::YieldQueue.empty())
             return;
-        batch.swap(Shared::YieldQueue);
     }
 
     struct BatchGuard
@@ -141,10 +139,25 @@ void Yielding::RunYield()
         }
     } batchGuard;
 
-    while (!batch.empty())
+    // Draining the whole queue in one step lets a flood of actor comm fires
+    // (each one builds Lua tables and defers Signal.Fire) stall the step thread
+    // for seconds. Cap the time spent per call; remaining work stays queued for
+    // the next step (FIFO order preserved).
+    constexpr ULONGLONG kDrainBudgetMs = 4;
+    const ULONGLONG drainStart = GetTickCount64();
+    for (;;)
     {
-        SehInvoke(batch.front());
-        batch.pop();
+        std::function<void()> work;
+        {
+            std::lock_guard<std::mutex> lock(Shared::YieldQueueMutex);
+            if (Shared::YieldQueue.empty())
+                break;
+            work = std::move(Shared::YieldQueue.front());
+            Shared::YieldQueue.pop();
+        }
+        SehInvoke(work);
+        if (GetTickCount64() - drainStart >= kDrainBudgetMs)
+            break;
     }
 }
 

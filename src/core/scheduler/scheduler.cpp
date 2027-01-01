@@ -572,6 +572,14 @@ static std::atomic<DWORD> g_StepThreadId{0};
 static std::atomic<const char*> g_StepPhase{"idle"};
 static std::atomic<bool> g_InStepHook{false};
 static std::atomic<bool> g_WatchdogStarted{false};
+static std::atomic<uint64_t> g_DbgStepCalls{0};
+static std::atomic<uint64_t> g_DbgStepSumMs{0};
+static std::atomic<uint64_t> g_DbgStepMaxMs{0};
+static std::atomic<uint64_t> g_DbgStepSlowLogs{0};
+static std::atomic<uint64_t> g_DbgStepWinStart{0};
+static std::atomic<uint64_t> g_DbgStepWinCalls{0};
+static std::atomic<uint64_t> g_DbgStepWinMs{0};
+static std::atomic<uint64_t> g_DbgStepWinMax{0};
 
 static void DescribeAddress(uintptr_t addr, char* out, size_t outSize)
 {
@@ -1259,36 +1267,6 @@ static void FinishResetToWaiting()
     Shared::CurrentTeleportState.store(Shared::TeleportState::Waiting, std::memory_order_release);
 }
 
-static bool ProbeDataModelIsLoaded(lua_State* mainThread)
-{
-    if (!mainThread || !CheckMemory(reinterpret_cast<uintptr_t>(mainThread)))
-        return false;
-
-    bool loaded = false;
-    const int savedTop = lua_gettop(mainThread);
-    lua_State* probe = lua_newthread(mainThread);
-    if (!probe)
-    {
-        lua_settop(mainThread, savedTop);
-        return false;
-    }
-    luaL_sandboxthread(probe);
-    task_scheduler::SetThreadCapabilities(probe, 8, MaxCapabilities);
-    lua_getglobal(probe, "game");
-    if (lua_isuserdata(probe, -1))
-    {
-        lua_getfield(probe, -1, "IsLoaded");
-        if (lua_isfunction(probe, -1))
-        {
-            lua_pushvalue(probe, -2);
-            if (lua_pcall(probe, 1, 1, 0) == LUA_OK)
-                loaded = lua_toboolean(probe, -1) != 0;
-        }
-    }
-    lua_settop(mainThread, savedTop);
-    return loaded;
-}
-
 static bool InitializeGameImpl()
 {
     if (Shared::IsInitializedOnGame.load(std::memory_order_acquire))
@@ -1327,20 +1305,24 @@ static bool InitializeGameImpl()
         return false;
     }
 
+    InitializationPhase = "sync Luau flags";
+    Health::SetPhase("sync Luau flags");
+    SyncClientLuauFlags();
+
+    // Gate on the native PlaceId field instead of calling game:IsLoaded() from
+    // a module-created Lua thread: re-entering the client's Lua C functions on a
+    // probe thread before/around env init corrupted client state (boot and
+    // mid-run AVs). IsGameLoaded is the same check stepHook uses.
     constexpr uint64_t kGameLoadedWaitCapMs = 10000;
     const uint64_t loadingStarted = g_LoadingStartTickMs.load(std::memory_order_acquire);
     const uint64_t elapsedLoadingMs = loadingStarted ? (GetTickCount64() - loadingStarted) : kGameLoadedWaitCapMs;
-    if (elapsedLoadingMs < kGameLoadedWaitCapMs && !ProbeDataModelIsLoaded(MainThread))
+    if (elapsedLoadingMs < kGameLoadedWaitCapMs && !IsGameLoaded(Shared::LastDataModel))
     {
         Health::SetPhase("waiting game:IsLoaded()");
         return false;
     }
 
     Shared::StoreRobloxState(MainThread);
-
-    InitializationPhase = "sync Luau flags";
-    Health::SetPhase("sync Luau flags");
-    SyncClientLuauFlags();
 
     InitializationPhase = "lua_newthread";
     Health::SetPhase("lua_newthread");
@@ -1517,7 +1499,50 @@ static uintptr_t stepHook(uintptr_t Job, uintptr_t Stats)
 
     g_StepPhase.store("OriginalStepFunction", std::memory_order_release);
     g_InStepHook.store(false, std::memory_order_release);
+    const uint64_t dbgOrigStart = GetTickCount64();
     const uintptr_t res = origStep(Job, Stats);
+    const uint64_t dbgOrigDur = GetTickCount64() - dbgOrigStart;
+    g_DbgStepCalls.fetch_add(1, std::memory_order_relaxed);
+    g_DbgStepSumMs.fetch_add(dbgOrigDur, std::memory_order_relaxed);
+    {
+        uint64_t curMax = g_DbgStepMaxMs.load(std::memory_order_relaxed);
+        while (dbgOrigDur > curMax && !g_DbgStepMaxMs.compare_exchange_weak(curMax, dbgOrigDur, std::memory_order_relaxed))
+        {
+        }
+    }
+    if (dbgOrigDur >= 500 && g_DbgStepSlowLogs.fetch_add(1, std::memory_order_relaxed) < 60)
+    {
+        LOGF("StepDbg", "slow origStep dur=%llums calls=%llu", static_cast<unsigned long long>(dbgOrigDur),
+             static_cast<unsigned long long>(g_DbgStepCalls.load(std::memory_order_relaxed)));
+    }
+    g_DbgStepWinCalls.fetch_add(1, std::memory_order_relaxed);
+    g_DbgStepWinMs.fetch_add(dbgOrigDur, std::memory_order_relaxed);
+    {
+        uint64_t curMax = g_DbgStepWinMax.load(std::memory_order_relaxed);
+        while (dbgOrigDur > curMax && !g_DbgStepWinMax.compare_exchange_weak(curMax, dbgOrigDur, std::memory_order_relaxed))
+        {
+        }
+    }
+    {
+        const uint64_t nowMs = GetTickCount64();
+        uint64_t winStart = g_DbgStepWinStart.load(std::memory_order_relaxed);
+        if (winStart == 0)
+        {
+            g_DbgStepWinStart.store(nowMs, std::memory_order_relaxed);
+        }
+        else if (nowMs - winStart >= 2000)
+        {
+            const uint64_t calls = g_DbgStepWinCalls.exchange(0, std::memory_order_relaxed);
+            const uint64_t ms = g_DbgStepWinMs.exchange(0, std::memory_order_relaxed);
+            const uint64_t maxMs = g_DbgStepWinMax.exchange(0, std::memory_order_relaxed);
+            g_DbgStepWinStart.store(nowMs, std::memory_order_relaxed);
+            LOGF("StepDbg", "stats win_ms=%llu calls=%llu orig_ms=%llu max_ms=%llu total_calls=%llu total_ms=%llu",
+                 static_cast<unsigned long long>(nowMs - winStart), static_cast<unsigned long long>(calls),
+                 static_cast<unsigned long long>(ms), static_cast<unsigned long long>(maxMs),
+                 static_cast<unsigned long long>(g_DbgStepCalls.load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(g_DbgStepSumMs.load(std::memory_order_relaxed)));
+        }
+    }
     g_LastStepTickMs.store(GetTickCount64(), std::memory_order_release);
     g_StepPhase.store("between_steps", std::memory_order_release);
     return res;

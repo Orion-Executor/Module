@@ -309,6 +309,42 @@ static const std::unordered_set<std::string, AsciiLowerHash, AsciiLowerEqual> bl
     return out;
 }();
 
+struct BlockedKeyFastFilter
+{
+    uint64_t firstCharLenMask[256]{};
+
+    BlockedKeyFastFilter()
+    {
+        auto addName = [&](const char* s)
+        {
+            if (!s || !s[0])
+                return;
+            unsigned char c = static_cast<unsigned char>(s[0]);
+            if (c >= 'A' && c <= 'Z')
+                c = static_cast<unsigned char>(c - 'A' + 'a');
+            const size_t len = std::strlen(s);
+            const unsigned bit = static_cast<unsigned>(len < 64 ? len : 63);
+            firstCharLenMask[c] |= (1ULL << bit);
+        };
+        for (const char* name : blocked_func_names)
+            addName(name);
+        for (const char* name : blocked_service_names)
+            addName(name);
+    }
+
+    __forceinline bool mayMatch(std::string_view key) const noexcept
+    {
+        if (key.empty())
+            return false;
+        unsigned char c = static_cast<unsigned char>(key[0]);
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<unsigned char>(c - 'A' + 'a');
+        const unsigned bit = static_cast<unsigned>(key.size() < 64 ? key.size() : 63);
+        return (firstCharLenMask[c] & (1ULL << bit)) != 0;
+    }
+};
+static const BlockedKeyFastFilter g_blockedKeyFilter;
+
 namespace
 {
 constexpr int kBlockListSchemaVersion = 4;
@@ -659,7 +695,7 @@ bool IsBlockedService(std::string_view name)
 
 void EnforceBlockList(lua_State* L, int targetIdx, std::string_view key)
 {
-    if (key.empty() || !L)
+    if (!g_blockedKeyFilter.mayMatch(key) || !L)
         return;
     char lowerBuffer[128];
     std::string overflow;
@@ -722,21 +758,45 @@ Status GetStatus()
 }
 } // namespace BlockList
 
-static inline std::string_view sanitize_key_view(const char* str, size_t len, std::string& scratch)
+struct KeyScratch
+{
+    char inlineBuf[128];
+    char* heapBuf = nullptr;
+    ~KeyScratch() noexcept
+    {
+        delete[] heapBuf;
+    }
+};
+
+static std::string_view sanitize_key_slow(const char* str, size_t len, KeyScratch& scratch)
+{
+    char* out = scratch.inlineBuf;
+    if (len >= sizeof(scratch.inlineBuf))
+    {
+        scratch.heapBuf = new char[len + 1];
+        out = scratch.heapBuf;
+    }
+    size_t w = 0;
+    for (size_t i = 0; i < len; ++i)
+    {
+        const char ch = str[i];
+        if (ch != '\0' && ch != '\1')
+            out[w++] = ch;
+    }
+    out[w] = '\0';
+    return std::string_view(out, w);
+}
+
+static __forceinline std::string_view sanitize_key_view(const char* str, size_t len, KeyScratch& scratch)
 {
     if (!str || len == 0)
         return {};
-    if (!std::memchr(str, '\0', len) && !std::memchr(str, '\1', len))
-        return std::string_view(str, len);
-
-    scratch.clear();
-    scratch.reserve(len);
-    for (size_t i = 0; i < len; i++)
+    for (size_t i = 0; i < len; ++i)
     {
-        if (str[i] != '\0' && str[i] != '\1')
-            scratch += str[i];
+        if (static_cast<unsigned char>(str[i]) <= 1) [[unlikely]]
+            return sanitize_key_slow(str, len, scratch);
     }
-    return scratch;
+    return std::string_view(str, len);
 }
 
 static inline bool has_hooked_c_closure()
@@ -805,6 +865,9 @@ static bool is_executor_state(lua_State* L)
 
     if (Oth::g_trampolineGameThread.load(std::memory_order_acquire) > 0)
         return false;
+
+    if (Oth::g_activeHookThreadCount.load(std::memory_order_acquire) > 0 && Oth::GetOriginalThread(L) != nullptr)
+        return true;
 
     lua_State* const exploitThread = Shared::LoadExploitThread();
     if (exploitThread && L == exploitThread)
@@ -1304,7 +1367,7 @@ static int GuardedServiceLookup(lua_State* L)
     {
         size_t len = 0;
         const char* str = lua_tolstring(L, 2, &len);
-        std::string scratch;
+        KeyScratch scratch;
         const std::string_view name = str ? sanitize_key_view(str, len, scratch) : std::string_view{};
         if (IsBlockedService(name))
         {
@@ -1344,19 +1407,19 @@ int index_hook(lua_State* L)
                 lua_pushnil(L);
                 return 1;
             }
-            if (lua_isfunction(L, -1) && lua_isstring(L, 2))
+            if (lua_type(L, -1) == LUA_TFUNCTION && lua_type(L, 2) == LUA_TSTRING && lua_objlen(L, 2) == 12)
             {
                 const char* keyStr = lua_tostring(L, 2);
-                if (keyStr && std::strcmp(keyStr, ("PreloadAsync")) == 0)
+                if (keyStr && std::memcmp(keyStr, ("PreloadAsync"), 12) == 0)
                     EnsurePreloadAsyncHooked(clvalue(luaA_toobject(L, -1)));
             }
         }
         return res;
     }
 
-    std::string scratch;
+    KeyScratch scratch;
     std::string_view key;
-    if (lua_isstring(L, 2))
+    if (lua_type(L, 2) == LUA_TSTRING || lua_isstring(L, 2))
     {
         size_t len = 0;
         const char* str = lua_tolstring(L, 2, &len);
@@ -1369,43 +1432,64 @@ int index_hook(lua_State* L)
 
     EnforceBlockList(L, 1, key);
 
-    if (push_executor_method(L, key))
-        return 1;
-    else if (key == "BindToRenderStep")
+    if (key.size() >= 7)
     {
-        int res = original_index(L);
-        if (res == 1 && lua_isfunction(L, -1))
+        const char c0 = key[0];
+        if (c0 == 'H' || c0 == 'G')
         {
-            lua_pushcclosure(L, BindToRenderStep_Wrapper, "BindToRenderStep", 1);
-            return 1;
+            if (push_executor_method(L, key))
+                return 1;
+            if (key == "GetService" || key == "FindService")
+            {
+                const int n = original_index(L);
+                if (n == 1 && lua_isfunction(L, -1))
+                {
+                    lua_pushcclosure(L, GuardedServiceLookup, "GetService", 1);
+                    return 1;
+                }
+                return n;
+            }
         }
-        return res;
-    }
-    else if (key == "UnbindFromRenderStep")
-    {
-        int res = original_index(L);
-        if (res == 1 && lua_isfunction(L, -1))
+        else if (c0 == 'F' && key == "FindService")
         {
-            lua_pushcclosure(L, UnbindFromRenderStep_Wrapper, "UnbindFromRenderStep", 1);
-            return 1;
+            const int n = original_index(L);
+            if (n == 1 && lua_isfunction(L, -1))
+            {
+                lua_pushcclosure(L, GuardedServiceLookup, "GetService", 1);
+                return 1;
+            }
+            return n;
         }
-        return res;
+        else if (c0 == 'B' && key == "BindToRenderStep")
+        {
+            int res = original_index(L);
+            if (res == 1 && lua_isfunction(L, -1))
+            {
+                lua_pushcclosure(L, BindToRenderStep_Wrapper, "BindToRenderStep", 1);
+                return 1;
+            }
+            return res;
+        }
+        else if (c0 == 'U' && key == "UnbindFromRenderStep")
+        {
+            int res = original_index(L);
+            if (res == 1 && lua_isfunction(L, -1))
+            {
+                lua_pushcclosure(L, UnbindFromRenderStep_Wrapper, "UnbindFromRenderStep", 1);
+                return 1;
+            }
+            return res;
+        }
     }
 
-    const char* keyCStr = scratch.empty() ? key.data() : scratch.c_str();
-    if (key == "GetService" || key == "FindService")
+    if (Reflection::HasScriptableOverrides.load(std::memory_order_acquire))
     {
-        const int n = original_index(L);
-        if (n == 1 && lua_isfunction(L, -1))
-        {
-            lua_pushcclosure(L, GuardedServiceLookup, "GetService", 1);
+        const char* keyCStr = key.data();
+        if (Reflection::try_push_overridden_property(L, 1, keyCStr))
             return 1;
-        }
-        return n;
+        Reflection::ScopedScriptable scopedScriptable(L, 1, keyCStr);
+        return original_index(L);
     }
-    if (Reflection::try_push_overridden_property(L, 1, keyCStr))
-        return 1;
-    Reflection::ScopedScriptable scopedScriptable(L, 1, keyCStr);
     return original_index(L);
 }
 
@@ -1415,22 +1499,33 @@ int newindex_hook(lua_State* L)
         !Shared::IsInitializedOnGame.load(std::memory_order_acquire) || !Shared::LoadRobloxState())
         return original_newindex(L);
 
+    if (!is_executor_state(L) || !lua_isstring(L, 2))
+        return original_newindex(L);
+
     sync_executor_tls_capabilities(L);
 
-    if (!is_executor_state(L) || !lua_isstring(L, 2))
+    const int valType = lua_type(L, 3);
+    const bool trackCallback = (valType == LUA_TFUNCTION);
+    const bool clearCallback = (valType == LUA_TNIL) && Reflection::HasTrackedCallbacks.load(std::memory_order_acquire);
+    const bool checkScriptable = Reflection::HasScriptableOverrides.load(std::memory_order_acquire);
+    if (!trackCallback && !clearCallback && !checkScriptable)
         return original_newindex(L);
 
     size_t len = 0;
     const char* str = lua_tolstring(L, 2, &len);
-    std::string scratch;
+    KeyScratch scratch;
     std::string_view key = str ? sanitize_key_view(str, len, scratch) : std::string_view{};
-    if (lua_isfunction(L, 3))
+    if (trackCallback)
         Reflection::TrackCallbackValue(L, 1, 2, 3);
-    else if (lua_isnil(L, 3))
+    else if (clearCallback)
         Reflection::ClearTrackedCallback(L, 1, 2);
 
-    const char* keyCStr = scratch.empty() ? (key.empty() ? "" : key.data()) : scratch.c_str();
-    Reflection::ScopedScriptable scopedScriptable(L, 1, keyCStr);
+    if (checkScriptable)
+    {
+        const char* keyCStr = key.empty() ? "" : key.data();
+        Reflection::ScopedScriptable scopedScriptable(L, 1, keyCStr);
+        return original_newindex(L);
+    }
     return original_newindex(L);
 }
 
@@ -1488,7 +1583,7 @@ int namecall_hook(lua_State* L)
     if (executorState)
         sync_executor_tls_capabilities(L);
 
-    std::string scratch;
+    KeyScratch scratch;
     std::string_view key;
     if (L->namecall)
     {
@@ -1505,21 +1600,26 @@ int namecall_hook(lua_State* L)
         EnforceBlockList(L, 1, key);
 
     // Track RenderStep bindings from every state, including game scripts.
-    if (key == "BindToRenderStep")
+    const size_t keyLen = key.size();
+    if (keyLen >= 4)
     {
-        Signals::RecordRenderStepBinding(L);
-        return RecordNamecallResult(L, entryNargs, original_namecall(L));
+        const char c0 = key[0];
+        if (c0 == 'B' && key == "BindToRenderStep")
+        {
+            Signals::RecordRenderStepBinding(L);
+            return RecordNamecallResult(L, entryNargs, original_namecall(L));
+        }
+        if (c0 == 'U' && key == "UnbindFromRenderStep")
+        {
+            Signals::ForgetRenderStepBindingByArg(L);
+            return RecordNamecallResult(L, entryNargs, original_namecall(L));
+        }
+        if ((c0 == 'F' || c0 == 'I' || c0 == 'f' || c0 == 'i') && RemoteSpy::IsEnabled() &&
+            (key == "FireServer" || key == "InvokeServer" || key == "Fire" || key == "Invoke" || key == "fireServer" ||
+             key == "invokeServer" || key == "fire" || key == "invoke") &&
+            lua_isuserdata(L, 1) && SafeHandleOutgoingCall(L, 1, key, 2, entryNargs))
+            return 0;
     }
-    if (key == "UnbindFromRenderStep")
-    {
-        Signals::ForgetRenderStepBindingByArg(L);
-        return RecordNamecallResult(L, entryNargs, original_namecall(L));
-    }
-    if (RemoteSpy::IsEnabled() &&
-        (key == "FireServer" || key == "InvokeServer" || key == "Fire" || key == "Invoke" || key == "fireServer" ||
-         key == "invokeServer" || key == "fire" || key == "invoke") &&
-        lua_isuserdata(L, 1) && SafeHandleOutgoingCall(L, 1, key, 2, entryNargs))
-        return 0;
 
     if (!executorState && !has_hooked_c_closure() && Shared::HiddenGuiPtr.load(std::memory_order_acquire) == 0)
         return RecordNamecallResult(L, entryNargs, original_namecall(L));
@@ -1573,15 +1673,16 @@ int namecall_hook(lua_State* L)
     if (!executorState && !has_hooked_c_closure())
         return RecordNamecallResult(L, entryNargs, original_namecall(L));
 
-    if (executorState)
+    if (executorState && keyLen >= 7)
     {
-        if (key == "GetService" || key == "FindService")
+        const char c0 = key[0];
+        if ((c0 == 'G' && key == "GetService") || (c0 == 'F' && key == "FindService"))
         {
             if (lua_isstring(L, 2))
             {
                 size_t serviceLen = 0;
                 const char* serviceName = lua_tolstring(L, 2, &serviceLen);
-                std::string serviceScratch;
+                KeyScratch serviceScratch;
                 const std::string_view serviceKey =
                     serviceName ? sanitize_key_view(serviceName, serviceLen, serviceScratch) : std::string_view{};
                 if (IsBlockedService(serviceKey))
@@ -1593,19 +1694,7 @@ int namecall_hook(lua_State* L)
             }
         }
 
-        if (IsBlockedService(key))
-        {
-            luaL_error(L, "attempt to access blocked service '%.*s'", static_cast<int>(key.size()), key.data());
-            return 0;
-        }
-
-        if (IsBlockedFunctionFor(L, 1, key))
-        {
-            luaL_error(L, "attempt to access blocked function '%.*s'", static_cast<int>(key.size()), key.data());
-            return 0;
-        }
-
-        if (push_executor_method(L, key))
+        if ((c0 == 'H' || c0 == 'G') && push_executor_method(L, key))
         {
             Closure* method = clvalue(luaA_toobject(L, -1));
             bool isHooked = false;
@@ -1617,22 +1706,25 @@ int namecall_hook(lua_State* L)
             {
                 lua_insert(L, 1);
                 luaD_callint(L, L->base, LUA_MULTRET, lua_isyieldable(L) != 0);
-                return RecordNamecallResult(L, entryNargs, Closures::finish_yieldable_call(L));
+                return RecordNamecallResult(L, 0, Closures::finish_yieldable_call(L));
             }
             lua_pop(L, 1);
         }
-        if (key == "HttpGet" || key == "HttpGetAsync")
+        if (c0 == 'H' && (key == "HttpGet" || key == "HttpGetAsync"))
             return RecordNamecallResult(L, entryNargs, module::core::environment::c_http::http_get(L));
-        else if (key == "HttpPost" || key == "HttpPostAsync")
+        else if (c0 == 'H' && (key == "HttpPost" || key == "HttpPostAsync"))
             return RecordNamecallResult(L, entryNargs, module::core::environment::c_http::http_post(L));
-        else if (key == "GetObjects" || key == "GetObjectsAsync")
+        else if (c0 == 'G' && (key == "GetObjects" || key == "GetObjectsAsync"))
             return RecordNamecallResult(L, entryNargs, Miscellaneous::GetObjects(L));
     }
+
+    if (!has_hooked_c_closure())
+        return RecordNamecallResult(L, entryNargs, original_namecall(L));
 
     lua_State* const rbxState = Shared::LoadRobloxState();
     uintptr_t rbxGlobal = 0;
     if (Shared::CurrentTeleportState.load(std::memory_order_acquire) != Shared::TeleportState::Ready ||
-        !Shared::IsInitializedOnGame.load(std::memory_order_acquire) || !rbxState || !has_hooked_c_closure() ||
+        !Shared::IsInitializedOnGame.load(std::memory_order_acquire) || !rbxState ||
         !SafeReadPtr(reinterpret_cast<uintptr_t>(&rbxState->global), rbxGlobal) ||
         L->global != reinterpret_cast<global_State*>(rbxGlobal))
         return RecordNamecallResult(L, entryNargs, original_namecall(L));
@@ -1673,7 +1765,7 @@ int namecall_hook(lua_State* L)
         {
             lua_insert(L, 1);
             luaD_callint(L, L->base, LUA_MULTRET, lua_isyieldable(L) != 0);
-            return RecordNamecallResult(L, entryNargs, Closures::finish_yieldable_call(L));
+            return RecordNamecallResult(L, 0, Closures::finish_yieldable_call(L));
         }
     }
     lua_pop(L, 1);
@@ -1722,15 +1814,19 @@ static int extra_index_hook(lua_State* L)
 
     size_t len = 0;
     const char* str = lua_tolstring(L, 2, &len);
-    std::string scratch;
+    KeyScratch scratch;
     std::string_view key = str ? sanitize_key_view(str, len, scratch) : std::string_view{};
     if (key.empty())
         return orig(L);
 
-    const char* keyCStr = scratch.empty() ? key.data() : scratch.c_str();
-    if (Reflection::try_push_overridden_property(L, 1, keyCStr))
-        return 1;
-    Reflection::ScopedScriptable scopedScriptable(L, 1, keyCStr);
+    if (Reflection::HasScriptableOverrides.load(std::memory_order_acquire))
+    {
+        const char* keyCStr = key.data();
+        if (Reflection::try_push_overridden_property(L, 1, keyCStr))
+            return 1;
+        Reflection::ScopedScriptable scopedScriptable(L, 1, keyCStr);
+        return orig(L);
+    }
     return orig(L);
 }
 

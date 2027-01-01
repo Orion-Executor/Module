@@ -51,6 +51,7 @@ bool ResolvePath(lua_State* L, int idx, wchar_t* out, DWORD outSize, const char*
         *err = ("Invalid path");
         return false;
     }
+    (void)idx;
 
     for (wchar_t* p = root; *p; p++)
         if (*p == L'/')

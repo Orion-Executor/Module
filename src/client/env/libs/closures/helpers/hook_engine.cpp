@@ -56,6 +56,40 @@ std::unordered_map<Proto*, Proto*> ClonedProtoOrigins;
 std::unordered_map<Closure*, NewCClosureRecord> NewCClosureRefs;
 std::unordered_set<Closure*> WrappedClosures;
 static std::unordered_map<Closure*, lua_Continuation> PendingRestoreCont;
+
+// C dispatcher frames (HookCDispatcher) currently entered but not finished.
+// A restore that lands while such a frame is alive on some stack (a hook
+// calling restorefunction on itself, or a thread suspended inside a hook)
+// has to keep a dispatcher-compatible continuation until the frame ends.
+static std::mutex g_activeDispatchMutex;
+static std::unordered_map<Closure*, int> g_activeDispatchFrames;
+
+static void MarkActiveDispatch(Closure* c)
+{
+    if (!c)
+        return;
+    std::lock_guard<std::mutex> lk(g_activeDispatchMutex);
+    g_activeDispatchFrames[c]++;
+}
+
+static void UnmarkActiveDispatch(Closure* c)
+{
+    if (!c)
+        return;
+    std::lock_guard<std::mutex> lk(g_activeDispatchMutex);
+    auto it = g_activeDispatchFrames.find(c);
+    if (it != g_activeDispatchFrames.end() && --it->second <= 0)
+        g_activeDispatchFrames.erase(it);
+}
+
+static bool HasActiveDispatch(Closure* c)
+{
+    if (!c)
+        return false;
+    std::lock_guard<std::mutex> lk(g_activeDispatchMutex);
+    auto it = g_activeDispatchFrames.find(c);
+    return it != g_activeDispatchFrames.end() && it->second > 0;
+}
 static std::shared_mutex NewCClosureMutex;
 std::unordered_map<global_State*, int> LuaHookDispatcherRefs;
 static std::recursive_mutex g_hookWriteMutex;
@@ -591,6 +625,7 @@ static void ThrowFormattedDispatcherError(lua_State* L, int callerWhereLevel = 1
 int DispatchContinuation(lua_State* L, int status)
 {
     EndNamecallFrame(L);
+    UnmarkActiveDispatch(curr_func(L));
     const int ciDepth = int(L->ci - L->base_ci);
     if (PopBuiltinPcallFrameIfMatch(L, ciDepth))
     {
@@ -612,6 +647,7 @@ int DispatchContinuation(lua_State* L, int status)
 static int DeferredRestoreContinuation(lua_State* L, int status)
 {
     EndNamecallFrame(L);
+    UnmarkActiveDispatch(curr_func(L));
     const int ciDepth = int(L->ci - L->base_ci);
     if (PopBuiltinPcallFrameIfMatch(L, ciDepth))
     {
@@ -939,6 +975,8 @@ void SetPreserveFrameIdentity(Closure* target, bool value)
         it->second.PreserveFrameIdentity = value;
 }
 
+inline int NewCClosureDispatcher(lua_State* L);
+
 static bool TryForwardBadInstanceMetamethodCall(lua_State* L, Closure* current, int& outRes)
 {
     int originalRef = LUA_NOREF;
@@ -963,7 +1001,7 @@ static bool TryForwardBadInstanceMetamethodCall(lua_State* L, Closure* current, 
     lua_getref(L, originalRef);
     Closure* orig = to_closure(L, -1);
     lua_pop(L, 1);
-    if (orig && orig->isC && orig->c.f)
+    if (orig && orig->isC && orig->c.f && orig->c.f != NewCClosureDispatcher && orig->c.f != HookCDispatcher)
     {
         outRes = orig->c.f(L);
         return true;
@@ -996,6 +1034,7 @@ inline int NewCClosureDispatcher(lua_State* L)
 inline int HookCDispatcher(lua_State* L)
 {
     Closure* current = curr_func(L);
+    MarkActiveDispatch(current);
 
     int hookRef = LUA_NOREF;
     int originalRef = LUA_NOREF;
@@ -1031,19 +1070,43 @@ inline int HookCDispatcher(lua_State* L)
             lua_getref(L, originalRef);
             Closure* orig = to_closure(L, -1);
             lua_pop(L, 1);
-            if (orig && orig->isC && orig->c.f)
+            // Direct c.f calls are only safe for the native Roblox
+            // functions: our own dispatchers key off curr_func (still the
+            // patched target here) and would re-enter themselves forever.
+            if (orig && orig->isC && orig->c.f && orig->c.f != NewCClosureDispatcher &&
+                orig->c.f != HookCDispatcher)
+            {
+                UnmarkActiveDispatch(current);
                 return orig->c.f(L);
+            }
         }
     }
 
     if (hookRef == LUA_NOREF)
+    {
+        UnmarkActiveDispatch(current);
         luaL_error(L, ("hookfunction: missing hook"));
+    }
 
     if (isNamecall)
         BeginNamecallFrame(L, current);
     const int result = call_referenced_function(L, hookRef, true, 1, true);
     if (isNamecall && result != C_CALL_YIELD)
         EndNamecallFrame(L);
+    if (result != C_CALL_YIELD)
+    {
+        UnmarkActiveDispatch(current);
+        // A restore that happened while this frame was running left its
+        // original continuation in PendingRestoreCont; now that the frame
+        // has finished, put it back so future calls behave as restored.
+        std::lock_guard<std::recursive_mutex> lk(g_hookWriteMutex);
+        auto pending = PendingRestoreCont.find(current);
+        if (pending != PendingRestoreCont.end())
+        {
+            current->c.cont = pending->second;
+            PendingRestoreCont.erase(pending);
+        }
+    }
     return result;
 }
 
@@ -1647,9 +1710,27 @@ int restorefunction(lua_State* L)
                 break;
         }
 
-        // A handle whose layer was already removed is a successful no-op.
+        // A GUID handle whose layer was already removed is a successful
+        // no-op, detected by a live layer record tombstone. Any other
+        // string is an argument error.
         if (!record)
         {
+            bool sawRemoved = false;
+            for (auto& entry : HookRecords)
+            {
+                for (auto& candidate : entry.second.Layers)
+                {
+                    if (candidate.Removed && LayerHasHandle(L, candidate, 1))
+                    {
+                        sawRemoved = true;
+                        break;
+                    }
+                }
+                if (sawRemoved)
+                    break;
+            }
+            if (!sawRemoved)
+                luaL_argerror(L, 1, ("handle does not belong to a hooked function"));
             lua_pushboolean(L, false);
             return 1;
         }
@@ -1777,7 +1858,18 @@ int restorefunction(lua_State* L)
     }
     else
     {
+        const bool activeRestore = target->isC && original->isC && HasActiveDispatch(target);
         copy_closure_body(L, target, original);
+        if (activeRestore)
+        {
+            // A dispatcher frame of this closure is still alive (the hook
+            // called restorefunction, or a thread waits inside the hook).
+            // The VM will run the closure's continuation when that frame
+            // finishes; keep a dispatcher-compatible one and put the
+            // original back once the frame is done.
+            PendingRestoreCont[target] = target->c.cont;
+            target->c.cont = DeferredRestoreContinuation;
+        }
         if (target->isC)
         {
             auto originalWrapped = NewCClosureRefs.find(original);
@@ -1881,10 +1973,19 @@ int newcclosure(lua_State* L)
 
 int isnewcclosure(lua_State* L)
 {
-
     luaL_checktype(L, 1, LUA_TFUNCTION);
     Closure* closure = clvalue(index2addr(L, 1));
-    lua_pushboolean(L, WrappedClosures.count(closure) > 0);
+    // The allocator reuses freed addresses: a stale set entry must not
+    // turn a new coroutine.wrap or Luau function into a wrapper. Only a
+    // C closure running our newcclosure dispatcher with a live record is
+    // a wrapper.
+    bool wrapped = false;
+    if (closure && closure->isC && closure->c.f == NewCClosureDispatcher)
+    {
+        std::shared_lock<std::shared_mutex> lk(NewCClosureMutex);
+        wrapped = NewCClosureRefs.contains(closure);
+    }
+    lua_pushboolean(L, wrapped);
     return 1;
 }
 

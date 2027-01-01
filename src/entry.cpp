@@ -172,28 +172,39 @@ void MainThread(HMODULE hModule)
         break;
     }
 
-    // Shared data lives in %LOCALAPPDATA%\Roblox\Versions\Orion, next to the
-    // Roblox version-* folders, so Workspace, Scripts and settings survive
-    // Roblox updates. Fall back to %LOCALAPPDATA%\Roblox\Versions\Orion when
-    // the module path is unknown.
+    // Shared data MUST NOT live under Versions\<name>: ExploitStrap's
+    // bootstrapper runs CleanupVersionsFolder on every launch and deletes
+    // any folder there that is not a version-* install ("Deleted orphan
+    // Orion" in its log), which wiped Workspace/Scripts/settings on every
+    // join. %APPDATA%\Orion is strap-invisible and already holds the real
+    // workspace; keep the module-relative location only as a last resort
+    // when neither APPDATA nor LOCALAPPDATA resolves.
     std::filesystem::path orionRoot;
-    wchar_t modulePath[MAX_PATH] = {};
-    if (GetModuleFileNameW(hModule, modulePath, MAX_PATH) > 0)
     {
-        const std::filesystem::path moduleDir = std::filesystem::path(modulePath).parent_path();
-        if (!moduleDir.empty() && !moduleDir.parent_path().empty())
-            orionRoot = moduleDir.parent_path() / ModuleInfo::ExecutorName;
+        wchar_t appData[MAX_PATH] = {};
+        if (GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH) > 0 && appData[0])
+            orionRoot = std::filesystem::path(appData) / L"Orion";
     }
     if (orionRoot.empty())
     {
-        char localAppData[MAX_PATH] = {};
-        if (GetEnvironmentVariableA(("LOCALAPPDATA"), localAppData, MAX_PATH) && localAppData[0] != '\0')
-            orionRoot = std::filesystem::path(localAppData) / "Roblox" / "Versions" / ModuleInfo::ExecutorName;
-        else
-            orionRoot = std::filesystem::path(ModuleInfo::ExecutorName);
+        wchar_t localAppData[MAX_PATH] = {};
+        if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) > 0 && localAppData[0])
+            orionRoot = std::filesystem::path(localAppData) / L"Roblox" / L"Versions" / ModuleInfo::ExecutorNameW;
     }
-    Shared::workspace_folder = orionRoot / "Workspace";
-    Shared::scripts_folder = orionRoot / "Scripts";
+    if (orionRoot.empty())
+    {
+        wchar_t modulePath[MAX_PATH] = {};
+        if (GetModuleFileNameW(hModule, modulePath, MAX_PATH) > 0)
+        {
+            const std::filesystem::path moduleDir = std::filesystem::path(modulePath).parent_path();
+            if (!moduleDir.empty() && !moduleDir.parent_path().empty())
+                orionRoot = moduleDir.parent_path() / ModuleInfo::ExecutorNameW;
+        }
+    }
+    if (orionRoot.empty())
+        orionRoot = std::filesystem::path(ModuleInfo::ExecutorNameW);
+    Shared::workspace_folder = orionRoot / L"Workspace";
+    Shared::scripts_folder = orionRoot / L"Scripts";
 
     {
         std::error_code ec;

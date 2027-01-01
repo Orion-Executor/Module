@@ -1,6 +1,7 @@
 #include "client/env/libs/metatable/Metatable.hpp"
 
 #include "client/env/env.hpp"
+#include "client/env/hooks/hooks.hpp"
 #include "client/env/libs/closures/closures.hpp"
 #include "core/diagnostics/log.hpp"
 #include "core/globals.hpp"
@@ -235,6 +236,7 @@ static int NamecallWrapperCall(lua_State* L)
 
 inline int hookmetamethod(lua_State* L)
 {
+    const int entryTop = lua_gettop(L);
     luaL_checkany(L, 1);
     luaL_checktype(L, 2, LUA_TSTRING);
     luaL_checktype(L, 3, LUA_TFUNCTION);
@@ -254,13 +256,47 @@ inline int hookmetamethod(lua_State* L)
 
     const int current = lua_gettop(L);
     Closure* targetCl = clvalue(index2addr(L, current));
+    // PreserveFrameIdentity is only for the real Instance metamethod C
+    // functions. A userdata whose metamethod is a script/newcclosure
+    // wrapper (e.g. newproxy __namecall) must keep the normal dispatch:
+    // the preserve-frame forward path calls the original c.f directly,
+    // which re-enters the dispatcher forever for wrapper closures.
     const bool isInstanceMm =
-        lua_isuserdata(L, 1) && (std::strcmp(method, ("__namecall")) == 0 || std::strcmp(method, ("__index")) == 0 ||
-                                 std::strcmp(method, ("__newindex")) == 0);
+        lua_isuserdata(L, 1) && targetCl && targetCl->isC && IsInstanceMetamethodFunction(targetCl->c.f) &&
+        (std::strcmp(method, ("__namecall")) == 0 || std::strcmp(method, ("__index")) == 0 ||
+         std::strcmp(method, ("__newindex")) == 0);
+
+    // Filtered installs (5th argument): route through getfilter so the
+    // hook only runs when the filter matches the call; other calls run
+    // the original metamethod clone captured here.
+    int installedHookIdx = 3;
+    if (entryTop >= 5 && !lua_isnil(L, 5))
+    {
+        lua_pushcfunction(L, Closures::clonefunction, ("clonefunction"));
+        lua_pushvalue(L, current);
+        lua_call(L, 1, 1); // original clone
+        const int cloneIdx = lua_gettop(L);
+
+        lua_getglobal(L, ("getfilter"));
+        if (lua_isfunction(L, -1))
+        {
+            lua_pushvalue(L, 5);        // filter
+            lua_pushvalue(L, cloneIdx); // original (copy)
+            lua_pushvalue(L, 3);        // hook
+            lua_remove(L, cloneIdx);    // drop the original clone slot
+            lua_call(L, 3, 1);          // routed
+            installedHookIdx = lua_gettop(L);
+        }
+        else
+        {
+            lua_pop(L, 1); // getfilter
+            lua_pop(L, 1); // clone
+        }
+    }
 
     lua_pushcfunction(L, Closures::hookfunction, ("hookmetamethod"));
     lua_pushvalue(L, current);
-    lua_pushvalue(L, 3);
+    lua_pushvalue(L, installedHookIdx);
     lua_call(L, 2, 2);
 
     if (isInstanceMm)

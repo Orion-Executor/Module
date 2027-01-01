@@ -27,6 +27,7 @@ void ResetLibrary();
 // Anti-detection: check if a closure is hooked by oth, and get its original c.f
 extern std::atomic<int> g_inTrampoline;
 extern std::atomic<int> g_trampolineGameThread;
+extern std::atomic<int> g_activeHookThreadCount;
 bool IsHookedClosure(Closure* c);
 lua_CFunction GetOriginalCF(Closure* c);
 lua_State* GetOriginalThread(lua_State* L);

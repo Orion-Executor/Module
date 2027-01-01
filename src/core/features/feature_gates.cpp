@@ -53,6 +53,12 @@ PolledMarker& RaknetMarker()
     return marker;
 }
 
+PolledMarker& RaknetOffMarker()
+{
+    static PolledMarker marker;
+    return marker;
+}
+
 PolledMarker& NetMarker()
 {
     static PolledMarker marker;
@@ -141,7 +147,7 @@ bool OthEnabled()
 
 bool RaknetEnabled()
 {
-    if (MarkerPresent(L"raknet.off"))
+    if (PollMarker(RaknetOffMarker(), L"raknet.off"))
         return false;
     (void)PollMarker(RaknetMarker(), L"raknet.on");
     return true;

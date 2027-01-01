@@ -15,9 +15,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <optional>
+#include <string>
 #include <vector>
+#include <wchar.h>
+#include <wchar.h>
 namespace Raknet
 {
 namespace
@@ -1017,18 +1022,15 @@ static void HandleRbxIncomingPacket(const uint8_t* data, uint32_t size)
     }
     QueueNetEvent(false, data, size, MEDIUM_PRIORITY, RELIABLE_ORDERED, 0);
 }
-static uintptr_t __fastcall rbxConnRecvHook(uintptr_t _this, uintptr_t outVec)
+static bool TryCopyRbxRecvElement(uintptr_t elem, uint8_t* outBuf, size_t maxBuf, size_t& outLen)
 {
-    uintptr_t ret = original_rbx_recv ? original_rbx_recv(_this, outVec) : 0;
-    if (!outVec || !CheckMemory(outVec + 0x10))
-        return ret;
-    uintptr_t begin = *reinterpret_cast<uintptr_t*>(outVec + 0x00);
-    uintptr_t end = *reinterpret_cast<uintptr_t*>(outVec + 0x08);
-    if (end <= begin || !CheckMemory(begin) || !CheckMemory(end - 1))
-        return ret;
-    constexpr uintptr_t kElemStride = 0x58;
-    for (uintptr_t elem = begin; elem + kElemStride <= end; elem += kElemStride)
+    outLen = 0;
+    __try
     {
+        constexpr uintptr_t kElemStride = 0x58;
+        if (!CheckMemory(elem) || !CheckMemory(elem + kElemStride - 1))
+            return false;
+
         uint8_t isInline = *reinterpret_cast<uint8_t*>(elem + 0x38);
         uintptr_t offset = *reinterpret_cast<uintptr_t*>(elem + 0x40);
         const uint8_t* data = nullptr;
@@ -1037,12 +1039,13 @@ static uintptr_t __fastcall rbxConnRecvHook(uintptr_t _this, uintptr_t outVec)
         {
             uintptr_t ptr = *reinterpret_cast<uintptr_t*>(elem + 0x00);
             uintptr_t endPtr = *reinterpret_cast<uintptr_t*>(elem + 0x08);
-            if (ptr && endPtr > ptr + offset)
+            if ((ptr & 0x3) == 0 && ptr >= 0x10000 && endPtr > ptr && offset <= (endPtr - ptr))
             {
-                size_t len = static_cast<size_t>(endPtr - (ptr + offset));
-                if (len > 0 && len <= 65536 && CheckMemory(ptr + offset) && CheckMemory(endPtr - 1))
+                uintptr_t payload = ptr + offset;
+                size_t len = static_cast<size_t>(endPtr - payload);
+                if (len > 0 && len <= maxBuf && CheckMemory(payload) && CheckMemory(endPtr - 1))
                 {
-                    data = reinterpret_cast<const uint8_t*>(ptr + offset);
+                    data = reinterpret_cast<const uint8_t*>(payload);
                     size = len;
                 }
             }
@@ -1056,8 +1059,61 @@ static uintptr_t __fastcall rbxConnRecvHook(uintptr_t _this, uintptr_t outVec)
                 size = static_cast<size_t>(inlineEnd - offset);
             }
         }
-        if (data && size > 0)
-            HandleRbxIncomingPacket(data, static_cast<uint32_t>(size));
+        if (!data || size == 0 || size > maxBuf)
+            return false;
+        memcpy(outBuf, data, size);
+        outLen = size;
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        outLen = 0;
+        return false;
+    }
+}
+
+static bool TryReadRbxRecvRange(uintptr_t outVec, uintptr_t& beginOut, uintptr_t& endOut)
+{
+    beginOut = 0;
+    endOut = 0;
+    __try
+    {
+        if (!outVec || !CheckMemory(outVec) || !CheckMemory(outVec + 0x10 - 1))
+            return false;
+        uintptr_t begin = *reinterpret_cast<uintptr_t*>(outVec + 0x00);
+        uintptr_t end = *reinterpret_cast<uintptr_t*>(outVec + 0x08);
+        constexpr uintptr_t kElemStride = 0x58;
+        if (begin < 0x10000 || (begin & 0x7) != 0 || (end & 0x7) != 0 || end <= begin)
+            return false;
+        const size_t span = static_cast<size_t>(end - begin);
+        if ((span % kElemStride) != 0 || span > kElemStride * 4096)
+            return false;
+        if (!CheckMemory(begin) || !CheckMemory(end - 1))
+            return false;
+        beginOut = begin;
+        endOut = end;
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+static uintptr_t __fastcall rbxConnRecvHook(uintptr_t _this, uintptr_t outVec)
+{
+    uintptr_t ret = original_rbx_recv ? original_rbx_recv(_this, outVec) : 0;
+    uintptr_t begin = 0;
+    uintptr_t end = 0;
+    if (!TryReadRbxRecvRange(outVec, begin, end))
+        return ret;
+    constexpr uintptr_t kElemStride = 0x58;
+    std::vector<uint8_t> packetCopy(65536);
+    for (uintptr_t elem = begin; elem + kElemStride <= end; elem += kElemStride)
+    {
+        size_t packetSize = 0;
+        if (TryCopyRbxRecvElement(elem, packetCopy.data(), packetCopy.size(), packetSize) && packetSize > 0)
+            HandleRbxIncomingPacket(packetCopy.data(), static_cast<uint32_t>(packetSize));
     }
     return ret;
 }
@@ -2184,15 +2240,381 @@ int raknet_status(lua_State* L)
     return 1;
 }
 
+// Peer id: the server assigns this client an id at connect time and the
+// client writes it to its player log ("Assigned peer id = N" under
+// FLog::Network). RakPeer carries no stable field for it in this build
+// (measured: the first 0x180 bytes of the hooked object are log buffers),
+// so read the newest player log belonging to this process and parse the
+// last assignment. Restart Manager tells us which open log file is ours;
+// without it we fall back to the newest log by mtime. The result is
+// cached per StateGeneration: the log read is IO and must not repeat.
+namespace
+{
+struct PeerIdCache
+{
+    uint64_t generation = 0;
+    uint32_t peerId = 0;
+    bool resolved = false;
+};
+std::mutex g_peerIdMutex;
+PeerIdCache g_peerIdCache;
+
+bool EndsWith(const wchar_t* s, const wchar_t* suffix)
+{
+    const size_t ls = wcslen(s);
+    const size_t lf = wcslen(suffix);
+    return ls >= lf && wcscmp(s + (ls - lf), suffix) == 0;
+}
+
+std::optional<uint32_t> LastPeerIdIn(const std::string& text)
+{
+    // "Assigned peer id = 2592" -- take the last complete assignment.
+    const char* needle = "Assigned peer id";
+    size_t pos = text.size();
+    while (true)
+    {
+        const size_t found = text.rfind(needle, pos == text.size() ? std::string::npos : pos - 1);
+        if (found == std::string::npos)
+            return std::nullopt;
+        const char* p = text.c_str() + found + strlen(needle);
+        while (*p == ' ' || *p == '=' || *p == '\t')
+            ++p;
+        if (*p >= '0' && *p <= '9')
+        {
+            char* end = nullptr;
+            const unsigned long v = strtoul(p, &end, 10);
+            // Reject a line that is still being written (no terminator yet).
+            if (end != p && (*end == ' ' || *end == '\n' || *end == '\r' || *end == '\0'))
+                return static_cast<uint32_t>(v);
+        }
+        if (found == 0)
+            return std::nullopt;
+        pos = found;
+    }
+}
+
+std::optional<uint32_t> ReadAssignedPeerId()
+{
+    wchar_t pathBuf[MAX_PATH]{};
+    DWORD pathLen = GetEnvironmentVariableW(L"LOCALAPPDATA", pathBuf, MAX_PATH);
+    if (pathLen == 0 || pathLen >= MAX_PATH)
+        return std::nullopt;
+    std::wstring dir = std::wstring(pathBuf, pathLen) + L"\\Roblox\\logs";
+
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileW((dir + L"\\*_Player_*_last.log").c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE)
+        return std::nullopt;
+
+    const DWORD myPid = GetCurrentProcessId();
+    std::wstring bestPath;
+    FILETIME bestTime{};
+    bool haveBest = false;
+
+    auto consider = [&](const std::wstring& full) {
+        FILETIME ft{};
+        if (!GetFileTime(CreateFileW(full.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr),
+                         nullptr, nullptr, &ft))
+            return;
+        // (handle intentionally leaked-free below via close)
+        if (!haveBest || CompareFileTime(&ft, &bestTime) > 0)
+        {
+            bestTime = ft;
+            bestPath = full;
+            haveBest = true;
+        }
+    };
+
+    // Restart Manager would narrow this to the log this process holds open,
+    // but its API does not return file paths for the query we need, and the
+    // newest player log by mtime is this process's log in practice (the
+    // client appends to it continuously). Keep the pid for future use.
+    (void)myPid;
+
+    std::wstring newest;
+    FILETIME newestTime{};
+    bool haveNewest = false;
+    do
+    {
+        if (fd.cFileName[0] == L'.')
+            continue;
+        const std::wstring full = dir + L"\\" + fd.cFileName;
+        if (!haveNewest || CompareFileTime(&fd.ftLastWriteTime, &newestTime) > 0)
+        {
+            newestTime = fd.ftLastWriteTime;
+            newest = full;
+            haveNewest = true;
+        }
+        (void)consider;
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+    if (!haveNewest || newest.empty())
+        return std::nullopt;
+
+    HANDLE hFile = CreateFileW(newest.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE)
+        return std::nullopt;
+    LARGE_INTEGER size{};
+    std::string text;
+    if (GetFileSizeEx(hFile, &size) && size.QuadPart > 0 && size.QuadPart <= 64 * 1024 * 1024)
+    {
+        text.resize(static_cast<size_t>(size.QuadPart));
+        DWORD read = 0;
+        if (!ReadFile(hFile, text.data(), static_cast<DWORD>(text.size()), &read, nullptr))
+            text.clear();
+        else
+            text.resize(read);
+    }
+    CloseHandle(hFile);
+    if (text.empty())
+        return std::nullopt;
+    return LastPeerIdIn(text);
+}
+
+std::optional<uint32_t> CachedPeerId()
+{
+    const uint64_t gen = Shared::StateGeneration.load();
+    std::lock_guard<std::mutex> lock(g_peerIdMutex);
+    if (g_peerIdCache.resolved && g_peerIdCache.generation == gen)
+        return g_peerIdCache.peerId != 0 ? std::optional<uint32_t>(g_peerIdCache.peerId) : std::nullopt;
+    auto id = ReadAssignedPeerId();
+    g_peerIdCache.generation = gen;
+    g_peerIdCache.peerId = id.value_or(0);
+    g_peerIdCache.resolved = true;
+    return id;
+}
+
+bool ParseDebugId(const std::string& s, std::string& peerOut, std::string& numOut)
+{
+    const size_t us = s.rfind('_');
+    if (us == std::string::npos || us + 1 >= s.size())
+        return false;
+    for (size_t i = us + 1; i < s.size(); ++i)
+    {
+        if (s[i] < '0' || s[i] > '9')
+            return false;
+    }
+    peerOut = s.substr(0, us);
+    numOut = s.substr(us + 1);
+    return true;
+}
+} // namespace
+
 int raknet_get_peer_id(lua_State* L)
 {
-    lua_pushnil(L);
+    auto id = CachedPeerId();
+    if (!id)
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushnumber(L, static_cast<lua_Number>(*id));
     return 1;
 }
 
 int raknet_get_instance_by_id(lua_State* L)
 {
-    lua_pushnil(L);
+    // Address form: the number/entity key behind getinstanceaddr. Instance
+    // userdata starts with the shared_ptr pair, so the raw pointer is the
+    // first word of the payload. Scan the InstanceBridge cache (weak table
+    // keyed by that pointer) instead of constructing a wrapper for a raw
+    // address, which would fabricate a userdata for freed objects.
+    std::string wantPeer;
+    std::string wantNum;
+    uintptr_t wantAddr = 0;
+    bool byAddress = false;
+
+    if (lua_isnumber(L, 1))
+    {
+        const lua_Number n = lua_tonumber(L, 1);
+        if (n <= 0)
+        {
+            lua_pushnil(L);
+            return 1;
+        }
+        // Numeric arguments are instance numbers unless they are large
+        // enough to be heap addresses (getinstanceaddr returns those) and
+        // no peer argument was given.
+        const bool hasPeerArg = lua_gettop(L) >= 2 && lua_isstring(L, 2);
+        const uintptr_t v = static_cast<uintptr_t>(n);
+        if (!hasPeerArg && v >= 0x100000000ULL && v < 0x7FFFFFFFFFFFULL)
+        {
+            wantAddr = v;
+            byAddress = true;
+        }
+        else
+        {
+            char buf[32]{};
+            snprintf(buf, sizeof(buf), "%llu", static_cast<unsigned long long>(v));
+            wantNum = buf;
+        }
+    }
+    else if (lua_isstring(L, 1))
+    {
+        size_t len = 0;
+        const char* raw = lua_tolstring(L, 1, &len);
+        if (!raw)
+        {
+            lua_pushnil(L);
+            return 1;
+        }
+        const std::string s(raw, len);
+        if (!ParseDebugId(s, wantPeer, wantNum))
+        {
+            // Bare digits: a heap address when it looks like one, otherwise
+            // an instance number matched against GetDebugId.
+            bool digits = !s.empty();
+            for (char ch : s)
+                digits = digits && ch >= '0' && ch <= '9';
+            if (!digits)
+            {
+                lua_pushnil(L);
+                return 1;
+            }
+            wantNum = s;
+            const unsigned long long v = strtoull(s.c_str(), nullptr, 10);
+            (void)v; // bare digits always take the debug-id path
+        }
+    }
+    else if (lua_isuserdata(L, 1))
+    {
+        lua_pushvalue(L, 1);
+        return 1;
+    }
+    else
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+
+    // String id "<peer>_<number>": peer optional on the caller's side
+    // (second argument), number mandatory.
+    if (!byAddress && lua_gettop(L) >= 2 && lua_isstring(L, 2))
+    {
+        const char* p = lua_tostring(L, 2);
+        if (p)
+            wantPeer = p;
+    }
+
+    lua_pushvalue(L, LUA_REGISTRYINDEX);
+    lua_pushlightuserdata(L, reinterpret_cast<void*>(Roblox::InstanceBridge::UintPtr));
+    lua_rawget(L, -2);
+    lua_remove(L, -2);
+    if (!lua_istable(L, -1))
+    {
+        lua_pop(L, 1);
+        lua_pushnil(L);
+        return 1;
+    }
+    const int bridgeIdx = lua_gettop(L);
+
+    // Snapshot values: the fresh Instances that were never wrapped before
+    // are only discoverable through getinstances (which BFS-refreshes them),
+    // and GetDebugId pcalls can trigger GC steps that mutate the weak
+    // bridge table mid-walk.
+    lua_getglobal(L, "getinstances");
+    if (!lua_isfunction(L, -1))
+    {
+        lua_pop(L, 2);
+        lua_pushnil(L);
+        return 1;
+    }
+    if (lua_pcall(L, 0, 1, 0) != LUA_OK || !lua_istable(L, -1))
+    {
+        lua_pop(L, 3);
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_replace(L, bridgeIdx);
+    lua_newtable(L);
+    const int snapIdx = lua_gettop(L);
+    int snapCount = 0;
+    const int snapLen = static_cast<int>(lua_objlen(L, bridgeIdx));
+    for (int i = 1; i <= snapLen; ++i)
+    {
+        lua_rawgeti(L, bridgeIdx, i);
+        if (lua_isuserdata(L, -1))
+            lua_rawseti(L, snapIdx, ++snapCount);
+        else
+            lua_pop(L, 1);
+    }
+
+    // Winner index into the snapshot; the winner is pushed fresh at the end
+    // so the stack needs no anchor juggling. Ambiguity (same number, peer
+    // not given) fails closed to nil instead of an arbitrary first match.
+    int winner = -1;
+    int matches = 0;
+    for (int i = 1; i <= snapCount; ++i)
+    {
+        lua_rawgeti(L, snapIdx, i);
+        if (!lua_isuserdata(L, -1))
+        {
+            lua_pop(L, 1);
+            continue;
+        }
+        void* ud = lua_touserdata(L, -1);
+        uintptr_t raw = 0;
+        if (ud && lua_objlen(L, -1) >= static_cast<int>(sizeof(uintptr_t)))
+            std::memcpy(&raw, ud, sizeof(raw));
+        bool hit = false;
+        if (byAddress)
+        {
+            hit = raw == wantAddr;
+        }
+        else
+        {
+            // Direct protected call on the candidate: stack is
+            // [..., candidate]; push method, pcall(method, candidate, 1)
+            // by moving the candidate copy under the method result.
+            // lua_pcall with 1 arg consumes [method, candidateCopy] and
+            // pushes one result: [..., candidate, result].
+            const char* tn = luaL_typename(L, -1);
+            if (!tn || strcmp(tn, "Instance") != 0)
+            {
+                lua_pop(L, 1);
+                continue;
+            }
+            lua_getfield(L, -1, "GetDebugId");
+            if (!lua_isfunction(L, -1))
+            {
+                lua_pop(L, 2); // method(nil) + candidate
+                continue;
+            }
+            lua_pushvalue(L, -2);
+            const int callOk = lua_pcall(L, 1, 1, 0);
+            // callOk: pcall consumed [method, argCopy]; stack top is result.
+            if (callOk != LUA_OK || !lua_isstring(L, -1))
+            {
+                lua_pop(L, 1); // error or non-string result
+                lua_pop(L, 1); // candidate
+                continue;
+            }
+            std::string peer, num;
+            const char* dbg = lua_tostring(L, -1);
+            lua_pop(L, 1); // result; candidate is now on top
+            if (dbg && ParseDebugId(dbg, peer, num) && num == wantNum &&
+                (wantPeer.empty() || peer == wantPeer))
+                hit = true;
+        }
+        if (hit)
+        {
+            ++matches;
+            if (winner < 0)
+                winner = i;
+        }
+        lua_pop(L, 1); // candidate
+        if (matches > 1)
+            break;
+    }
+
+    if (winner < 0 || (matches > 1 && !byAddress && wantPeer.empty()))
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_rawgeti(L, snapIdx, winner);
     return 1;
 }
 

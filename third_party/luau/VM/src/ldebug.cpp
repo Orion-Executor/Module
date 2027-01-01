@@ -360,8 +360,22 @@ l_noret luaG_methoderror(lua_State* L, const TValue* p1, const TString* p2)
     luaG_runerror(L, "attempt to call missing method '%s' of %s", getstr(p2), t1);
 }
 
+const char* lua_debugtrace(lua_State* L); // TEMP DIAGNOSTIC (remove)
+
 l_noret luaG_readonlyerror(lua_State* L)
 {
+    // TEMP DIAGNOSTIC: capture where the readonly write happens. Remove after diagnosis.
+    static int readonlyTraceCount = 0;
+    if (readonlyTraceCount < 400)
+    {
+        readonlyTraceCount++;
+        FILE* f = fopen("C:\\Users\\nil\\AppData\\Local\\Temp\\opencode\\readonly_trace.log", "a");
+        if (f)
+        {
+            fprintf(f, "=== readonly #%d ===\n%s\n", readonlyTraceCount, lua_debugtrace(L));
+            fclose(f);
+        }
+    }
     luaG_runerror(L, "attempt to modify a readonly table");
 }
 

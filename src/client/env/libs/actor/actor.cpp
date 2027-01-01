@@ -14,6 +14,7 @@
 #include "client/env/libs/lua_state_proxy/lua_state_proxy.hpp"
 #include "client/env/libs/metatable/metatable.hpp"
 #include "client/env/libs/misc/misc.hpp"
+#include "client/env/libs/oth/oth.hpp"
 #include "client/env/libs/reflection/reflection.hpp"
 #include "client/env/libs/regex/regex.hpp"
 #include "client/env/libs/script/script.hpp"
@@ -21,6 +22,8 @@
 #include "client/env/libs/websocket/websocket.hpp"
 #include "core/embed/embedded_scripts.hpp"
 #include "core/execution/execution.hpp"
+#include "core/diagnostics/log.hpp"
+#include "core/features/feature_gates.hpp"
 #include "core/globals.hpp"
 #include "core/roblox/offsets/update.hpp"
 #include "core/scheduler/scheduler.hpp"
@@ -33,6 +36,8 @@
 #include <lstate.h>
 #include <lualib.h>
 
+#include <atomic>
+#include <cstdio>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -163,6 +168,8 @@ int get_current_actor(lua_State* L)
     return 1;
 }
 
+static lua_State* FindExistingActorState(lua_State* L, int actorIdx, uintptr_t actorPtr, bool allowSameGlobal);
+
 int getactors(lua_State* L)
 {
     lua_newtable(L);
@@ -202,16 +209,22 @@ int getactors(lua_State* L)
         if (lua_isuserdata(L, -1))
         {
             lua_getfield(L, -1, "ClassName");
-            if (lua_isstring(L, -1) && strcmp(lua_tostring(L, -1), "Actor") == 0)
+            const bool isActor = lua_isstring(L, -1) && strcmp(lua_tostring(L, -1), "Actor") == 0;
+            lua_pop(L, 1);
+            uintptr_t actorPtr = 0;
+            if (isActor && lua_objlen(L, -1) >= sizeof(uintptr_t))
+                actorPtr = *reinterpret_cast<uintptr_t*>(lua_touserdata(L, -1));
+            // Active Actors only: an Actor with no Lua state is a placeholder, not
+            // something run_on_actor can execute in (Volt: "currently active").
+            if (isActor && actorPtr && FindExistingActorState(L, -1, actorPtr, true))
             {
-                lua_pop(L, 1);
                 lua_pushinteger(L, ++index);
                 lua_insert(L, -2);
                 lua_settable(L, resultIdx);
             }
             else
             {
-                lua_pop(L, 2);
+                lua_pop(L, 1);
             }
         }
         else
@@ -304,29 +317,69 @@ int isparallel(lua_State* L)
     lua_pushboolean(L, parallel ? 1 : 0);
     return 1;
 }
-namespace
+// Resolves an Actor instance (on the stack at actorIdx) to a Lua state that
+// already exists: the Actor's own state, or a script parented under it. Never
+// creates one. An Actor with no script has no VM in Roblox; fabricating one
+// makes every placeholder Actor (e.g. Booga's 36 AbilityManagerActor) look
+// initialized and executors like Cobalt hook all of them.
+static lua_State* FindExistingActorState(lua_State* L, int actorIdx, uintptr_t actorPtr, bool allowSameGlobal)
 {
-struct ScopedLuaRef
-{
-    lua_State* L = nullptr;
-    int ref = LUA_NOREF;
+    const uintptr_t ScriptContext = task_scheduler::GetScriptContext(Shared::LastDataModel);
+    if (!ScriptContext)
+        return nullptr;
 
-    ScopedLuaRef(lua_State* state, int value) : L(state), ref(value) {}
-    ~ScopedLuaRef()
+    auto usable = [&](lua_State* state) -> bool
     {
-        reset();
-    }
-    ScopedLuaRef(const ScopedLuaRef&) = delete;
-    ScopedLuaRef& operator=(const ScopedLuaRef&) = delete;
+        if (!state || !CheckMemory(reinterpret_cast<uintptr_t>(state)) || state->tt != LUA_TTHREAD)
+            return false;
+        if (!state->global)
+            return false;
+        if (!allowSameGlobal && state->global == L->global)
+            return false;
+        return true;
+    };
 
-    void reset()
+    if (lua_State* direct = TryGetLuaStateSafe(ScriptContext, actorPtr))
     {
-        if (L && ref > LUA_REFNIL)
-            lua_unref(L, ref);
-        ref = LUA_NOREF;
+        if (usable(direct))
+            return direct;
     }
-};
-} // namespace
+
+    const int absIdx = lua_absindex(L, actorIdx);
+    const int searchTop = lua_gettop(L);
+    lua_State* found = nullptr;
+    lua_getfield(L, absIdx, "GetDescendants");
+    if (lua_isfunction(L, -1))
+    {
+        lua_pushvalue(L, absIdx);
+        if (lua_pcall(L, 1, 1, 0) == LUA_OK && lua_istable(L, -1))
+        {
+            const int count = static_cast<int>(lua_objlen(L, -1));
+            for (int i = 1; i <= count && !found; ++i)
+            {
+                lua_rawgeti(L, -1, i);
+                if (lua_isuserdata(L, -1))
+                {
+                    lua_getfield(L, -1, "ClassName");
+                    const char* cn = lua_isstring(L, -1) ? lua_tostring(L, -1) : nullptr;
+                    const bool isScript =
+                        cn && (strcmp(cn, "LocalScript") == 0 || strcmp(cn, "Script") == 0 || strcmp(cn, "ModuleScript") == 0);
+                    lua_pop(L, 1);
+                    if (isScript && lua_objlen(L, -1) >= sizeof(uintptr_t))
+                    {
+                        const uintptr_t existingScript = *reinterpret_cast<uintptr_t*>(lua_touserdata(L, -1));
+                        lua_State* candidate = TryGetLuaStateSafe(ScriptContext, existingScript);
+                        if (usable(candidate))
+                            found = candidate;
+                    }
+                }
+                lua_pop(L, 1);
+            }
+        }
+    }
+    lua_settop(L, searchTop);
+    return found;
+}
 
 int run_on_actor(lua_State* L)
 {
@@ -353,12 +406,6 @@ int run_on_actor(lua_State* L)
     const uintptr_t ScriptContext = task_scheduler::GetScriptContext(Shared::LastDataModel);
     if (!ScriptContext)
         luaL_error(L, "run_on_actor: active ScriptContext is unavailable");
-    ScopedLuaRef actorRefGuard(L, lua_ref(L, 1));
-    const int actorRef = actorRefGuard.ref;
-
-    lua_remove(L, 2);
-    lua_remove(L, 1);
-    int Args = lua_gettop(L);
 
     lua_State* ActorState = nullptr;
     {
@@ -370,80 +417,14 @@ int run_on_actor(lua_State* L)
             ActorState = it->second;
         }
     }
-
-    // 1. Try resolving the Actor's Lua state directly without creating any Instance
-    //    (creating a LocalScript under the Actor triggers game.DescendantAdded).
     if (!ActorState)
-    {
-        lua_State* directState = TryGetLuaStateSafe(ScriptContext, actorPtr);
-        if (directState && CheckMemory(reinterpret_cast<uintptr_t>(directState)) && directState->tt == LUA_TTHREAD &&
-            directState->global != L->global)
-        {
-            ActorState = directState;
-        }
-    }
-
-    // 2. If direct lookup returned main VM, look for an existing script descendant inside the Actor.
+        ActorState = FindExistingActorState(L, 1, actorPtr, false);
     if (!ActorState)
-    {
-        const int searchTop = lua_gettop(L);
-        lua_rawgeti(L, LUA_REGISTRYINDEX, actorRef);
-        lua_getfield(L, -1, "GetDescendants");
-        if (lua_isfunction(L, -1))
-        {
-            lua_pushvalue(L, -2);
-            if (lua_pcall(L, 1, 1, 0) == LUA_OK && lua_istable(L, -1))
-            {
-                const int count = static_cast<int>(lua_objlen(L, -1));
-                for (int i = 1; i <= count && !ActorState; ++i)
-                {
-                    lua_rawgeti(L, -1, i);
-                    if (lua_isuserdata(L, -1))
-                    {
-                        lua_getfield(L, -1, "ClassName");
-                        const char* cn = lua_isstring(L, -1) ? lua_tostring(L, -1) : nullptr;
-                        const bool isScript = cn && (strcmp(cn, "LocalScript") == 0 || strcmp(cn, "Script") == 0 ||
-                                                     strcmp(cn, "ModuleScript") == 0);
-                        lua_pop(L, 1);
-                        if (isScript)
-                        {
-                            uintptr_t existingScript = *reinterpret_cast<uintptr_t*>(lua_touserdata(L, -1));
-                            lua_State* candidate = TryGetLuaStateSafe(ScriptContext, existingScript);
-                            if (candidate && CheckMemory(reinterpret_cast<uintptr_t>(candidate)) &&
-                                candidate->tt == LUA_TTHREAD && candidate->global != L->global)
-                            {
-                                ActorState = candidate;
-                            }
-                        }
-                    }
-                    lua_pop(L, 1);
-                }
-            }
-        }
-        lua_settop(L, searchTop);
-    }
-
-    // 3. Last-resort fallback: create a temporary LocalScript only if the Actor has no VM yet.
-    if (!ActorState)
-    {
-        const int fallbackTop = lua_gettop(L);
-        lua_getglobal(L, "Instance");
-        lua_getfield(L, -1, "new");
-        lua_pushstring(L, "LocalScript");
-        lua_call(L, 1, 1);
-        auto LocalScript = *reinterpret_cast<uintptr_t*>(lua_touserdata(L, -1));
-        lua_rawgeti(L, LUA_REGISTRYINDEX, actorRef);
-        lua_setfield(L, -2, "Parent");
-        ActorState = TryGetLuaStateSafe(ScriptContext, LocalScript);
-        lua_pushnil(L);
-        lua_setfield(L, -2, "Parent");
-        lua_settop(L, fallbackTop);
-    }
-
-    actorRefGuard.reset();
-
-    if (!ActorState || !CheckMemory(reinterpret_cast<uintptr_t>(ActorState)) || ActorState->tt != LUA_TTHREAD)
         luaL_error(L, "run_on_actor: Actor has no valid Lua state");
+
+    lua_remove(L, 2);
+    lua_remove(L, 1);
+    int Args = lua_gettop(L);
 
     {
         std::lock_guard<std::mutex> lock(g_actorMapMutex);
@@ -481,6 +462,8 @@ int run_on_actor(lua_State* L)
     Filesystem::register_lib(NL);
     Reflection::register_lib(NL);
     Miscellaneous::register_lib(NL);
+    if (FeatureGates::OthEnabled())
+        Oth::register_lib(NL);
     Regex::register_lib(NL);
     FileDialog::register_lib(NL);
     Actor::register_lib(NL);
@@ -653,363 +636,47 @@ int runonactor(lua_State* L)
     return run_on_actor(L);
 }
 
-struct CommArg
+struct CommProxy
 {
-    enum Type
-    {
-        NIL,
-        BOOLEAN,
-        NUMBER,
-        STRING,
-        VECTOR,
-        USERDATA
-    };
-    Type type = NIL;
-    bool boolVal = false;
-    double numVal = 0;
-    float vecVal[3] = {0.f, 0.f, 0.f};
-    std::string strVal;
-    void* udPtr = nullptr;
-};
-
-struct CommSubscriber
-{
-    lua_State* L = nullptr;
-    int signalRef = LUA_NOREF;
+    global_State* global = nullptr;
+    lua_State* owner = nullptr; // main thread of the VM that owns proxyRef
     int proxyRef = LUA_NOREF;
-    bool isMain = false;
 };
 
 struct CommChannelData
 {
-    int channelRef = LUA_NOREF; // ref to channel table on main thread
-    int signalRef = LUA_NOREF;  // ref to .Event Signal on main thread
+    int channelRef = LUA_NOREF; // channel table in the VM that created it
     lua_State* mainL = nullptr; // the thread that created it
-    std::vector<CommSubscriber> subscribers;
+    uintptr_t bindable = 0;     // BindableEvent Instance backing the channel
+    void* control = nullptr;    // shared_ptr control block of the creating VM's wrapper
+    std::vector<CommProxy> proxies;
 };
 
 static std::mutex commMutex;
 static std::unordered_map<int, CommChannelData> commIdToData;
 static int nextCommId = 1;
 
-static void PushCommArgs(lua_State* targetL, const std::vector<CommArg>& args)
+struct InstanceSharedPtrSlot
 {
-    for (const auto& arg : args)
-    {
-        switch (arg.type)
-        {
-        case CommArg::NIL:
-            lua_pushnil(targetL);
-            break;
-        case CommArg::BOOLEAN:
-            lua_pushboolean(targetL, arg.boolVal);
-            break;
-        case CommArg::NUMBER:
-            lua_pushnumber(targetL, arg.numVal);
-            break;
-        case CommArg::STRING:
-            lua_pushlstring(targetL, arg.strVal.data(), static_cast<int>(arg.strVal.size()));
-            break;
-        case CommArg::VECTOR:
-            lua_pushvector(targetL, arg.vecVal[0], arg.vecVal[1], arg.vecVal[2]);
-            break;
-        case CommArg::USERDATA:
-            Roblox::Void2(targetL, arg.udPtr);
-            break;
-        }
-    }
-}
+    void* raw;
+    void* control;
+};
 
-static void FireSignalViaTaskDefer(lua_State* vmMain, int signalRef, const std::vector<CommArg>& args)
+// Pushes an owning Instance userdata for the channel's BindableEvent into L.
+// The control block comes from the creating VM's wrapper (kept alive by the
+// channel registry ref); a null control block yields a non-owning wrapper
+// whose signal objects never receive events, so both halves are required.
+static bool PushInstanceBySlot(lua_State* L, uintptr_t instancePtr, void* control)
 {
-    const uintptr_t vmAddr = reinterpret_cast<uintptr_t>(vmMain);
-    if (!vmMain || signalRef == LUA_NOREF || vmAddr < 0x10000 || vmAddr >= 0x00007FFFFFFFFFFFULL ||
-        vmMain->tt != LUA_TTHREAD)
-        return;
-
-    const int mainTop = lua_gettop(vmMain);
-
-    // Fast-path: skip thread allocation & task.defer when the Signal has no listeners.
-    lua_getref(vmMain, signalRef);
-    if (!lua_istable(vmMain, -1))
-    {
-        lua_settop(vmMain, mainTop);
-        return;
-    }
-    lua_rawgetfield(vmMain, -1, "_connections");
-    if (lua_istable(vmMain, -1) && lua_objlen(vmMain, -1) == 0)
-    {
-        lua_settop(vmMain, mainTop);
-        return;
-    }
-    lua_settop(vmMain, mainTop);
-
-    lua_State* fireThread = lua_newthread(vmMain);
-    if (!fireThread)
-    {
-        lua_settop(vmMain, mainTop);
-        return;
-    }
-    task_scheduler::SetThreadCapabilities(fireThread, 8, MaxCapabilities);
-
-    lua_getglobal(fireThread, "task");
-    if (!lua_istable(fireThread, -1))
-    {
-        lua_settop(vmMain, mainTop);
-        return;
-    }
-    lua_getfield(fireThread, -1, "defer");
-    lua_remove(fireThread, -2); // pop task table
-    if (!lua_isfunction(fireThread, -1))
-    {
-        lua_settop(vmMain, mainTop);
-        return;
-    }
-
-    lua_getref(fireThread, signalRef);
-    if (!lua_istable(fireThread, -1))
-    {
-        lua_settop(vmMain, mainTop);
-        return;
-    }
-
-    lua_getfield(fireThread, -1, "Fire");
-    if (!lua_isfunction(fireThread, -1))
-    {
-        lua_settop(vmMain, mainTop);
-        return;
-    }
-
-    // Stack on fireThread: [task.defer, Signal, Fire] -> [task.defer, Fire, Signal]
-    lua_insert(fireThread, -2);
-    lua_rawcheckstack(fireThread, static_cast<int>(args.size()) + 4);
-    PushCommArgs(fireThread, args);
-    lua_pcall(fireThread, static_cast<int>(args.size()) + 2, 0, 0);
-    lua_settop(vmMain, mainTop);
-}
-
-static void FireSignalSafe(lua_State* vmMain, int signalRef, const std::vector<CommArg>& args)
-{
-    __try
-    {
-        FireSignalViaTaskDefer(vmMain, signalRef, args);
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-    }
-}
-
-static void DispatchFire(int commId, lua_State* callingL, int argStart, int nargs)
-{
-    lua_State* mainL = nullptr;
-    int mainSignalRef = LUA_NOREF;
-    std::vector<CommSubscriber> subs;
-    {
-        std::lock_guard<std::mutex> lock(commMutex);
-        auto it = commIdToData.find(commId);
-        if (it == commIdToData.end())
-            return;
-        mainL = it->second.mainL;
-        mainSignalRef = it->second.signalRef;
-        subs = it->second.subscribers;
-    }
-
-    // Collect args from calling thread's stack
-    auto args = std::make_shared<std::vector<CommArg>>();
-    args->reserve(static_cast<size_t>(nargs));
-    for (int i = 0; i < nargs; i++)
-    {
-        int idx = argStart + i;
-        CommArg arg;
-        switch (lua_type(callingL, idx))
-        {
-        case LUA_TNIL:
-            arg.type = CommArg::NIL;
-            break;
-        case LUA_TBOOLEAN:
-            arg.type = CommArg::BOOLEAN;
-            arg.boolVal = lua_toboolean(callingL, idx) != 0;
-            break;
-        case LUA_TNUMBER:
-            arg.type = CommArg::NUMBER;
-            arg.numVal = lua_tonumber(callingL, idx);
-            break;
-        case LUA_TVECTOR:
-        {
-            const float* v = lua_tovector(callingL, idx);
-            arg.type = CommArg::VECTOR;
-            if (v)
-            {
-                arg.vecVal[0] = v[0];
-                arg.vecVal[1] = v[1];
-                arg.vecVal[2] = v[2];
-            }
-            break;
-        }
-        case LUA_TSTRING:
-        {
-            size_t len = 0;
-            const char* s = lua_tolstring(callingL, idx, &len);
-            arg.type = CommArg::STRING;
-            arg.strVal.assign(s, len);
-            break;
-        }
-        case LUA_TUSERDATA:
-        {
-            const char* tn = luaL_typename(callingL, idx);
-            if (tn && strcmp(tn, "Instance") == 0)
-            {
-                arg.type = CommArg::USERDATA;
-                arg.udPtr = lua_touserdata(callingL, idx);
-            }
-            else
-            {
-                arg.type = CommArg::NIL;
-            }
-            break;
-        }
-        default:
-            arg.type = CommArg::NIL;
-            break;
-        }
-        args->push_back(std::move(arg));
-    }
-
-    // Dispatch to main thread and any Actor subscribers via YieldQueue
-    {
-        std::lock_guard<std::mutex> qlock(Shared::YieldQueueMutex);
-        Shared::YieldQueue.emplace(
-            [mainL, mainSignalRef, subs, args]()
-            {
-                lua_State* mainRoot = (mainL && mainL->global) ? mainL->global->mainthread : mainL;
-                FireSignalSafe(mainRoot, mainSignalRef, *args);
-                for (const auto& sub : subs)
-                {
-                    if (!sub.isMain && sub.L && sub.signalRef != LUA_NOREF)
-                        FireSignalSafe(sub.L, sub.signalRef, *args);
-                }
-            });
-    }
-}
-
-static int comm_fire(lua_State* L)
-{
-    int commId = (int)lua_tointeger(L, lua_upvalueindex(1));
-    int nargs = lua_gettop(L) - 1; // exclude self
-    if (nargs < 0)
-        nargs = 0;
-
-    DispatchFire(commId, L, 2, nargs);
-    return 0;
-}
-
-static int comm_internal_handler(lua_State* L)
-{
-    int commId = (int)lua_tointeger(L, lua_upvalueindex(1));
-    int nargs = lua_gettop(L);
-    if (nargs < 0)
-        nargs = 0;
-    DispatchFire(commId, L, 1, nargs);
-    return 0;
-}
-
-static int comm_connect(lua_State* L)
-{
-    int cbIdx = 0;
-    if (lua_isfunction(L, 2))
-        cbIdx = 2;
-    else if (lua_isfunction(L, 1))
-        cbIdx = 1;
-    else
-        luaL_checktype(L, 1, LUA_TFUNCTION);
-
-    lua_pushvalue(L, lua_upvalueindex(1)); // channel table
-    lua_getfield(L, -1, "Event");
-    lua_remove(L, -2); // Event
-    if (lua_isnil(L, -1))
-    {
-        lua_pop(L, 1);
-        return 0;
-    }
-    lua_getfield(L, -1, "Connect");
-    if (!lua_isfunction(L, -1))
-    {
-        lua_pop(L, 2);
-        return 0;
-    }
-    lua_pushvalue(L, -2); // Event as self
-    lua_pushvalue(L, cbIdx);
-    if (lua_pcall(L, 2, 1, 0) != LUA_OK)
-    {
-        lua_error(L);
-        return 0;
-    }
-    lua_remove(L, -2); // drop Event, keep connection
-    return 1;
-}
-
-static void AttachCommChannelAPI(lua_State* L, int tableIdx, int commId)
-{
+    if (!L || !instancePtr)
+        return false;
     const int top = lua_gettop(L);
-    tableIdx = lua_absindex(L, tableIdx);
-
-    lua_pushvalue(L, tableIdx);
-    lua_pushcclosure(L, comm_connect, "Channel.connect", 1);
-    lua_setfield(L, tableIdx, "connect");
-    lua_pushvalue(L, tableIdx);
-    lua_pushcclosure(L, comm_connect, "Channel.Connect", 1);
-    lua_setfield(L, tableIdx, "Connect");
-
-    // Internal BindableEvent: mirrors the channel into Roblox's own event type
-    // and routes BindableEvent:Fire back into the cross-VM dispatcher.
-    lua_getglobal(L, "Instance");
-    if (lua_istable(L, -1))
-    {
-        lua_getfield(L, -1, "new");
-        lua_remove(L, -2);
-        if (lua_isfunction(L, -1))
-        {
-            lua_pushstring(L, "BindableEvent");
-            if (lua_pcall(L, 1, 1, 0) == LUA_OK)
-            {
-                const int instIdx = lua_gettop(L);
-                lua_pushvalue(L, instIdx);
-                lua_setfield(L, tableIdx, "Internal");
-
-                lua_getfield(L, instIdx, "Event");
-                if (!lua_isnil(L, -1))
-                {
-                    lua_getfield(L, -1, "Connect");
-                    if (lua_isfunction(L, -1))
-                    {
-                        lua_pushvalue(L, -2); // Event self
-                        lua_pushinteger(L, commId);
-                        lua_pushcclosure(L, comm_internal_handler, "ChannelInternal", 1);
-                        if (lua_pcall(L, 2, 0, 0) != LUA_OK)
-                            lua_pop(L, 1);
-                    }
-                    else
-                    {
-                        lua_pop(L, 1);
-                    }
-                }
-                lua_pop(L, 1); // Event
-            }
-            else
-            {
-                lua_pop(L, 1); // error
-            }
-        }
-        else
-        {
-            lua_pop(L, 1);
-        }
-    }
-    else
-    {
-        lua_pop(L, 1);
-    }
+    InstanceSharedPtrSlot slot{reinterpret_cast<void*>(instancePtr), control};
+    Roblox::PushInstance(L, &slot);
+    if (lua_isuserdata(L, -1))
+        return true;
     lua_settop(L, top);
+    return false;
 }
 
 int create_comm_channel(lua_State* L)
@@ -1020,65 +687,65 @@ int create_comm_channel(lua_State* L)
         commId = nextCommId++;
     }
 
-    lua_newtable(L);
-    int objIdx = lua_gettop(L);
-
-    // Create Signal for .Event
-    lua_getglobal(L, "Signal");
-    if (lua_istable(L, -1))
+    // The channel is a BindableEvent: the engine copies the arguments and
+    // delivers to connections in every VM that obtained it, instead of the
+    // executor encoding the payload and pushing it into every VM by hand.
+    lua_getglobal(L, "Instance");
+    if (!lua_istable(L, -1))
+        luaL_error(L, "create_comm_channel: Instance library unavailable");
+    lua_getfield(L, -1, "new");
+    lua_remove(L, -2);
+    if (!lua_isfunction(L, -1))
+        luaL_error(L, "create_comm_channel: Instance.new unavailable");
+    lua_pushstring(L, "BindableEvent");
+    if (lua_pcall(L, 1, 1, 0) != LUA_OK)
     {
-        lua_getfield(L, -1, "new");
-        if (lua_isfunction(L, -1))
-        {
-            if (lua_pcall(L, 0, 1, 0) == LUA_OK)
-            {
-                lua_setfield(L, objIdx, "Event");
-            }
-            else
-            {
-                lua_pop(L, 1);
-                lua_newtable(L);
-                lua_setfield(L, objIdx, "Event");
-            }
-        }
-        else
-        {
-            lua_pop(L, 1);
-            lua_newtable(L);
-            lua_setfield(L, objIdx, "Event");
-        }
+        const char* err = lua_tostring(L, -1);
+        luaL_error(L, "create_comm_channel: %s", err ? err : "Instance.new failed");
     }
-    else
+    if (!lua_isuserdata(L, -1))
+        luaL_error(L, "create_comm_channel: Instance.new returned no object");
+
+    // Actor VMs that relay through this channel are sandboxed threads;
+    // a non-Sandboxed BindableEvent refuses their Fire calls. Set it on the
+    // engine instance before any wrapper leaves this VM.
+    lua_pushboolean(L, true);
+    lua_setfield(L, -2, "Sandboxed");
+
+    const int instIdx = lua_gettop(L);
+    uintptr_t instPtr = 0;
+    void* control = nullptr;
+    void* payload = lua_touserdata(L, instIdx);
+    // Instance userdata begins with the shared_ptr<Instance> the engine built
+    // (raw pointer, control block); instance.cpp passes the same bytes straight
+    // to InstanceBridge::Push. Reusing the control block lets other VMs push
+    // owning wrappers whose signals actually receive events.
+    if (payload && lua_objlen(L, instIdx) >= 2 * sizeof(void*))
     {
-        lua_pop(L, 1);
-        lua_newtable(L);
-        lua_setfield(L, objIdx, "Event");
+        instPtr = *reinterpret_cast<const uintptr_t*>(payload);
+        control = reinterpret_cast<void**>(payload)[1];
     }
+    if (!instPtr || !CheckMemory(instPtr))
+        luaL_error(L, "create_comm_channel: failed to create BindableEvent");
+    if (!control)
+        luaL_error(L, "create_comm_channel: BindableEvent wrapper has no control block");
 
-    // Ref the .Event Signal for cross-thread fire
-    lua_getfield(L, objIdx, "Event");
-    int signalRef = lua_ref(L, -1);
-    lua_pop(L, 1);
-
-    // Ref the channel object itself
-    lua_pushvalue(L, objIdx);
-    int channelRef = lua_ref(L, -1);
+    lua_pushvalue(L, instIdx);
+    const int channelRef = lua_ref(L, -1);
     lua_pop(L, 1);
 
     {
         std::lock_guard<std::mutex> lock(commMutex);
-        commIdToData[commId] = {channelRef, signalRef, L};
+        CommChannelData data;
+        data.channelRef = channelRef;
+        data.mainL = L;
+        data.bindable = instPtr;
+        data.control = control;
+        commIdToData[commId] = std::move(data);
     }
 
-    // Fire function (works on main thread directly)
     lua_pushinteger(L, commId);
-    lua_pushcclosure(L, comm_fire, "CommFire", 1);
-    lua_setfield(L, objIdx, "Fire");
-
-    AttachCommChannelAPI(L, objIdx, commId);
-
-    lua_pushinteger(L, commId);
-    lua_pushvalue(L, objIdx);
+    lua_insert(L, -2);
     return 2;
 }
 
@@ -1090,10 +757,12 @@ int get_comm_channel(lua_State* L)
         return 1;
     }
 
-    int commId = (int)lua_tointeger(L, 1);
+    const int commId = static_cast<int>(lua_tointeger(L, 1));
 
     int mainChannelRef = LUA_NOREF;
     int existingProxyRef = LUA_NOREF;
+    uintptr_t bindablePtr = 0;
+    void* control = nullptr;
     bool isSameVm = false;
     bool missing = false;
     {
@@ -1103,18 +772,20 @@ int get_comm_channel(lua_State* L)
         {
             missing = true;
         }
-        else if (L->global == it->second.mainL->global)
+        else if (it->second.mainL && L->global == it->second.mainL->global)
         {
             isSameVm = true;
             mainChannelRef = it->second.channelRef;
         }
         else
         {
-            for (const auto& sub : it->second.subscribers)
+            bindablePtr = it->second.bindable;
+            control = it->second.control;
+            for (const auto& proxy : it->second.proxies)
             {
-                if (sub.L && sub.L->global == L->global && sub.proxyRef != LUA_NOREF)
+                if (proxy.global == L->global && proxy.proxyRef != LUA_NOREF)
                 {
-                    existingProxyRef = sub.proxyRef;
+                    existingProxyRef = proxy.proxyRef;
                     break;
                 }
             }
@@ -1138,54 +809,29 @@ int get_comm_channel(lua_State* L)
         return 1;
     }
 
-    // Different VM (Actor thread) — build proxy table OUTSIDE commMutex so lua_pcall never holds lock
-    lua_newtable(L);
-    const int proxyIdx = lua_gettop(L);
-
-    // Create a Signal on this Actor's VM for .Event
-    lua_getglobal(L, "Signal");
-    if (lua_istable(L, -1))
+    if (!PushInstanceBySlot(L, bindablePtr, control))
     {
-        lua_getfield(L, -1, "new");
-        if (lua_isfunction(L, -1) && lua_pcall(L, 0, 1, 0) == LUA_OK)
-        {
-            lua_setfield(L, proxyIdx, "Event");
-            lua_pop(L, 1); // pop Signal
-        }
-        else
-        {
-            lua_pop(L, 2);
-            lua_newtable(L);
-            lua_setfield(L, proxyIdx, "Event");
-        }
-    }
-    else
-    {
-        lua_pop(L, 1);
-        lua_newtable(L);
-        lua_setfield(L, proxyIdx, "Event");
+        lua_pushnil(L);
+        return 1;
     }
 
-    lua_getfield(L, proxyIdx, "Event");
-    const int actorSignalRef = lua_ref(L, -1);
-    lua_pop(L, 1);
-
-    lua_pushinteger(L, commId);
-    lua_pushcclosure(L, comm_fire, "CommFire", 1);
-    lua_setfield(L, proxyIdx, "Fire");
-
-    AttachCommChannelAPI(L, proxyIdx, commId);
-
-    lua_pushvalue(L, proxyIdx);
     const int proxyRef = lua_ref(L, -1);
-    lua_pop(L, 1);
 
-    lua_State* actorMain = (L && L->global && L->global->mainthread) ? L->global->mainthread : L;
+    lua_State* ownerMain = (L->global && L->global->mainthread) ? L->global->mainthread : L;
     {
         std::lock_guard<std::mutex> lock(commMutex);
         auto it = commIdToData.find(commId);
         if (it != commIdToData.end())
-            it->second.subscribers.push_back({actorMain, actorSignalRef, proxyRef, false});
+        {
+            bool exists = false;
+            for (const auto& proxy : it->second.proxies)
+            {
+                if (proxy.global == L->global)
+                    exists = true;
+            }
+            if (!exists)
+                it->second.proxies.push_back({L->global, ownerMain, proxyRef});
+        }
     }
     return 1;
 }

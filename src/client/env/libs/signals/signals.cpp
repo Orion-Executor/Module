@@ -12,11 +12,73 @@
 #include <lgc.h>
 #include <lobject.h>
 
+#include <cstdlib>
 #include <mutex>
 #include <unordered_set>
+#include <utility>
 
 namespace
 {
+static uint64_t gcv2NowUs()
+{
+    static const uint64_t freq = []
+    {
+        LARGE_INTEGER f{};
+        QueryPerformanceFrequency(&f);
+        return static_cast<uint64_t>(f.QuadPart ? f.QuadPart : 1);
+    }();
+    LARGE_INTEGER c{};
+    QueryPerformanceCounter(&c);
+    return static_cast<uint64_t>(c.QuadPart) * 1000000ULL / freq;
+}
+
+// TEMP instrumentation (revert before finishing): hot-path signal counters.
+inline std::atomic<uint64_t> g_dbgDispatchCalls{0};
+inline std::atomic<uint64_t> g_dbgDispatchFail{0};
+inline std::atomic<uint64_t> g_dbgDispatchArgs{0};
+inline std::atomic<uint64_t> g_dbgDispatchTables{0};
+inline std::atomic<uint64_t> g_dbgDispatchUs{0};
+inline std::atomic<uint64_t> g_dbgDispatchCopyUs{0};
+inline std::atomic<uint64_t> g_dbgIndexCalls{0};
+inline std::atomic<uint64_t> g_dbgIndexUs{0};
+inline std::atomic<uint64_t> g_dbgIndexForeignCalls{0};
+inline std::atomic<uint64_t> g_dbgIndexForeignUs{0};
+inline std::atomic<uint64_t> g_dbgIndexFnCalls{0};
+inline std::atomic<uint64_t> g_dbgIndexThreadCalls{0};
+inline std::atomic<uint64_t> g_dbgPushCalls{0};
+inline std::atomic<uint64_t> g_dbgPushUs{0};
+inline std::atomic<uint64_t> g_dbgGcvOwnUs{0};
+inline std::atomic<uint64_t> g_dbgGcvOnceUs{0};
+inline std::atomic<uint64_t> g_dbgGcvPushCallUs{0};
+inline std::atomic<uint64_t> g_dbgGcvSlotUs{0};
+inline std::atomic<uint64_t> g_dbgGcvTrackedUs{0};
+inline std::atomic<uint64_t> g_dbgGcvSetiUs{0};
+inline std::atomic<uint64_t> g_dbgGcvProxyTotalUs{0};
+inline std::atomic<uint64_t> g_dbgGcvWalkTotalUs{0};
+inline std::atomic<uint64_t> g_dbgGcvPreTotalUs{0};
+inline std::atomic<uint64_t> g_dbgGcvTypeTotalUs{0};
+inline std::atomic<uint64_t> g_dbgGcvKeyTotalUs{0};
+inline std::atomic<uint64_t> g_dbgGcvLockTotalUs{0};
+inline std::atomic<uint64_t> g_dbgPushHitN{0};
+inline std::atomic<uint64_t> g_dbgPushCacheLookupUs{0};
+inline std::atomic<uint64_t> g_dbgPushValidateUs{0};
+
+struct DbgScopeTimer
+{
+    uint64_t start;
+    std::atomic<uint64_t>* total;
+    std::atomic<uint64_t>* count;
+    DbgScopeTimer(std::atomic<uint64_t>* t, std::atomic<uint64_t>* c = nullptr)
+        : start(gcv2NowUs()), total(t), count(c) {}
+    ~DbgScopeTimer()
+    {
+        if (total)
+            total->fetch_add(gcv2NowUs() - start, std::memory_order_relaxed);
+        if (count)
+            count->fetch_add(1, std::memory_order_relaxed);
+    }
+};
+
 struct RegionCacheEntry
 {
     uintptr_t start = 0;
@@ -29,7 +91,17 @@ static bool IsReadableRangeCached(uintptr_t start, size_t size)
     if (start < 0x10000 || start >= 0x00007FFFFFFFFFFFULL || start + size < start)
         return false;
 
-    static thread_local RegionCacheEntry cache[256]{};
+    // Connection nodes, weak objects and their Lua threads are allocated in the
+    // same 64 KiB heap pages, so the old direct-mapped cache indexed on
+    // (start >> 16) & 255 thrashed and every read fell through to VirtualQuery.
+    // 8-way sets keyed on mixed page/region bits keep a hot connection cached.
+    // The victim index is per-set: a single global counter evicted the way a
+    // wide calibration scan was about to reuse next, so every scanned read
+    // missed and re-queried (measured 286ms under the signal mutex).
+    constexpr uint32_t kSetCount = 1024;
+    constexpr uint32_t kWays = 8;
+    static thread_local RegionCacheEntry cache[kSetCount][kWays]{};
+    static thread_local uint32_t setVictim[kSetCount]{};
     static thread_local uint64_t cacheTick = 0;
     static thread_local uint32_t checkCounter = 0;
 
@@ -44,9 +116,14 @@ static bool IsReadableRangeCached(uintptr_t start, size_t size)
     }
 
     const uintptr_t reqEnd = start + size;
-    RegionCacheEntry& entry = cache[(start >> 16) & 255u];
-    if (start >= entry.start && reqEnd <= entry.end)
-        return entry.valid;
+    const uint32_t set = static_cast<uint32_t>(((start >> 12) ^ (start >> 24) ^ (start >> 36)) & (kSetCount - 1u));
+    RegionCacheEntry* ways = cache[set];
+    for (uint32_t i = 0; i < kWays; ++i)
+    {
+        const RegionCacheEntry& entry = ways[i];
+        if (start >= entry.start && reqEnd <= entry.end)
+            return entry.valid;
+    }
 
     MEMORY_BASIC_INFORMATION info{};
     if (VirtualQuery(reinterpret_cast<const void*>(start), &info, sizeof(info)) != sizeof(info))
@@ -54,7 +131,7 @@ static bool IsReadableRangeCached(uintptr_t start, size_t size)
     const uintptr_t regStart = reinterpret_cast<uintptr_t>(info.BaseAddress);
     const uintptr_t regEnd = regStart + info.RegionSize;
     const bool ok = info.State == MEM_COMMIT && !(info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && reqEnd <= regEnd;
-    entry = {regStart, regEnd, ok};
+    ways[setVictim[set]++ & (kWays - 1u)] = {regStart, regEnd, ok};
     return ok;
 }
 } // namespace
@@ -62,6 +139,30 @@ static bool IsReadableRangeCached(uintptr_t start, size_t size)
 template <typename T> __forceinline static bool IsPtrValid(T value)
 {
     return IsReadableRangeCached(reinterpret_cast<uintptr_t>(reinterpret_cast<const void*>(value)), sizeof(T));
+}
+
+// Connection nodes are always heap allocations. Pointers into image/mapped
+// regions are static sentinels or unrelated data, never a list node.
+// Page-granular memo of the VirtualQuery verdict: calibration scans probe
+// thousands of candidate pointers, and an uncached query per probe is what
+// made the first getconnections() on a class take ~300ms.
+static bool is_heap_address(uintptr_t address)
+{
+    constexpr uint32_t kPageSets = 1024;
+    static thread_local uintptr_t pageTags[kPageSets]{};
+    static thread_local bool pageHeap[kPageSets]{};
+    const uintptr_t page = address >> 12;
+    const uint32_t slot = static_cast<uint32_t>(page) & (kPageSets - 1u);
+    if (pageTags[slot] == page)
+        return pageHeap[slot];
+
+    MEMORY_BASIC_INFORMATION info{};
+    const bool ok = VirtualQuery(reinterpret_cast<void*>(address), &info, sizeof(info)) &&
+                    info.State == MEM_COMMIT && info.Type == MEM_PRIVATE &&
+                    !(info.Protect & (PAGE_NOACCESS | PAGE_GUARD));
+    pageTags[slot] = page;
+    pageHeap[slot] = ok;
+    return ok;
 }
 
 inline bool signal_safe_read(const void* address, void* output, size_t size)
@@ -107,46 +208,133 @@ constexpr uintptr_t weak_object_ref_legacy = 0x48;
 } // namespace ConnOffsets
 
 static lua_State* get_connection_thread(std::uintptr_t weak_obj);
+static bool lua_thread_looks_alive(lua_State* thread);
 
-static std::uintptr_t read_weak_object_field(std::uintptr_t slot_wrapper)
+static bool weak_obj_has_ref(std::uintptr_t weak_obj)
 {
+    if (!weak_obj || !IsPtrValid(weak_obj))
+        return false;
+    std::int32_t fnCand = 0;
+    std::int32_t thCand = 0;
+    const bool readA = signal_safe_read(
+        reinterpret_cast<void*>(weak_obj + ConnOffsets::SlotWrapper::function_id_fallback), &fnCand, sizeof(fnCand));
+    const bool readB = signal_safe_read(reinterpret_cast<void*>(weak_obj + ConnOffsets::SlotWrapper::function_id),
+                                        &thCand, sizeof(thCand));
+    return (readA && fnCand > 0 && fnCand < 0x1000000) || (readB && thCand > 0 && thCand < 0x1000000);
+}
+
+static bool weak_obj_has_lua_func(std::uintptr_t weak_obj, lua_State* fallbackState = nullptr)
+{
+    if (!weak_obj || !IsPtrValid(weak_obj))
+        return false;
+    lua_State* thread = get_connection_thread(weak_obj);
+    lua_State* refState = nullptr;
+    if (thread && lua_thread_looks_alive(thread))
+        refState = thread;
+    else if (fallbackState && lua_thread_looks_alive(fallbackState))
+        refState = fallbackState;
+    if (!refState)
+        return false;
+
+    for (const uintptr_t off : {ConnOffsets::SlotWrapper::function_id_fallback, ConnOffsets::SlotWrapper::function_id})
+    {
+        std::int32_t cand = 0;
+        if (!signal_safe_read(reinterpret_cast<void*>(weak_obj + off), &cand, sizeof(cand)) || cand <= 0 ||
+            cand >= 0x1000000)
+            continue;
+        lua_getref(refState, cand);
+        const bool isFn = lua_isfunction(refState, -1);
+        lua_pop(refState, 1);
+        if (isFn)
+            return true;
+    }
+    return false;
+}
+
+static int weak_obj_score(std::uintptr_t ptr, lua_State* fallbackState = nullptr)
+{
+    if (!ptr || !IsPtrValid(ptr))
+        return 0;
+    const bool hasThread = get_connection_thread(ptr) != nullptr;
+    const bool hasLuaFn = weak_obj_has_lua_func(ptr, fallbackState);
+    const bool hasRef = hasLuaFn || weak_obj_has_ref(ptr);
+    if (hasThread && hasLuaFn)
+        return 6;
+    if (hasLuaFn)
+        return 5;
+    if (hasThread && hasRef)
+        return 4;
+    if (hasThread)
+        return 3;
+    if (hasRef)
+        return 2;
+    return 1;
+}
+
+static std::uintptr_t read_weak_object_field(std::uintptr_t slot_wrapper, lua_State* fallbackState = nullptr,
+                                             std::uintptr_t* srcOut = nullptr)
+{
+    if (srcOut)
+        *srcOut = 0;
     if (!slot_wrapper || !IsPtrValid(slot_wrapper))
         return 0;
 
-    std::uintptr_t fallback = 0;
-    std::uintptr_t refFallback = 0;
+    std::uintptr_t bestPtr = 0;
+    std::uintptr_t bestSrc = 0;
+    int bestScore = 0;
+    auto consider = [&](std::uintptr_t ptr, std::uintptr_t fieldAddr) -> bool
+    {
+        const int score = weak_obj_score(ptr, fallbackState);
+        if (score > bestScore)
+        {
+            bestScore = score;
+            bestPtr = ptr;
+            bestSrc = fieldAddr;
+            if (bestScore == 6)
+                return true;
+        }
+        return false;
+    };
+
     for (const uintptr_t candidate :
          {ConnOffsets::SlotWrapper::weak_object_ref, ConnOffsets::SlotWrapper::weak_object_ref_fallback,
           ConnOffsets::SlotWrapper::weak_object_ref_legacy, ConnOffsets::weak_object_ref_legacy, uintptr_t{0x60},
           uintptr_t{0x28}, uintptr_t{0x38}, uintptr_t{0x80}, uintptr_t{0x88}})
     {
+        const uintptr_t fieldAddr = slot_wrapper + candidate;
         std::uintptr_t ptr = 0;
-        if (signal_safe_read(reinterpret_cast<void*>(slot_wrapper + candidate), &ptr, sizeof(ptr)))
+        if (signal_safe_read(reinterpret_cast<void*>(fieldAddr), &ptr, sizeof(ptr)) && ptr && IsPtrValid(ptr))
         {
-            if (ptr && IsPtrValid(ptr))
+            if (consider(ptr, fieldAddr))
             {
-                if (get_connection_thread(ptr) != nullptr)
-                    return ptr;
-                if (!refFallback)
-                {
-                    std::int32_t fnCand = 0;
-                    std::int32_t thCand = 0;
-                    if (signal_safe_read(reinterpret_cast<void*>(ptr + ConnOffsets::SlotWrapper::function_id_fallback),
-                                         &fnCand, sizeof(fnCand)) &&
-                        signal_safe_read(reinterpret_cast<void*>(ptr + ConnOffsets::SlotWrapper::function_id), &thCand,
-                                         sizeof(thCand)) &&
-                        ((fnCand > 0 && fnCand < 0x1000000) || (thCand > 0 && thCand < 0x1000000)))
-                    {
-                        refFallback = ptr;
-                    }
-                }
-                if (!fallback)
-                    fallback = ptr;
+                if (srcOut)
+                    *srcOut = bestSrc;
+                return bestPtr;
             }
         }
     }
 
-    return refFallback ? refFallback : fallback;
+    if (bestScore < 5)
+    {
+        for (uintptr_t off = 0x08; off <= 0xC0; off += 0x08)
+        {
+            const uintptr_t fieldAddr = slot_wrapper + off;
+            std::uintptr_t ptr = 0;
+            if (signal_safe_read(reinterpret_cast<void*>(fieldAddr), &ptr, sizeof(ptr)) && ptr && IsPtrValid(ptr))
+            {
+                if (consider(ptr, fieldAddr))
+                {
+                    if (srcOut)
+                        *srcOut = bestSrc;
+                    return bestPtr;
+                }
+            }
+        }
+    }
+
+    if (srcOut)
+        *srcOut = bestSrc;
+    return bestPtr;
 }
 
 struct connection_struct
@@ -156,41 +344,31 @@ struct connection_struct
     bool IsValid;
     bool ForeignState;
     std::uintptr_t weakIdentity;
+    std::uintptr_t weakSrc; // address the weakIdentity pointer was read from; re-read as a cheap liveness check
     std::uintptr_t waitIdentity;
+    std::uintptr_t slotWrapperIdentity;
     uint64_t generation;
     std::uintptr_t owningInstance; // BindableEvent owner, for native foreign-state dispatch
     std::uintptr_t headSlotAddr;
+    bool trackedRefs;
 };
 
-static bool connection_proxy_live(connection_struct* con);
+static bool connection_proxy_live(connection_struct* con, lua_State* L = nullptr);
 static bool connection_has_disconnect_marker(std::uintptr_t connection);
-static bool lua_thread_looks_alive(lua_State* thread);
-static std::uintptr_t get_weak_object_ptr(std::uintptr_t signalPtr);
+static void refresh_connection_generation();
+static std::uintptr_t get_weak_object_ptr(std::uintptr_t signalPtr, lua_State* fallbackState = nullptr,
+                                          std::uintptr_t* srcOut = nullptr);
 static lua_State* get_wait_thread(std::uintptr_t signalPtr);
 
 struct CachedConnectionTable
 {
     int ref;
     uint64_t generation;
+    uint64_t lastUse;
+    connection_struct* con;
 };
 
-struct ConnectionCacheKey
-{
-    global_State* global;
-    std::uintptr_t node;
-    bool operator==(const ConnectionCacheKey& o) const
-    {
-        return global == o.global && node == o.node;
-    }
-};
-
-struct ConnectionCacheKeyHasher
-{
-    size_t operator()(const ConnectionCacheKey& k) const noexcept
-    {
-        return std::hash<const void*>{}(k.global) ^ (std::hash<std::uintptr_t>{}(k.node) * 0x9E3779B97F4A7C15ULL);
-    }
-};
+constexpr size_t kMaxCachedConnectionsPerState = 512;
 
 namespace Signals
 {
@@ -201,8 +379,9 @@ std::vector<RenderStepBinding> RenderStepBindings;
 std::vector<RenderStepBinding2> RenderStepBindings2;
 } // namespace Signals
 
-inline std::unordered_map<ConnectionCacheKey, CachedConnectionTable, ConnectionCacheKeyHasher> g_connection_cache;
+inline std::unordered_map<global_State*, std::unordered_map<std::uintptr_t, CachedConnectionTable>> g_connection_cache;
 inline std::mutex g_connection_cache_mutex;
+inline uint64_t g_connection_cache_seq = 0;
 inline std::recursive_mutex g_signalMutex;
 inline std::unordered_set<std::uintptr_t> g_fired_connections;
 
@@ -212,14 +391,18 @@ inline std::unordered_set<std::uintptr_t> g_fired_connections;
 struct DisabledSlotState
 {
     std::uintptr_t weakObj;
+    std::uintptr_t slotWrapper;
     lua_State* thread;
     std::int32_t origFuncId;
     std::int32_t noopFuncId;
+    std::int32_t backupFuncRef;
     std::uintptr_t funcOff;
     bool hadNativeThread;
 };
 
 inline std::unordered_map<std::uintptr_t, DisabledSlotState> g_disabled_slot_funcs;
+inline std::unordered_map<std::uintptr_t, std::uintptr_t> g_disabled_enabled_values;
+inline std::unordered_map<global_State*, std::pair<uint64_t, std::int32_t>> g_noop_refs;
 inline uint64_t g_disconnected_generation = 0;
 
 // Fallback disconnect tracking for connections without a writable Lua function
@@ -234,8 +417,11 @@ inline std::unordered_map<std::uintptr_t, ExtraDisconnectedState> g_extra_discon
 
 static lua_State* get_wait_thread(std::uintptr_t signalPtr);
 
-static std::uintptr_t get_weak_object_via_chain(std::uintptr_t signalPtr)
+static std::uintptr_t get_weak_object_via_chain(std::uintptr_t signalPtr, lua_State* fallbackState = nullptr,
+                                                std::uintptr_t* srcOut = nullptr)
 {
+    if (srcOut)
+        *srcOut = 0;
     std::uintptr_t val0 = 0;
     if (!signal_safe_read(reinterpret_cast<void*>(signalPtr + 0x68), &val0, sizeof(val0)))
         return 0;
@@ -248,61 +434,96 @@ static std::uintptr_t get_weak_object_via_chain(std::uintptr_t signalPtr)
     if (!val1 || !IsPtrValid(val1))
         return 0;
 
-    return read_weak_object_field(val1);
+    return read_weak_object_field(val1, fallbackState, srcOut);
 }
 
-static std::uintptr_t get_weak_object_ptr(std::uintptr_t signalPtr)
+static std::uintptr_t get_weak_object_ptr(std::uintptr_t signalPtr, lua_State* fallbackState, std::uintptr_t* srcOut)
 {
-    std::uintptr_t fallback = 0;
-    std::uintptr_t slot_wrapper = 0;
-    if (signal_safe_read(reinterpret_cast<void*>(signalPtr + ConnOffsets::Connection::slot_wrapper), &slot_wrapper,
-                         sizeof(slot_wrapper)) &&
-        slot_wrapper && IsPtrValid(slot_wrapper))
+    if (srcOut)
+        *srcOut = 0;
+    std::uintptr_t bestPtr = 0;
+    std::uintptr_t bestSrc = 0;
+    int bestScore = 0;
+    auto consider = [&](std::uintptr_t cand, std::uintptr_t fieldAddr) -> bool
     {
-        if (const auto direct = read_weak_object_field(slot_wrapper))
+        const int score = weak_obj_score(cand, fallbackState);
+        if (score > bestScore)
         {
-            if (get_connection_thread(direct) != nullptr)
-                return direct;
-            fallback = direct;
+            bestScore = score;
+            bestPtr = cand;
+            bestSrc = fieldAddr;
+        }
+        return bestScore == 6;
+    };
+
+    std::uintptr_t slot_wrapper = 0;
+    const uintptr_t slotField = signalPtr + ConnOffsets::Connection::slot_wrapper;
+    if (signal_safe_read(reinterpret_cast<void*>(slotField), &slot_wrapper, sizeof(slot_wrapper)) && slot_wrapper &&
+        IsPtrValid(slot_wrapper))
+    {
+        std::uintptr_t src = 0;
+        const auto direct = read_weak_object_field(slot_wrapper, fallbackState, &src);
+        if (direct && consider(direct, src))
+        {
+            if (srcOut)
+                *srcOut = bestSrc;
+            return bestPtr;
+        }
+        if (consider(slot_wrapper, slotField))
+        {
+            if (srcOut)
+                *srcOut = bestSrc;
+            return bestPtr;
         }
     }
 
-    if (const auto chained = get_weak_object_via_chain(signalPtr))
     {
-        if (get_connection_thread(chained) != nullptr)
-            return chained;
-        if (!fallback)
-            fallback = chained;
+        std::uintptr_t src = 0;
+        const auto chained = get_weak_object_via_chain(signalPtr, fallbackState, &src);
+        if (chained && consider(chained, src))
+        {
+            if (srcOut)
+                *srcOut = bestSrc;
+            return bestPtr;
+        }
     }
 
-    for (uintptr_t off = 0x08; off <= 0x80; off += 0x08)
+    for (uintptr_t off = 0x08; off <= 0xC0; off += 0x08)
     {
+        const uintptr_t fieldAddr = signalPtr + off;
         std::uintptr_t ptr = 0;
-        if (!signal_safe_read(reinterpret_cast<void*>(signalPtr + off), &ptr, sizeof(ptr)) || !ptr || !IsPtrValid(ptr))
+        if (!signal_safe_read(reinterpret_cast<void*>(fieldAddr), &ptr, sizeof(ptr)) || !ptr || !IsPtrValid(ptr))
             continue;
-        if (get_connection_thread(ptr) != nullptr)
-            return ptr;
-        if (const auto w = read_weak_object_field(ptr))
+        if (consider(ptr, fieldAddr))
         {
-            if (get_connection_thread(w) != nullptr)
-                return w;
-            if (!fallback)
-                fallback = w;
+            if (srcOut)
+                *srcOut = bestSrc;
+            return bestPtr;
+        }
+        std::uintptr_t src = 0;
+        const auto w = read_weak_object_field(ptr, fallbackState, &src);
+        if (w && consider(w, src))
+        {
+            if (srcOut)
+                *srcOut = bestSrc;
+            return bestPtr;
         }
         std::uintptr_t inner = 0;
         if (signal_safe_read(reinterpret_cast<void*>(ptr + 0x08), &inner, sizeof(inner)) && inner && IsPtrValid(inner))
         {
-            if (const auto w2 = read_weak_object_field(inner))
+            const auto w2 = read_weak_object_field(inner, fallbackState, &src);
+            if (w2 && consider(w2, src))
             {
-                if (get_connection_thread(w2) != nullptr)
-                    return w2;
-                if (!fallback)
-                    fallback = w2;
+                if (srcOut)
+                    *srcOut = bestSrc;
+                return bestPtr;
             }
         }
     }
 
-    return fallback;
+    if (srcOut)
+        *srcOut = bestSrc;
+    return bestPtr;
 }
 
 static lua_State* get_connection_thread(std::uintptr_t weak_obj)
@@ -347,60 +568,66 @@ static bool lua_thread_looks_alive(lua_State* thread)
     return true;
 }
 
-static bool connection_has_disconnect_marker(std::uintptr_t connection)
+static bool thread_is_executor_state(lua_State* thread)
 {
-    if (!connection || !IsPtrValid(connection))
-        return false;
-    const std::uintptr_t weakObj = get_weak_object_ptr(connection);
-    if (!weakObj)
-        return false;
-    lua_State* thread = get_connection_thread(weakObj);
     if (!thread || !lua_thread_looks_alive(thread))
         return false;
-    for (const uintptr_t funcOff :
-         {ConnOffsets::SlotWrapper::function_id, ConnOffsets::SlotWrapper::function_id_fallback, uintptr_t{0x28},
-          uintptr_t{0x38}, uintptr_t{0x3C}, uintptr_t{0x40}})
-    {
-        std::int32_t function_id = 0;
-        if (!signal_safe_read(reinterpret_cast<void*>(weakObj + funcOff), &function_id, sizeof(function_id)) ||
-            function_id <= 0)
-            continue;
-        bool marked = false;
-        lua_getref(thread, function_id);
-        if (lua_isfunction(thread, -1))
-        {
-            Closure* cl = clvalue(luaA_toobject(thread, -1));
-            marked = cl && cl->isC && cl->c.f == conn_marked_disconnected_stub;
-        }
-        lua_pop(thread, 1);
-        if (marked)
-            return true;
-    }
-    return false;
+    lua_State* owner = Shared::ExploitThread;
+    if (!owner || !lua_thread_looks_alive(owner))
+        return false;
+    global_State* g = nullptr;
+    global_State* ownerG = nullptr;
+    if (!signal_safe_read(&thread->global, &g, sizeof(g)) || !g ||
+        !signal_safe_read(&owner->global, &ownerG, sizeof(ownerG)) || !ownerG)
+        return false;
+    return g == ownerG;
 }
 
-static void mark_connection_disconnected(std::uintptr_t connection, std::uintptr_t targetOff = 0)
+// conn_disconnect() is the only writer of the marker stub, and it records the
+// connection in g_extra_disconnected in the same locked section. Checking that
+// generation-scoped map replaces a weak-object walk plus six lua_getref probes
+// on every Connection property access.
+static bool connection_has_disconnect_marker(std::uintptr_t connection)
+{
+    if (!connection)
+        return false;
+    std::lock_guard<std::recursive_mutex> lk(g_signalMutex);
+    refresh_connection_generation();
+    return g_extra_disconnected.find(connection) != g_extra_disconnected.end();
+}
+
+static bool looks_like_dead_thread_lua_slot(std::uintptr_t connection, std::uintptr_t weak_obj,
+                                            lua_State* fallbackState);
+
+static void mark_connection_disconnected(std::uintptr_t connection, std::uintptr_t targetOff = 0,
+                                         lua_State* L = nullptr)
 {
     if (!connection || !IsPtrValid(connection))
         return;
-    const std::uintptr_t weakObj = get_weak_object_ptr(connection);
+    const std::uintptr_t weakObj = get_weak_object_ptr(connection, L);
     if (!weakObj)
         return;
     lua_State* thread = get_connection_thread(weakObj);
-    if (!thread || !lua_thread_looks_alive(thread))
+    lua_State* refState = nullptr;
+    if (thread_is_executor_state(thread))
+        refState = thread;
+    else if ((!thread || !lua_thread_looks_alive(thread)) && L && lua_thread_looks_alive(L) &&
+             looks_like_dead_thread_lua_slot(connection, weakObj, L))
+        refState = L;
+    if (!refState)
         return;
     if (!targetOff)
     {
         for (const uintptr_t funcOff :
-             {ConnOffsets::SlotWrapper::function_id, ConnOffsets::SlotWrapper::function_id_fallback, uintptr_t{0x28},
-              uintptr_t{0x38}, uintptr_t{0x3C}, uintptr_t{0x40}})
+             {ConnOffsets::SlotWrapper::function_id_fallback, ConnOffsets::SlotWrapper::function_id})
         {
             std::int32_t cand = 0;
-            if (signal_safe_read(reinterpret_cast<void*>(weakObj + funcOff), &cand, sizeof(cand)) && cand > 0)
+            if (signal_safe_read(reinterpret_cast<void*>(weakObj + funcOff), &cand, sizeof(cand)) && cand > 0 &&
+                cand < 0x1000000)
             {
-                lua_getref(thread, cand);
-                const bool isFn = lua_isfunction(thread, -1);
-                lua_pop(thread, 1);
+                lua_getref(refState, cand);
+                const bool isFn = lua_isfunction(refState, -1);
+                lua_pop(refState, 1);
                 if (isFn)
                 {
                     targetOff = funcOff;
@@ -409,11 +636,11 @@ static void mark_connection_disconnected(std::uintptr_t connection, std::uintptr
             }
         }
         if (!targetOff)
-            targetOff = ConnOffsets::SlotWrapper::function_id;
+            targetOff = ConnOffsets::SlotWrapper::function_id_fallback;
     }
-    lua_pushcfunction(thread, conn_marked_disconnected_stub, ("Connection.Disconnected"));
-    const int marker_ref = lua_ref(thread, -1);
-    lua_pop(thread, 1);
+    lua_pushcfunction(refState, conn_marked_disconnected_stub, ("Connection.Disconnected"));
+    const int marker_ref = lua_ref(refState, -1);
+    lua_pop(refState, 1);
     if (marker_ref > 0)
     {
         signal_safe_write(reinterpret_cast<void*>(weakObj + targetOff), &marker_ref, sizeof(marker_ref));
@@ -428,64 +655,124 @@ static void refresh_connection_generation()
     {
         g_disconnected_generation = generation;
         g_disabled_slot_funcs.clear();
+        g_disabled_enabled_values.clear();
+        g_noop_refs.clear();
         g_extra_disconnected.clear();
     }
 }
 
-static bool connection_is_disconnected(std::uintptr_t connection)
+static bool connection_is_disconnected(std::uintptr_t connection, lua_State* L = nullptr)
 {
     std::lock_guard<std::recursive_mutex> lk(g_signalMutex);
     refresh_connection_generation();
-    if (connection_has_disconnect_marker(connection))
-        return true;
-    if (!connection)
+    if (!connection || !IsPtrValid(connection))
         return false;
+    // Only connections we disconnected are recorded here; a normal connection
+    // must not pay get_weak_object_ptr + lua_getref on every enumeration.
     auto it = g_extra_disconnected.find(connection);
     if (it == g_extra_disconnected.end())
         return false;
     const ExtraDisconnectedState state = it->second;
-    const bool live = (state.weakObj && get_weak_object_ptr(connection) == state.weakObj) ||
+    const bool live = (state.weakObj && get_weak_object_ptr(connection, L) == state.weakObj) ||
                       (state.waitThread && get_wait_thread(connection) == state.waitThread);
     if (!live)
         g_extra_disconnected.erase(it);
     return live;
 }
 
-static bool disabled_state_is_live(std::uintptr_t connection, const DisabledSlotState& state)
+static bool disabled_slot_anchor_matches(std::uintptr_t connection, const DisabledSlotState& state,
+                                         lua_State* L = nullptr)
+{
+    if (get_weak_object_ptr(connection, L) == state.weakObj)
+        return true;
+    if (!state.slotWrapper)
+        return false;
+    std::uintptr_t curWrap = 0;
+    return signal_safe_read(reinterpret_cast<void*>(connection + ConnOffsets::Connection::slot_wrapper), &curWrap,
+                            sizeof(curWrap)) &&
+           curWrap == state.slotWrapper;
+}
+
+static bool disabled_state_is_live(std::uintptr_t connection, const DisabledSlotState& state, lua_State* L = nullptr)
 {
     if (!connection || !IsPtrValid(connection) || !state.weakObj || !IsPtrValid(state.weakObj))
         return false;
-    if (get_weak_object_ptr(connection) != state.weakObj)
+    if (!disabled_slot_anchor_matches(connection, state, L))
         return false;
     lua_State* curThread = get_connection_thread(state.weakObj);
-    if (state.hadNativeThread ? (curThread != state.thread) : (curThread != nullptr))
-        return false;
+    if (curThread && state.thread && lua_thread_looks_alive(curThread) && lua_thread_looks_alive(state.thread))
+    {
+        global_State* curGlobal = nullptr;
+        global_State* stateGlobal = nullptr;
+        if (signal_safe_read(&curThread->global, &curGlobal, sizeof(curGlobal)) &&
+            signal_safe_read(&state.thread->global, &stateGlobal, sizeof(stateGlobal)) && curGlobal && stateGlobal &&
+            curGlobal != stateGlobal)
+            return false;
+    }
+    const std::uintptr_t off = state.funcOff ? state.funcOff : ConnOffsets::SlotWrapper::function_id_fallback;
     std::int32_t function_id = 0;
-    const std::uintptr_t off = state.funcOff ? state.funcOff : ConnOffsets::SlotWrapper::function_id;
     signal_safe_read(reinterpret_cast<void*>(state.weakObj + off), &function_id, sizeof(function_id));
-    return function_id == state.noopFuncId;
+    if (function_id == state.noopFuncId)
+        return true;
+    const std::uintptr_t curWeak = get_weak_object_ptr(connection, L);
+    if (curWeak && curWeak != state.weakObj && IsPtrValid(curWeak))
+    {
+        std::int32_t curFnId = 0;
+        if (signal_safe_read(reinterpret_cast<void*>(curWeak + off), &curFnId, sizeof(curFnId)) &&
+            curFnId == state.noopFuncId)
+            return true;
+    }
+    return false;
 }
 
-static bool find_live_disabled_state(std::uintptr_t connection, DisabledSlotState* out)
+static bool find_live_disabled_state(std::uintptr_t connection, DisabledSlotState* out, lua_State* L = nullptr)
 {
     std::lock_guard<std::recursive_mutex> lk(g_signalMutex);
     auto it = g_disabled_slot_funcs.find(connection);
     if (it == g_disabled_slot_funcs.end())
         return false;
-    if (disabled_state_is_live(connection, it->second))
+    if (disabled_state_is_live(connection, it->second, L))
     {
         if (out)
             *out = it->second;
         return true;
     }
-    const DisabledSlotState stale = it->second;
+    if (L && lua_thread_looks_alive(L) && it->second.backupFuncRef > LUA_REFNIL && it->second.thread &&
+        lua_thread_looks_alive(it->second.thread))
+    {
+        global_State* stateGlobal = nullptr;
+        if (signal_safe_read(&it->second.thread->global, &stateGlobal, sizeof(stateGlobal)) &&
+            stateGlobal == L->global)
+            lua_unref(L, it->second.backupFuncRef);
+    }
+    // Never lua_unref stale.noopFuncId here: g_noop_refs shares that registry ID
+    // across all disabled connections in the same global_State, so freeing it
+    // turns active disabled slots into freelist numbers/reused threads.
     g_disabled_slot_funcs.erase(it);
-    if (stale.noopFuncId > 0 && lua_thread_looks_alive(stale.thread))
-        lua_unref(stale.thread, stale.noopFuncId);
     return false;
 }
 
-inline std::unordered_map<std::uintptr_t, std::pair<uint64_t, int>> g_node_fn_cache;
+struct NodeMetaCacheEntry
+{
+    uint64_t generation = 0;
+    bool weakResolved = false;
+    std::uintptr_t weakIdentity = 0;
+    std::uintptr_t weakSrc = 0;
+    std::uintptr_t waitIdentity = 0;
+    std::uintptr_t slotWrapperIdentity = 0;
+    std::uintptr_t connThread = 0;
+    std::uintptr_t threadGlobal = 0;
+    bool threadsResolved = false;
+    int fnRef = LUA_NOREF;
+    global_State* fnGlobal = nullptr;
+    std::uintptr_t owningInstance = 0;
+    bool ownerResolved = false;
+};
+inline std::unordered_map<std::uintptr_t, NodeMetaCacheEntry> g_node_fn_cache;
+inline std::atomic<int> g_metaHitCount{0};
+inline std::atomic<int> g_metaMissCount{0};
+inline std::atomic<int> g_fnResolvedCount{0};
+inline std::atomic<int> g_fnMissCount{0};
 inline std::unordered_map<std::uintptr_t, int> g_slot_function_ref_cache;
 inline std::unordered_set<std::uintptr_t> g_slot_sweep_failed;
 
@@ -552,32 +839,34 @@ static bool looks_like_dead_thread_lua_slot(std::uintptr_t connection, std::uint
     if (threadField != 0 && threadField < 0x10000)
         return false;
 
-    std::int32_t thRef = 0;
-    std::int32_t fnRef = 0;
-    if (!signal_safe_read(reinterpret_cast<void*>(weak_obj + ConnOffsets::SlotWrapper::function_id), &thRef,
-                          sizeof(thRef)) ||
-        !signal_safe_read(reinterpret_cast<void*>(weak_obj + ConnOffsets::SlotWrapper::function_id_fallback), &fnRef,
-                          sizeof(fnRef)))
+    std::int32_t refA = 0;
+    std::int32_t refB = 0;
+    if (!signal_safe_read(reinterpret_cast<void*>(weak_obj + ConnOffsets::SlotWrapper::function_id), &refA,
+                          sizeof(refA)) ||
+        !signal_safe_read(reinterpret_cast<void*>(weak_obj + ConnOffsets::SlotWrapper::function_id_fallback), &refB,
+                          sizeof(refB)))
         return false;
-    if (thRef < 0 || thRef >= 0x1000000 || fnRef < 0 || fnRef >= 0x1000000 || (thRef == 0 && fnRef == 0))
+    if (refA < 0 || refA >= 0x1000000 || refB < 0 || refB >= 0x1000000 || (refA == 0 && refB == 0))
         return false;
 
-    if (fnRef > 0)
+    auto matches_pair = [&](std::int32_t fnRef, std::int32_t thRef) -> bool
     {
+        if (fnRef <= 0)
+            return false;
         lua_getref(fallbackState, fnRef);
         const int fnType = lua_type(fallbackState, -1);
         lua_pop(fallbackState, 1);
-        if (fnType == LUA_TFUNCTION)
-        {
-            if (thRef == 0)
-                return true;
-            lua_getref(fallbackState, thRef);
-            const int thType = lua_type(fallbackState, -1);
-            lua_pop(fallbackState, 1);
-            return thType == LUA_TNIL || thType == LUA_TTHREAD;
-        }
-    }
-    return false;
+        if (fnType != LUA_TFUNCTION)
+            return false;
+        if (thRef == 0)
+            return true;
+        lua_getref(fallbackState, thRef);
+        const int thType = lua_type(fallbackState, -1);
+        lua_pop(fallbackState, 1);
+        return thType == LUA_TNIL || thType == LUA_TTHREAD;
+    };
+
+    return matches_pair(refB, refA) || matches_pair(refA, refB);
 }
 
 static Closure* get_connection_function(std::uintptr_t weak_obj, lua_State* fallbackState = nullptr,
@@ -614,9 +903,9 @@ static Closure* get_connection_function(std::uintptr_t weak_obj, lua_State* fall
     std::int32_t function_id = 0;
     for (const auto& kv : g_disabled_slot_funcs)
     {
-        if (kv.second.weakObj == weak_obj && kv.second.origFuncId > 0)
+        if (((connectionPtr && kv.first == connectionPtr) || kv.second.weakObj == weak_obj) && kv.second.origFuncId > 0)
         {
-            if (disabled_state_is_live(kv.first, kv.second))
+            if (disabled_state_is_live(kv.first, kv.second, fallbackState))
             {
                 function_id = kv.second.origFuncId;
                 break;
@@ -630,9 +919,7 @@ static Closure* get_connection_function(std::uintptr_t weak_obj, lua_State* fall
     }
     if (function_id <= 0)
     {
-        for (const uintptr_t off :
-             {ConnOffsets::SlotWrapper::function_id_fallback, ConnOffsets::SlotWrapper::function_id, uintptr_t{0x28},
-              uintptr_t{0x38}, uintptr_t{0x3C}, uintptr_t{0x40}})
+        for (const uintptr_t off : {ConnOffsets::SlotWrapper::function_id_fallback, ConnOffsets::SlotWrapper::function_id})
         {
             std::int32_t cand = 0;
             if (signal_safe_read(reinterpret_cast<void*>(weak_obj + off), &cand, sizeof(cand)) && cand > 0 &&
@@ -662,15 +949,15 @@ static connection_struct* get_con_from_table(lua_State* L, int idx)
 
 static bool connection_once_state(uintptr_t connection, bool retire);
 
-static bool con_enabled(connection_struct* con)
+static bool con_enabled(connection_struct* con, lua_State* L = nullptr)
 {
-    if (!connection_proxy_live(con))
+    if (!connection_proxy_live(con, L))
     {
         LOGF("Signals", "con_enabled false: proxy_live conn=0x%llx",
              con ? static_cast<unsigned long long>(con->connection) : 0ULL);
         return false;
     }
-    if (connection_is_disconnected(con->connection))
+    if (connection_is_disconnected(con->connection, L))
     {
         LOGF("Signals", "con_enabled false: disconnected conn=0x%llx",
              static_cast<unsigned long long>(con->connection));
@@ -681,7 +968,7 @@ static bool con_enabled(connection_struct* con)
         LOGF("Signals", "con_enabled false: once conn=0x%llx", static_cast<unsigned long long>(con->connection));
         return false;
     }
-    if (find_live_disabled_state(con->connection, nullptr))
+    if (find_live_disabled_state(con->connection, nullptr, L))
     {
         LOGF("Signals", "con_enabled false: disabled_slot conn=0x%llx",
              static_cast<unsigned long long>(con->connection));
@@ -696,9 +983,9 @@ static bool con_enabled(connection_struct* con)
     return val > 0;
 }
 
-static void set_enabled(connection_struct* con, uintptr_t value)
+static void set_enabled(connection_struct* con, uintptr_t value, lua_State* L = nullptr)
 {
-    if (!connection_proxy_live(con))
+    if (!connection_proxy_live(con, L))
         return;
     signal_safe_write(reinterpret_cast<void*>(con->connection + ConnOffsets::Connection::enabled), &value,
                       sizeof(value));
@@ -978,6 +1265,9 @@ static void copy_signal_value_cross_vm(lua_State* src, lua_State* dst, int idx, 
 static bool dispatch_foreign_connection(lua_State* sourceL, connection_struct* con, lua_State* targetThread,
                                         int firstArg, int argCount, bool deferred)
 {
+    DbgScopeTimer dbgTimer(&g_dbgDispatchUs, &g_dbgDispatchCalls);
+    if (argCount > 0)
+        g_dbgDispatchArgs.fetch_add(static_cast<uint64_t>(argCount), std::memory_order_relaxed);
     if (!sourceL || !con || !con->connection || !targetThread || argCount < 0)
         return false;
 
@@ -995,14 +1285,14 @@ static bool dispatch_foreign_connection(lua_State* sourceL, connection_struct* c
         foreignMainGlobal != foreignGlobal)
         return proxy_native_fire_foreign(sourceL, con, firstArg, argCount, deferred);
 
-    const std::uintptr_t weak_ref = get_weak_object_ptr(con->connection);
+    const std::uintptr_t weak_ref = get_weak_object_ptr(con->connection, foreignMain);
     std::int32_t targetFuncId = 0;
     lua_State* waitThread = nullptr;
 
     if (weak_ref)
     {
         DisabledSlotState disabledState{};
-        if (find_live_disabled_state(con->connection, &disabledState) && disabledState.origFuncId > 0 &&
+        if (find_live_disabled_state(con->connection, &disabledState, foreignMain) && disabledState.origFuncId > 0 &&
             disabledState.origFuncId < 0x1000000)
         {
             lua_getref(foreignMain, disabledState.origFuncId);
@@ -1014,8 +1304,7 @@ static bool dispatch_foreign_connection(lua_State* sourceL, connection_struct* c
         if (targetFuncId <= 0)
         {
             for (const uintptr_t off :
-                 {ConnOffsets::SlotWrapper::function_id_fallback, ConnOffsets::SlotWrapper::function_id,
-                  uintptr_t{0x28}, uintptr_t{0x38}, uintptr_t{0x3C}, uintptr_t{0x40}})
+                 {ConnOffsets::SlotWrapper::function_id_fallback, ConnOffsets::SlotWrapper::function_id})
             {
                 std::int32_t cand = 0;
                 if (signal_safe_read(reinterpret_cast<void*>(weak_ref + off), &cand, sizeof(cand)) && cand > 0 &&
@@ -1059,7 +1348,7 @@ static bool dispatch_foreign_connection(lua_State* sourceL, connection_struct* c
     }
     else if (!deferred && connection_once_state(con->connection, true))
     {
-        set_enabled(con, 0);
+        set_enabled(con, 0, sourceL);
         con->IsValid = false;
     }
 
@@ -1107,16 +1396,20 @@ static bool dispatch_foreign_connection(lua_State* sourceL, connection_struct* c
         incr_top(co);
     }
 
+    const uint64_t dbgCopyStart = gcv2NowUs();
     std::unordered_map<const void*, int> copiedTables;
     std::vector<int> copiedTableRefs;
     for (int i = 0; i < argCount; ++i)
         copy_signal_value_cross_vm(sourceL, co, firstArg + i, 0, copiedTables, copiedTableRefs);
     for (int ref : copiedTableRefs)
         lua_unref(co, ref);
+    g_dbgDispatchCopyUs.fetch_add(gcv2NowUs() - dbgCopyStart, std::memory_order_relaxed);
+    g_dbgDispatchTables.fetch_add(copiedTables.size(), std::memory_order_relaxed);
 
     const int status = lua_pcall(co, argCount + 1, 0, 0);
     if (status != LUA_OK)
     {
+        g_dbgDispatchFail.fetch_add(1, std::memory_order_relaxed);
         const char* err = lua_tostring(co, -1);
         LOGF("Signals", "dispatch_foreign_connection failed deferred=%d err=%s", deferred ? 1 : 0,
              err ? err : "unknown");
@@ -1129,7 +1422,7 @@ static bool dispatch_foreign_connection(lua_State* sourceL, connection_struct* c
 
 static bool try_resume_waiting_connection(lua_State* L, connection_struct* con, bool deferred)
 {
-    if (!connection_proxy_live(con))
+    if (!connection_proxy_live(con, L))
         return false;
     lua_State* waiting = get_wait_thread(con->connection);
     if (!waiting || waiting == L || lua_status(waiting) != LUA_YIELD || waiting->global != L->global)
@@ -1172,10 +1465,10 @@ static int conn_fire(lua_State* L)
     std::lock_guard<std::recursive_mutex> sigLock(g_signalMutex);
     luaL_checktype(L, 1, LUA_TTABLE);
     auto* con = get_con_from_table(L, 1);
-    if (!connection_proxy_live(con))
+    if (!connection_proxy_live(con, L))
         return 0;
 
-    const auto weak_ref = get_weak_object_ptr(con->connection);
+    const auto weak_ref = get_weak_object_ptr(con->connection, L);
     Closure* function = nullptr;
     if (weak_ref)
     {
@@ -1204,7 +1497,7 @@ static int conn_fire(lua_State* L)
         const int argc = lua_gettop(L) - 1;
         if (connection_once_state(con->connection, true))
         {
-            set_enabled(con, 0);
+            set_enabled(con, 0, L);
             con->IsValid = false;
         }
         setclvalue(L, L->top, function);
@@ -1262,10 +1555,10 @@ static int conn_defer(lua_State* L)
     std::lock_guard<std::recursive_mutex> sigLock(g_signalMutex);
     luaL_checktype(L, 1, LUA_TTABLE);
     auto* con = get_con_from_table(L, 1);
-    if (!connection_proxy_live(con))
+    if (!connection_proxy_live(con, L))
         return 0;
 
-    const auto weak_ref = get_weak_object_ptr(con->connection);
+    const auto weak_ref = get_weak_object_ptr(con->connection, L);
     Closure* function = nullptr;
     if (weak_ref)
     {
@@ -1358,16 +1651,16 @@ static int conn_defer(lua_State* L)
 
 static std::int32_t get_or_create_noop_ref(lua_State* thread)
 {
-    static std::unordered_map<global_State*, std::pair<uint64_t, std::int32_t>> s_noopRefs;
     const uint64_t gen = Shared::StateGeneration.load();
     global_State* g = thread ? thread->global : nullptr;
     if (!g)
         return 0;
-    auto it = s_noopRefs.find(g);
-    if (it != s_noopRefs.end() && it->second.first == gen && it->second.second > 0)
+    auto it = g_noop_refs.find(g);
+    if (it != g_noop_refs.end() && it->second.first == gen && it->second.second > 0)
     {
         lua_getref(thread, it->second.second);
-        const bool ok = lua_isfunction(thread, -1);
+        Closure* cl = lua_isfunction(thread, -1) ? clvalue(luaA_toobject(thread, -1)) : nullptr;
+        const bool ok = cl && cl->isC && cl->c.f == conn_noop;
         lua_pop(thread, 1);
         if (ok)
             return it->second.second;
@@ -1376,7 +1669,7 @@ static std::int32_t get_or_create_noop_ref(lua_State* thread)
     const std::int32_t ref = lua_ref(thread, -1);
     lua_pop(thread, 1);
     if (ref > 0)
-        s_noopRefs[g] = {gen, ref};
+        g_noop_refs[g] = {gen, ref};
     return ref;
 }
 
@@ -1385,53 +1678,109 @@ static int conn_disable(lua_State* L)
     std::lock_guard<std::recursive_mutex> sigLock(g_signalMutex);
     luaL_checktype(L, 1, LUA_TTABLE);
     auto* con = get_con_from_table(L, 1);
-    if (!connection_proxy_live(con))
-        return 0;
-
-    connection_is_disconnected(0);
-    if (find_live_disabled_state(con->connection, nullptr))
-        return 0;
-
-    const auto weak_obj = get_weak_object_ptr(con->connection);
-    lua_State* thread = weak_obj ? get_connection_thread(weak_obj) : nullptr;
-    const bool hadNativeThread = thread && lua_thread_looks_alive(thread);
-    lua_State* refState = hadNativeThread ? thread : L;
-
-    if (weak_obj && refState && lua_thread_looks_alive(refState) &&
-        (hadNativeThread || looks_like_dead_thread_lua_slot(con->connection, weak_obj, L)))
+    if (!connection_proxy_live(con, L))
     {
-        const std::int32_t noopFuncId = get_or_create_noop_ref(refState);
-        if (noopFuncId > 0)
-        {
-            for (const uintptr_t funcOff :
-                 {ConnOffsets::SlotWrapper::function_id_fallback, ConnOffsets::SlotWrapper::function_id,
-                  uintptr_t{0x28}, uintptr_t{0x38}, uintptr_t{0x3C}, uintptr_t{0x40}})
-            {
-                std::int32_t origFuncId = 0;
-                if (signal_safe_read(reinterpret_cast<void*>(weak_obj + funcOff), &origFuncId, sizeof(origFuncId)) &&
-                    origFuncId > 0 && origFuncId < 0x1000000)
-                {
-                    lua_getref(refState, origFuncId);
-                    const bool isFn = lua_isfunction(refState, -1);
-                    lua_pop(refState, 1);
-                    if (isFn &&
-                        signal_safe_write(reinterpret_cast<void*>(weak_obj + funcOff), &noopFuncId, sizeof(noopFuncId)))
-                    {
-                        g_disabled_slot_funcs[con->connection] =
-                            DisabledSlotState{weak_obj, refState, origFuncId, noopFuncId, funcOff, hadNativeThread};
-                        return 0;
-                    }
-                }
-            }
-        }
+        LOGF("Signals", "conn_disable aborted: proxy not live conn=0x%llx",
+             con ? static_cast<unsigned long long>(con->connection) : 0ULL);
+        return 0;
     }
 
+    connection_is_disconnected(0, L);
+    if (find_live_disabled_state(con->connection, nullptr, L))
+        return 0;
+
+    if (is_known_wait_slot(con->connection))
+    {
+        // Wait slots have no callback ref to swap: the engine resumes the
+        // waiting thread stored in the slot. Clearing the enabled flag
+        // makes the engine skip the slot on fire while keeping its
+        // thread suspended, which is Disable semantics for Signal:Wait().
+        std::uintptr_t curEnabled = 0;
+        if (signal_safe_read(reinterpret_cast<void*>(con->connection + ConnOffsets::Connection::enabled),
+                             &curEnabled, sizeof(curEnabled)) &&
+            curEnabled != 0)
+            g_disabled_enabled_values[con->connection] = curEnabled;
+        set_enabled(con, 0, L);
+        return 0;
+    }
+
+    auto try_swap_weak = [&](std::uintptr_t candWeak) -> bool
+    {
+        if (!candWeak || !IsPtrValid(candWeak))
+            return false;
+        lua_State* thread = get_connection_thread(candWeak);
+        const bool hadNativeThread = thread && lua_thread_looks_alive(thread);
+        lua_State* refState = hadNativeThread ? thread : L;
+        if (!refState || !lua_thread_looks_alive(refState))
+            return false;
+        if (!hadNativeThread && !looks_like_dead_thread_lua_slot(con->connection, candWeak, L))
+            return false;
+        const std::int32_t noopFuncId = get_or_create_noop_ref(refState);
+        if (noopFuncId <= 0)
+            return false;
+        for (const uintptr_t funcOff :
+             {ConnOffsets::SlotWrapper::function_id_fallback, ConnOffsets::SlotWrapper::function_id})
+        {
+            std::int32_t origFuncId = 0;
+            if (signal_safe_read(reinterpret_cast<void*>(candWeak + funcOff), &origFuncId, sizeof(origFuncId)) &&
+                origFuncId > 0 && origFuncId < 0x1000000 && origFuncId != noopFuncId)
+            {
+                lua_getref(refState, origFuncId);
+                const bool isFn = lua_isfunction(refState, -1);
+                if (isFn &&
+                    signal_safe_write(reinterpret_cast<void*>(candWeak + funcOff), &noopFuncId, sizeof(noopFuncId)))
+                {
+                    const std::int32_t backupRef = lua_ref(refState, -1);
+                    lua_pop(refState, 1);
+                    std::uintptr_t slotWrapper = 0;
+                    signal_safe_read(reinterpret_cast<void*>(con->connection + ConnOffsets::Connection::slot_wrapper),
+                                     &slotWrapper, sizeof(slotWrapper));
+                    con->weakIdentity = candWeak;
+                    if (slotWrapper)
+                        con->slotWrapperIdentity = slotWrapper;
+                    g_disabled_slot_funcs[con->connection] = DisabledSlotState{
+                        candWeak, slotWrapper, refState, origFuncId, noopFuncId, backupRef, funcOff, hadNativeThread};
+                    return true;
+                }
+                lua_pop(refState, 1);
+            }
+        }
+        return false;
+    };
+
+    const auto weak_obj = get_weak_object_ptr(con->connection, L);
+    if (try_swap_weak(weak_obj))
+        return 0;
+    if (con->weakIdentity && con->weakIdentity != weak_obj && try_swap_weak(con->weakIdentity))
+        return 0;
+
     // Fallback for :Wait() or C/engine connections without a Lua callback ref.
-    set_enabled(con, 0);
+    lua_State* thread = weak_obj ? get_connection_thread(weak_obj) : nullptr;
+    const bool hadNativeThread = thread && lua_thread_looks_alive(thread);
+    std::int32_t diag30 = 0;
+    std::int32_t diag34 = 0;
+    if (weak_obj)
+    {
+        signal_safe_read(reinterpret_cast<void*>(weak_obj + ConnOffsets::SlotWrapper::function_id), &diag30,
+                         sizeof(diag30));
+        signal_safe_read(reinterpret_cast<void*>(weak_obj + ConnOffsets::SlotWrapper::function_id_fallback), &diag34,
+                         sizeof(diag34));
+    }
+    LOGF("Signals", "conn_disable fallback to enabled=0 conn=0x%llx weak=0x%llx thread=%p alive=%d ref30=%d ref34=%d",
+         static_cast<unsigned long long>(con->connection), static_cast<unsigned long long>(weak_obj), thread,
+         hadNativeThread ? 1 : 0, diag30, diag34);
+    std::uintptr_t curEnabled = 0;
+    if (signal_safe_read(reinterpret_cast<void*>(con->connection + ConnOffsets::Connection::enabled), &curEnabled,
+                         sizeof(curEnabled)) &&
+        curEnabled != 0)
+    {
+        g_disabled_enabled_values[con->connection] = curEnabled;
+    }
+    set_enabled(con, 0, L);
     return 0;
 }
 
-static void restore_disabled_slot(std::uintptr_t connection)
+static void restore_disabled_slot(std::uintptr_t connection, lua_State* L = nullptr)
 {
     std::lock_guard<std::recursive_mutex> lk(g_signalMutex);
     auto it = g_disabled_slot_funcs.find(connection);
@@ -1441,18 +1790,66 @@ static void restore_disabled_slot(std::uintptr_t connection)
     const DisabledSlotState state = it->second;
     g_disabled_slot_funcs.erase(it);
 
-    if (!connection || !IsPtrValid(connection) || !state.weakObj || !IsPtrValid(state.weakObj) || state.origFuncId <= 0)
-        return;
-    if (get_weak_object_ptr(connection) != state.weakObj)
-        return;
+    lua_State* refState = (state.thread && lua_thread_looks_alive(state.thread)) ? state.thread
+                          : (L && lua_thread_looks_alive(L))                     ? L
+                                                                                 : nullptr;
+    bool consumedBackup = false;
+    auto cleanup_backup = [&]()
+    {
+        if (!consumedBackup && state.backupFuncRef > LUA_REFNIL && L && lua_thread_looks_alive(L) &&
+            (!state.thread || (lua_thread_looks_alive(state.thread) && state.thread->global == L->global)))
+        {
+            lua_unref(L, state.backupFuncRef);
+        }
+    };
 
-    const std::uintptr_t off = state.funcOff ? state.funcOff : ConnOffsets::SlotWrapper::function_id;
+    if (!connection || !IsPtrValid(connection) || !state.weakObj || !IsPtrValid(state.weakObj) ||
+        state.origFuncId <= 0 || !disabled_slot_anchor_matches(connection, state, L))
+    {
+        cleanup_backup();
+        return;
+    }
+
+    std::int32_t restoreId = state.origFuncId;
+    if (refState && state.backupFuncRef > LUA_REFNIL)
+    {
+        lua_getref(refState, state.origFuncId);
+        const bool origValid = lua_isfunction(refState, -1);
+        lua_pop(refState, 1);
+        if (!origValid)
+        {
+            lua_getref(refState, state.backupFuncRef);
+            const bool backupValid = lua_isfunction(refState, -1);
+            lua_pop(refState, 1);
+            if (backupValid)
+            {
+                restoreId = state.backupFuncRef;
+                consumedBackup = true;
+            }
+        }
+    }
+
+    const std::uintptr_t off = state.funcOff ? state.funcOff : ConnOffsets::SlotWrapper::function_id_fallback;
+    bool restored = false;
     std::int32_t curId = 0;
     if (signal_safe_read(reinterpret_cast<void*>(state.weakObj + off), &curId, sizeof(curId)) &&
         curId == state.noopFuncId)
     {
-        signal_safe_write(reinterpret_cast<void*>(state.weakObj + off), &state.origFuncId, sizeof(state.origFuncId));
+        restored = signal_safe_write(reinterpret_cast<void*>(state.weakObj + off), &restoreId, sizeof(restoreId));
     }
+    const std::uintptr_t curWeak = get_weak_object_ptr(connection, L);
+    if (curWeak && curWeak != state.weakObj && IsPtrValid(curWeak))
+    {
+        std::int32_t curId2 = 0;
+        if (signal_safe_read(reinterpret_cast<void*>(curWeak + off), &curId2, sizeof(curId2)) &&
+            curId2 == state.noopFuncId)
+        {
+            restored |= signal_safe_write(reinterpret_cast<void*>(curWeak + off), &restoreId, sizeof(restoreId));
+        }
+    }
+    if (!restored)
+        consumedBackup = false;
+    cleanup_backup();
 }
 
 static int conn_disconnect(lua_State* L)
@@ -1466,26 +1863,26 @@ static int conn_disconnect(lua_State* L)
              con ? static_cast<unsigned long long>(con->connection) : 0ULL);
         return 0;
     }
-    connection_is_disconnected(0); // refresh the generation scoped set
-    restore_disabled_slot(con->connection);
-    const auto weak_obj = get_weak_object_ptr(con->connection);
+    connection_is_disconnected(0, L); // refresh the generation scoped set
+    restore_disabled_slot(con->connection, L);
+    const auto weak_obj = get_weak_object_ptr(con->connection, L);
     lua_State* thread = weak_obj ? get_connection_thread(weak_obj) : nullptr;
-    lua_State* refState = thread ? thread : L;
+    lua_State* refState = (thread && lua_thread_looks_alive(thread) && !Signals::is_foreign_state(L, thread)) ? thread
+                          : (thread ? nullptr : L);
     bool wroteNoop = false;
     std::uintptr_t wroteOff = 0;
     std::int32_t foundOrigId = 0;
-    if (weak_obj && refState)
+    if (weak_obj && refState && lua_thread_looks_alive(refState))
     {
         const std::int32_t noopFuncId = get_or_create_noop_ref(refState);
         if (noopFuncId > 0)
         {
             for (const uintptr_t funcOff :
-                 {ConnOffsets::SlotWrapper::function_id, ConnOffsets::SlotWrapper::function_id_fallback,
-                  uintptr_t{0x28}, uintptr_t{0x38}, uintptr_t{0x3C}, uintptr_t{0x40}})
+                 {ConnOffsets::SlotWrapper::function_id_fallback, ConnOffsets::SlotWrapper::function_id})
             {
                 std::int32_t origFuncId = 0;
                 if (signal_safe_read(reinterpret_cast<void*>(weak_obj + funcOff), &origFuncId, sizeof(origFuncId)) &&
-                    origFuncId > 0)
+                    origFuncId > 0 && origFuncId < 0x1000000)
                 {
                     lua_getref(refState, origFuncId);
                     const bool isFn = lua_isfunction(refState, -1);
@@ -1535,17 +1932,21 @@ static int conn_disconnect(lua_State* L)
          static_cast<unsigned long long>(con->headSlotAddr), unlinked ? 1 : 0, wroteNoop ? 1 : 0,
          static_cast<unsigned long long>(wroteOff), foundOrigId);
 
-    mark_connection_disconnected(con->connection, wroteOff);
+    mark_connection_disconnected(con->connection, wroteOff, L);
     refresh_connection_generation();
-    g_extra_disconnected[con->connection] = {get_weak_object_ptr(con->connection), get_wait_thread(con->connection)};
+    g_disabled_enabled_values.erase(con->connection);
+    g_extra_disconnected[con->connection] = {get_weak_object_ptr(con->connection, L),
+                                             get_wait_thread(con->connection)};
     Signals::TrackedConnectionsByConn.erase(con->connection);
     {
         auto fnIt = g_node_fn_cache.find(con->connection);
         if (fnIt != g_node_fn_cache.end())
         {
-            const int fnRef = fnIt->second.second;
+            const int fnRef = fnIt->second.fnRef;
+            global_State* fnGlobal = fnIt->second.fnGlobal;
+            const uint64_t fnGen = fnIt->second.generation;
             g_node_fn_cache.erase(fnIt);
-            if (fnRef > LUA_REFNIL)
+            if (fnRef > LUA_REFNIL && fnGen == Shared::StateGeneration.load() && fnGlobal == L->global)
                 lua_unref(L, fnRef);
         }
     }
@@ -1563,12 +1964,16 @@ static int conn_disconnect(lua_State* L)
     int unrefId = LUA_NOREF;
     {
         std::lock_guard<std::mutex> lk(g_connection_cache_mutex);
-        const auto cached = g_connection_cache.find({L->global, con->connection});
-        if (cached != g_connection_cache.end())
+        auto stateIt = g_connection_cache.find(L->global);
+        if (stateIt != g_connection_cache.end())
         {
-            if (cached->second.generation == Shared::StateGeneration.load() && cached->second.ref > 0)
-                unrefId = cached->second.ref;
-            g_connection_cache.erase(cached);
+            auto cached = stateIt->second.find(con->connection);
+            if (cached != stateIt->second.end())
+            {
+                if (cached->second.generation == Shared::StateGeneration.load() && cached->second.ref > 0)
+                    unrefId = cached->second.ref;
+                stateIt->second.erase(cached);
+            }
         }
     }
     if (unrefId > 0)
@@ -1581,14 +1986,27 @@ static int conn_enable(lua_State* L)
     std::lock_guard<std::recursive_mutex> sigLock(g_signalMutex);
     luaL_checktype(L, 1, LUA_TTABLE);
     auto* con = get_con_from_table(L, 1);
-    if (!connection_proxy_live(con))
+    if (!connection_proxy_live(con, L))
         return 0;
 
-    connection_is_disconnected(0);
-    if (find_live_disabled_state(con->connection, nullptr))
-        restore_disabled_slot(con->connection);
+    connection_is_disconnected(0, L);
+    restore_disabled_slot(con->connection, L);
 
-    set_enabled(con, con->oldEnabled ? con->oldEnabled : 1);
+    std::uintptr_t curEnabled = 0;
+    const bool readOk = signal_safe_read(reinterpret_cast<void*>(con->connection + ConnOffsets::Connection::enabled),
+                                         &curEnabled, sizeof(curEnabled));
+    std::uintptr_t savedEnabled = 0;
+    const auto savedIt = g_disabled_enabled_values.find(con->connection);
+    if (savedIt != g_disabled_enabled_values.end())
+    {
+        savedEnabled = savedIt->second;
+        g_disabled_enabled_values.erase(savedIt);
+    }
+    if (readOk && curEnabled == 0)
+    {
+        const std::uintptr_t restoreVal = savedEnabled ? savedEnabled : (con->oldEnabled ? con->oldEnabled : 1);
+        set_enabled(con, restoreVal, L);
+    }
     return 0;
 }
 
@@ -1626,7 +2044,7 @@ static lua_State* get_wait_thread(std::uintptr_t signalPtr)
     return thread;
 }
 
-static bool connection_proxy_live(connection_struct* con)
+static bool connection_proxy_live(connection_struct* con, lua_State* L)
 {
     if (!con || !con->connection || !con->IsValid)
         return false;
@@ -1638,12 +2056,52 @@ static bool connection_proxy_live(connection_struct* con)
     }
     if (con->weakIdentity)
     {
-        if (get_weak_object_ptr(con->connection) != con->weakIdentity)
+        bool live = false;
+        if (con->weakSrc)
         {
-            LOGF("Signals", "connection_proxy_live weakIdentity mismatch conn=0x%llx",
-                 static_cast<unsigned long long>(con->connection));
-            con->IsValid = false;
-            return false;
+            std::uintptr_t cur = 0;
+            live = signal_safe_read(reinterpret_cast<void*>(con->weakSrc), &cur, sizeof(cur)) &&
+                   cur == con->weakIdentity;
+        }
+        std::uintptr_t currentWeak = con->weakIdentity;
+        std::uintptr_t currentSrc = 0;
+        if (!live)
+        {
+            currentWeak = get_weak_object_ptr(con->connection, L, &currentSrc);
+            if (currentWeak == con->weakIdentity)
+            {
+                live = true;
+                if (con->weakSrc == 0)
+                    con->weakSrc = currentSrc;
+            }
+        }
+        if (!live)
+        {
+            std::uintptr_t curWrap = 0;
+            const bool sameWrapper =
+                con->slotWrapperIdentity &&
+                signal_safe_read(reinterpret_cast<void*>(con->connection + ConnOffsets::Connection::slot_wrapper),
+                                 &curWrap, sizeof(curWrap)) &&
+                curWrap == con->slotWrapperIdentity;
+            if ((find_live_disabled_state(con->connection, nullptr, L) || (sameWrapper && currentWeak != 0)) &&
+                !connection_has_disconnect_marker(con->connection))
+            {
+                if (currentWeak)
+                {
+                    con->weakIdentity = currentWeak;
+                    con->weakSrc = currentSrc;
+                }
+            }
+            else
+            {
+                LOGF("Signals",
+                     "connection_proxy_live weakIdentity mismatch conn=0x%llx old=0x%llx cur=0x%llx wrap=0x%llx",
+                     static_cast<unsigned long long>(con->connection),
+                     static_cast<unsigned long long>(con->weakIdentity), static_cast<unsigned long long>(currentWeak),
+                     static_cast<unsigned long long>(curWrap));
+                con->IsValid = false;
+                return false;
+            }
         }
     }
     else if (con->waitIdentity)
@@ -1667,7 +2125,7 @@ static bool connection_proxy_live(connection_struct* con)
     return true;
 }
 
-static void initialize_connection_proxy(connection_struct* con, std::uintptr_t connection)
+static void initialize_connection_proxy(connection_struct* con, std::uintptr_t connection, lua_State* L = nullptr)
 {
     if (!con)
         return;
@@ -1677,8 +2135,15 @@ static void initialize_connection_proxy(connection_struct* con, std::uintptr_t c
     con->oldEnabled = 0;
     con->IsValid = connection != 0 && IsReadableRangeCached(connection, sizeof(std::uintptr_t));
     con->ForeignState = false;
-    con->weakIdentity = con->IsValid ? get_weak_object_ptr(connection) : 0;
+    con->weakSrc = 0;
+    con->weakIdentity = con->IsValid ? get_weak_object_ptr(connection, L, &con->weakSrc) : 0;
+    if (!con->weakIdentity)
+        con->weakSrc = 0;
     con->waitIdentity = con->IsValid ? reinterpret_cast<std::uintptr_t>(get_wait_thread(connection)) : 0;
+    con->slotWrapperIdentity = 0;
+    if (con->IsValid)
+        signal_safe_read(reinterpret_cast<void*>(connection + ConnOffsets::Connection::slot_wrapper),
+                         &con->slotWrapperIdentity, sizeof(con->slotWrapperIdentity));
     con->generation = Shared::StateGeneration.load();
     if (con->IsValid)
     {
@@ -1695,14 +2160,41 @@ static void initialize_connection_proxy(connection_struct* con, std::uintptr_t c
 
 static int connection_index(lua_State* L)
 {
+    DbgScopeTimer dbgIndexTimer(&g_dbgIndexUs, &g_dbgIndexCalls);
     std::lock_guard<std::recursive_mutex> sigLock(g_signalMutex);
     luaL_checktype(L, 1, LUA_TTABLE);
     luaL_checktype(L, 2, LUA_TSTRING);
 
     const char* key = lua_tostring(L, 2);
+    const bool keyIsFunction = strcmp(key, ("Function")) == 0;
+    const bool keyIsThread = !keyIsFunction && strcmp(key, ("Thread")) == 0;
+    if (keyIsFunction)
+        g_dbgIndexFnCalls.fetch_add(1, std::memory_order_relaxed);
+    else if (keyIsThread)
+        g_dbgIndexThreadCalls.fetch_add(1, std::memory_order_relaxed);
+
+    // Fast path for the two properties Cobalt reads in its signal wrappers.
+    // The proxy snapshots both under raw fields when it is built and the cached
+    // fields are never rewound by a disconnect, so the answer does not need the
+    // liveness walk or the signal lock.
+    if (keyIsFunction || keyIsThread)
+    {
+        lua_rawgetfield(L, 1, ("ForeignState"));
+        const bool isForeign = lua_toboolean(L, -1) != 0;
+        lua_pop(L, 1);
+        if (isForeign)
+        {
+            lua_pushnil(L);
+            return 1;
+        }
+        lua_rawgetfield(L, 1, keyIsFunction ? ("_FN") : ("_TH"));
+        if (!lua_isnil(L, -1))
+            return 1;
+        lua_pop(L, 1);
+    }
     auto* con = get_con_from_table(L, 1);
 
-    if (con && con->connection && con->IsValid && !connection_proxy_live(con))
+    if (con && con->connection && con->IsValid && !connection_proxy_live(con, L))
     {
         // Validator cleared IsValid; fall through to the invalid proxy path.
     }
@@ -1740,7 +2232,7 @@ static int connection_index(lua_State* L)
         }
         if (strcmp(key, ("Disconnect")) == 0)
         {
-            if (!connection_is_disconnected(con->connection) &&
+            if (!connection_is_disconnected(con->connection, L) &&
                 IsReadableRangeCached(con->connection, sizeof(std::uintptr_t)))
             {
                 LOGF("Signals", "connection_index Disconnect allowing conn_disconnect for con=%p conn=0x%llx", con,
@@ -1778,7 +2270,7 @@ static int connection_index(lua_State* L)
 
     if (strcmp(key, ("Enabled")) == 0)
     {
-        lua_pushboolean(L, con_enabled(con));
+        lua_pushboolean(L, con_enabled(con, L));
         return 1;
     }
     if (strcmp(key, ("Disable")) == 0)
@@ -1807,8 +2299,45 @@ static int connection_index(lua_State* L)
         return 1;
     }
 
-    const auto weak_ref = get_weak_object_ptr(con->connection);
+    const uint64_t dbgForeignStart = gcv2NowUs();
+    const auto weak_ref = con->weakIdentity ? con->weakIdentity : get_weak_object_ptr(con->connection, L);
     lua_State* nativeThread = weak_ref ? get_connection_thread(weak_ref) : nullptr;
+
+    // A wait slot's state is its waiting thread; a function slot's state is
+    // the weak object's thread. Anything else (engine/C++ slot) has no Luau
+    // state and is foreign by definition. A function slot whose thread died
+    // stays own-state when its refs resolve through this VM.
+    lua_State* waitThread = is_known_wait_slot(con->connection) ? get_wait_thread(con->connection) : nullptr;
+    lua_State* effectiveThread = waitThread ? waitThread : nativeThread;
+    if (effectiveThread)
+    {
+        global_State* nativeGlobal = nullptr;
+        global_State* currentGlobal = nullptr;
+        signal_safe_read(&effectiveThread->global, &nativeGlobal, sizeof(nativeGlobal));
+        signal_safe_read(&L->global, &currentGlobal, sizeof(currentGlobal));
+        con->ForeignState = (nativeGlobal && currentGlobal && nativeGlobal != currentGlobal);
+    }
+    else if (is_known_function_slot(con->connection) && weak_ref &&
+             looks_like_dead_thread_lua_slot(con->connection, weak_ref, L))
+    {
+        con->ForeignState = false;
+    }
+    else
+    {
+        con->ForeignState = true;
+    }
+
+    // ForeignState is read first for every connection in Cobalt's hook; it only
+    // needs the thread/global comparison above, not the tracked-ref lookups.
+    if (strcmp(key, ("ForeignState")) == 0)
+    {
+        g_dbgIndexForeignCalls.fetch_add(1, std::memory_order_relaxed);
+        g_dbgIndexForeignUs.fetch_add(gcv2NowUs() - dbgForeignStart, std::memory_order_relaxed);
+        lua_pushboolean(L, con->ForeignState);
+        lua_pushboolean(L, con->ForeignState);
+        lua_rawsetfield(L, -3, ("ForeignState"));
+        return 1;
+    }
 
     Closure* nativeFunction = nullptr;
     bool nativeFunctionResolved = false;
@@ -1825,48 +2354,52 @@ static int connection_index(lua_State* L)
 
     int trackedFuncRef = LUA_NOREF;
     int trackedThreadRef = LUA_NOREF;
-    lua_rawgetfield(L, 1, ("_TFR"));
-    if (lua_isnumber(L, -1))
-        trackedFuncRef = (int)lua_tonumber(L, -1);
-    lua_pop(L, 1);
-    lua_rawgetfield(L, 1, ("_TTR"));
-    if (lua_isnumber(L, -1))
-        trackedThreadRef = (int)lua_tonumber(L, -1);
-    lua_pop(L, 1);
-
-    if (trackedFuncRef == LUA_NOREF && con && con->connection)
+    bool trackedLookedUp = false;
+    auto resolve_tracked = [&]()
     {
-        auto found = Signals::TrackedConnectionsByConn.find(con->connection);
-        if (found != Signals::TrackedConnectionsByConn.end() && found->second.OwnerGlobal == L->global)
+        if (trackedLookedUp)
+            return;
+        trackedLookedUp = true;
+        lua_rawgetfield(L, 1, ("_TFR"));
+        if (lua_isnumber(L, -1))
+            trackedFuncRef = (int)lua_tonumber(L, -1);
+        lua_pop(L, 1);
+        lua_rawgetfield(L, 1, ("_TTR"));
+        if (lua_isnumber(L, -1))
+            trackedThreadRef = (int)lua_tonumber(L, -1);
+        lua_pop(L, 1);
+
+        if (trackedFuncRef == LUA_NOREF && con && con->connection)
         {
-            trackedFuncRef = found->second.FunctionRef;
-            trackedThreadRef = found->second.ThreadRef;
+            auto found = Signals::TrackedConnectionsByConn.find(con->connection);
+            if (found != Signals::TrackedConnectionsByConn.end() && found->second.OwnerGlobal == L->global)
+            {
+                trackedFuncRef = found->second.FunctionRef;
+                trackedThreadRef = found->second.ThreadRef;
+            }
         }
-    }
-
-    if (nativeThread)
-    {
-        global_State* nativeGlobal = nullptr;
-        global_State* currentGlobal = nullptr;
-        signal_safe_read(&nativeThread->global, &nativeGlobal, sizeof(nativeGlobal));
-        signal_safe_read(&L->global, &currentGlobal, sizeof(currentGlobal));
-        con->ForeignState = (nativeGlobal && currentGlobal && nativeGlobal != currentGlobal);
-    }
-    else
-    {
-        con->ForeignState = false;
-    }
+    };
 
     auto is_lua_connection = [&]() -> bool
     {
-        Closure* fn = native_function();
-        if (fn && fn->tt == LUA_TFUNCTION)
-            return !fn->isC && !con->ForeignState;
-
-        // Signal:Wait owns a suspended Lua thread rather than a handler.
+        // LuaConnection describes the caller of Connect, not the closure
+        // kind: Connect(print) from a Lua script is a Lua connection even
+        // though print is a C closure. The native thread/global comparison
+        // already answers this (same-VM thread means Lua-connected);
+        // Signal:Wait slots own a suspended thread instead of a handler.
+        // C++ engine slots have neither and must not claim LuaConnection.
+        if (nativeThread && !con->ForeignState)
+            return true;
         if (get_wait_thread(con->connection))
             return true;
+        if (!nativeThread && !get_wait_thread(con->connection))
+            return false;
 
+        Closure* fn = native_function();
+        if (fn && fn->tt == LUA_TFUNCTION && !con->ForeignState)
+            return true;
+
+        resolve_tracked();
         if (trackedFuncRef != LUA_NOREF)
         {
             lua_getref(L, trackedFuncRef);
@@ -1904,13 +2437,17 @@ static int connection_index(lua_State* L)
             setclvalue(L, L->top, fn);
             incr_top(L);
         }
-        else if (trackedFuncRef != LUA_NOREF)
-        {
-            lua_getref(L, trackedFuncRef);
-        }
         else
         {
-            lua_pushnil(L);
+            resolve_tracked();
+            if (trackedFuncRef != LUA_NOREF)
+            {
+                lua_getref(L, trackedFuncRef);
+            }
+            else
+            {
+                lua_pushnil(L);
+            }
         }
     }
     else if (strcmp(key, ("Thread")) == 0)
@@ -1919,10 +2456,12 @@ static int connection_index(lua_State* L)
         if (!lua_isnil(L, -1))
             return 1;
         lua_pop(L, 1);
-        lua_State* thread = nativeThread;
-
-        if (!thread || thread->tt != LUA_TTHREAD)
-            thread = get_wait_thread(con->connection);
+        // A Wait slot's thread comes from the slot itself; resolving the
+        // generic weak object first can yield a dead/foreign thread and
+        // hide the waiting one. Prefer the wait thread whenever present.
+        lua_State* thread = is_known_wait_slot(con->connection) ? get_wait_thread(con->connection) : nullptr;
+        if (!thread)
+            thread = nativeThread;
 
         if (thread && thread->tt == LUA_TTHREAD)
         {
@@ -1940,23 +2479,27 @@ static int connection_index(lua_State* L)
                 lua_pushnil(L);
             }
         }
-        else if (trackedThreadRef != LUA_NOREF)
-        {
-            lua_getref(L, trackedThreadRef);
-            if (!lua_isthread(L, -1))
-            {
-                lua_pop(L, 1);
-                lua_pushnil(L);
-            }
-        }
-        else if (is_lua_connection() && !con->ForeignState)
-        {
-            setthvalue(L, L->top, L);
-            incr_top(L);
-        }
         else
         {
-            lua_pushnil(L);
+            resolve_tracked();
+            if (trackedThreadRef != LUA_NOREF)
+            {
+                lua_getref(L, trackedThreadRef);
+                if (!lua_isthread(L, -1))
+                {
+                    lua_pop(L, 1);
+                    lua_pushnil(L);
+                }
+            }
+            else if (is_lua_connection() && !con->ForeignState)
+            {
+                setthvalue(L, L->top, L);
+                incr_top(L);
+            }
+            else
+            {
+                lua_pushnil(L);
+            }
         }
     }
     else
@@ -1983,82 +2526,409 @@ static int connection_eq(lua_State* L)
     return 1;
 }
 
-static int push_connection_mt(lua_State* L, uintptr_t signalPtr)
+static constexpr uintptr_t kOwnerUnset = ~uintptr_t{0};
+
+static int push_connection_mt(lua_State* L, uintptr_t signalPtr, uintptr_t ownerOverride = kOwnerUnset,
+                              uintptr_t headSlotAddr = 0)
 {
+    DbgScopeTimer dbgPushTimer(&g_dbgPushUs, &g_dbgPushCalls);
+    const uint64_t metaGen = Shared::StateGeneration.load();
+
+    // Reuse the proxy table for (VM, connection node). Cobalt's remote hook
+    // walks getconnections() thousands of times per second on the same signal,
+    // so fresh proxies turned into ~1M allocations and ForeignState __index
+    // calls per 40s. The weak-source re-read rejects recycled engine nodes.
+    {
+        int staleRef = LUA_NOREF;
+        int reuseRef = LUA_NOREF;
+        connection_struct* reuseCon = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(g_connection_cache_mutex);
+            auto stateIt = g_connection_cache.find(L->global);
+            if (stateIt != g_connection_cache.end())
+            {
+                auto it = stateIt->second.find(signalPtr);
+                if (it != stateIt->second.end())
+                {
+                    if (it->second.generation == metaGen && it->second.ref > LUA_REFNIL)
+                    {
+                        reuseRef = it->second.ref;
+                        reuseCon = it->second.con;
+                        it->second.lastUse = ++g_connection_cache_seq;
+                    }
+                    else
+                    {
+                        staleRef = it->second.ref;
+                        stateIt->second.erase(it);
+                    }
+                }
+            }
+        }
+        if (staleRef > LUA_REFNIL)
+            lua_unref(L, staleRef);
+        if (reuseRef > LUA_REFNIL)
+        {
+            lua_getref(L, reuseRef);
+            bool reuse = false;
+            if (lua_istable(L, -1))
+            {
+                connection_struct* con = reuseCon;
+                if (!con || con->connection != signalPtr)
+                    con = get_con_from_table(L, -1);
+                if (con && con->connection == signalPtr && con->IsValid && con->generation == metaGen)
+                {
+                    bool live = false;
+                    bool identityChanged = false;
+                    if (con->weakIdentity && con->weakSrc)
+                    {
+                        std::uintptr_t cur = 0;
+                        live = signal_safe_read(reinterpret_cast<void*>(con->weakSrc), &cur, sizeof(cur)) &&
+                               cur == con->weakIdentity;
+                    }
+                    else if (con->waitIdentity)
+                    {
+                        // The slot is reused by a later Wait (or another
+                        // connection) at the same address: identity must
+                        // follow the live wait thread, not the snapshot.
+                        const uintptr_t curWait =
+                            reinterpret_cast<uintptr_t>(get_wait_thread(con->connection));
+                        live = curWait != 0;
+                        if (live && curWait != con->waitIdentity)
+                        {
+                            con->waitIdentity = curWait;
+                            identityChanged = true;
+                        }
+                    }
+                    // A Wait slot that gained a weak object (or vice versa)
+                    // also changed identity even if the old one still reads
+                    // back the same pointer value.
+                    if (live && !identityChanged)
+                    {
+                        const uintptr_t liveWait =
+                            reinterpret_cast<uintptr_t>(get_wait_thread(con->connection));
+                        if (liveWait != 0 && liveWait != con->waitIdentity)
+                            identityChanged = true;
+                        if (con->slotWrapperIdentity)
+                        {
+                            std::uintptr_t curWrap = 0;
+                            if (signal_safe_read(reinterpret_cast<void*>(con->connection +
+                                                                              ConnOffsets::Connection::slot_wrapper),
+                                                 &curWrap, sizeof(curWrap)) &&
+                                curWrap != con->slotWrapperIdentity)
+                                identityChanged = true;
+                        }
+                        if (con->weakIdentity)
+                        {
+                            const uintptr_t liveWeak = get_weak_object_ptr(con->connection, L);
+                            if (liveWeak != 0 && liveWeak != con->weakIdentity)
+                                identityChanged = true;
+                        }
+                    }
+                    if (live)
+                    {
+                        con->headSlotAddr = headSlotAddr;
+                        if (ownerOverride != kOwnerUnset)
+                            con->owningInstance = ownerOverride;
+                        // Snapshots are stale exactly when the identity
+                        // behind this node changed (recycled slot). Same
+                        // identity keeps _FN/_TH: dropping them would break
+                        // Thread/Function for connections whose weak object
+                        // died after the snapshot was taken.
+                        if (identityChanged)
+                        {
+                            // Point the reused proxy at the live identities
+                            // so __index resolves against this connection,
+                            // not the recycled node's previous owner.
+                            std::uintptr_t liveWeakSrc = 0;
+                            const std::uintptr_t liveWeak = get_weak_object_ptr(signalPtr, L, &liveWeakSrc);
+                            if (liveWeak)
+                            {
+                                con->weakIdentity = liveWeak;
+                                con->weakSrc = liveWeakSrc;
+                            }
+                            con->waitIdentity =
+                                reinterpret_cast<std::uintptr_t>(get_wait_thread(signalPtr));
+                            signal_safe_read(reinterpret_cast<void*>(signalPtr +
+                                                                     ConnOffsets::Connection::slot_wrapper),
+                                             &con->slotWrapperIdentity, sizeof(con->slotWrapperIdentity));
+                            con->ForeignState = false;
+                        }
+                        if (!con->weakIdentity || identityChanged)
+                        {
+                            lua_pushnil(L);
+                            lua_rawsetfield(L, -2, ("_FN"));
+                            lua_pushnil(L);
+                            lua_rawsetfield(L, -2, ("_TH"));
+                            lua_pushnil(L);
+                            lua_rawsetfield(L, -2, ("ForeignState"));
+                        }
+                        std::uintptr_t enabledVal = 0;
+                        if (signal_safe_read(reinterpret_cast<void*>(signalPtr + ConnOffsets::Connection::enabled),
+                                             &enabledVal, sizeof(enabledVal)))
+                            con->oldEnabled = enabledVal;
+                        if (con->trackedRefs)
+                        {
+                            lua_pushnil(L);
+                            lua_rawsetfield(L, -2, ("_TFR"));
+                            lua_pushnil(L);
+                            lua_rawsetfield(L, -2, ("_TTR"));
+                            con->trackedRefs = false;
+                        }
+                        reuse = true;
+                    }
+                }
+            }
+            if (reuse)
+                return 1;
+            lua_pop(L, 1);
+            lua_unref(L, reuseRef);
+            std::lock_guard<std::mutex> lk(g_connection_cache_mutex);
+            auto stateIt = g_connection_cache.find(L->global);
+            if (stateIt != g_connection_cache.end())
+            {
+                auto it = stateIt->second.find(signalPtr);
+                if (it != stateIt->second.end() && it->second.ref == reuseRef)
+                    stateIt->second.erase(it);
+            }
+        }
+    }
+
+    auto metaIt = g_node_fn_cache.find(signalPtr);
+    if (metaIt == g_node_fn_cache.end())
+        metaIt = g_node_fn_cache.emplace(signalPtr, NodeMetaCacheEntry{}).first;
+    NodeMetaCacheEntry& meta = metaIt->second;
+    if (meta.generation != metaGen)
+    {
+        // A new DataModel generation invalidates every resolved node pointer.
+        meta = NodeMetaCacheEntry{};
+        meta.generation = metaGen;
+    }
+
+    bool metaUsable = false;
+    if (meta.weakResolved && meta.weakIdentity && meta.weakSrc)
+    {
+        std::uintptr_t cur = 0;
+        metaUsable = IsReadableRangeCached(meta.weakSrc, sizeof(std::uintptr_t)) &&
+                     signal_safe_read(reinterpret_cast<void*>(meta.weakSrc), &cur, sizeof(cur)) &&
+                     cur == meta.weakIdentity;
+        // A recycled node address keeps the old weakSrc bytes readable, so
+        // the single-pointer check above passes for a different connection
+        // (ABA). The slot wrapper identity is a second, independent field
+        // of the live slot; require it too when we have one.
+        if (metaUsable && meta.slotWrapperIdentity)
+        {
+            std::uintptr_t curWrap = 0;
+            metaUsable = signal_safe_read(reinterpret_cast<void*>(signalPtr + ConnOffsets::Connection::slot_wrapper),
+                                          &curWrap, sizeof(curWrap)) &&
+                         curWrap == meta.slotWrapperIdentity;
+        }
+    }
+
     auto* conn = static_cast<connection_struct*>(lua_newuserdata(L, sizeof(connection_struct)));
-    initialize_connection_proxy(conn, signalPtr);
+    conn->connection = signalPtr;
+    conn->oldEnabled = 0;
+    conn->owningInstance = 0;
+    conn->headSlotAddr = headSlotAddr;
+    conn->ForeignState = false;
+    conn->trackedRefs = false;
+    conn->generation = metaGen;
+    conn->IsValid = signalPtr != 0 && IsReadableRangeCached(signalPtr, sizeof(std::uintptr_t));
+    conn->weakSrc = 0;
+    conn->weakIdentity = 0;
+    conn->waitIdentity = 0;
+    conn->slotWrapperIdentity = 0;
+
+    if (metaUsable)
+    {
+        g_metaHitCount.fetch_add(1, std::memory_order_relaxed);
+        conn->weakIdentity = meta.weakIdentity;
+        conn->weakSrc = meta.weakSrc;
+        conn->waitIdentity = meta.waitIdentity;
+        conn->slotWrapperIdentity = meta.slotWrapperIdentity;
+    }
+    else
+    {
+        g_metaMissCount.fetch_add(1, std::memory_order_relaxed);
+        if (meta.fnRef > LUA_REFNIL && meta.fnGlobal && meta.fnGlobal == L->global)
+            lua_unref(L, meta.fnRef);
+        meta.fnRef = LUA_NOREF;
+        meta.fnGlobal = nullptr;
+        meta.ownerResolved = false;
+        meta.owningInstance = 0;
+        meta.connThread = 0;
+        meta.threadGlobal = 0;
+        meta.threadsResolved = false;
+        meta.waitIdentity = 0;
+        meta.slotWrapperIdentity = 0;
+        meta.weakSrc = 0;
+        meta.weakIdentity = conn->IsValid ? get_weak_object_ptr(signalPtr, L, &meta.weakSrc) : 0;
+        if (!meta.weakIdentity)
+            meta.weakSrc = 0;
+        if (conn->IsValid)
+            signal_safe_read(reinterpret_cast<void*>(signalPtr + ConnOffsets::Connection::slot_wrapper),
+                             &meta.slotWrapperIdentity, sizeof(meta.slotWrapperIdentity));
+        conn->weakIdentity = meta.weakIdentity;
+        conn->weakSrc = meta.weakSrc;
+        conn->slotWrapperIdentity = meta.slotWrapperIdentity;
+        meta.waitIdentity = conn->IsValid ? reinterpret_cast<std::uintptr_t>(get_wait_thread(signalPtr)) : 0;
+        conn->waitIdentity = meta.waitIdentity;
+        meta.weakResolved = meta.weakIdentity != 0;
+    }
+
     if (conn->IsValid)
-        conn->owningInstance = get_owning_bindable_instance(L, 1);
+    {
+        std::uintptr_t enabledVal = 0;
+        if (!signal_safe_read(reinterpret_cast<void*>(signalPtr + ConnOffsets::Connection::enabled), &enabledVal,
+                              sizeof(enabledVal)))
+            conn->IsValid = false;
+        else
+            conn->oldEnabled = enabledVal;
+    }
     if (!conn->IsValid)
     {
         lua_pop(L, 1);
         return 0;
     }
 
+    if (meta.ownerResolved)
+        conn->owningInstance = meta.owningInstance;
+    else
+    {
+        conn->owningInstance = ownerOverride != kOwnerUnset ? ownerOverride : get_owning_bindable_instance(L, 1);
+        meta.owningInstance = conn->owningInstance;
+        meta.ownerResolved = true;
+    }
+
     lua_newtable(L); // stack: userdata, proxy table
     lua_pushlightuserdata(L, conn);
     lua_setfield(L, -2, ("Object"));
     // Anchor the userdata inside the proxy table so its lifetime matches the
-    // table; fresh proxies per getconnections() call avoid stale entries when
-    // the engine recycles connection nodes.
+    // table; the table itself is cached per (VM, connection node) above.
     lua_pushvalue(L, -2);
     lua_setfield(L, -2, ("_UD"));
 
     // Snapshot the callback and thread so the proxy still exposes them after
-    // the source event/connection has been destroyed.
-    const auto weak_ref = get_weak_object_ptr(signalPtr);
-    if (weak_ref)
+    // the source event/connection has been destroyed. The resolved weak object,
+    // closure ref and threads are cached per connection node; a node recycled
+    // by the engine resolves to a different weak object and refreshes the entry.
+    // A slot with no Luau thread anywhere (C++ engine connection) is foreign
+    // even when it has no weak object at all: ForeignState raw field must
+    // say so at build time, not only after a later __index re-read.
+    bool foreignState = false;
+    const auto weak_ref = conn->weakIdentity;
+    // Slot kind from the vftable decides whether Luau fields exist at all.
+    // The weak-object scan is a heuristic over generic fields and finds
+    // plausible-looking objects on engine slots too; never snapshot Luau
+    // state for a slot that is neither a function slot nor a wait slot.
+    const bool slotIsWait = is_known_wait_slot(signalPtr);
+    const bool slotIsFunction = is_known_function_slot(signalPtr);
+    if (!slotIsFunction && !slotIsWait)
+        foreignState = true;
+    else if (!weak_ref && !get_wait_thread(signalPtr))
+        foreignState = true;
+    if (weak_ref && (slotIsFunction || slotIsWait))
     {
-        lua_State* thread = get_connection_thread(weak_ref);
-        global_State* threadGlobal = nullptr;
-        if (thread)
-            signal_safe_read(&thread->global, &threadGlobal, sizeof(threadGlobal));
+        lua_State* thread = nullptr;
+        std::uintptr_t threadGlobalRaw = 0;
+        // Resolve the thread live every build: meta.connThread is trusted
+        // only when it still equals the live thread for this weak object.
+        // A wait slot's thread is the waiting thread, even when the weak
+        // object also yields a (different) thread.
+        thread = get_connection_thread(weak_ref);
+        if (slotIsWait)
+        {
+            if (lua_State* wt = get_wait_thread(signalPtr))
+                thread = wt;
+        }
+        if (metaUsable && meta.threadsResolved &&
+            reinterpret_cast<std::uintptr_t>(thread) == meta.connThread)
+        {
+            threadGlobalRaw = meta.threadGlobal;
+        }
+        else
+        {
+            meta.connThread = reinterpret_cast<std::uintptr_t>(thread);
+            global_State* tg = nullptr;
+            if (thread)
+                signal_safe_read(&thread->global, &tg, sizeof(tg));
+            meta.threadGlobal = reinterpret_cast<std::uintptr_t>(tg);
+            meta.threadsResolved = true;
+            threadGlobalRaw = meta.threadGlobal;
+        }
+        global_State* threadGlobal = reinterpret_cast<global_State*>(threadGlobalRaw);
         const bool foreignThread = thread && threadGlobal && L->global && threadGlobal != L->global;
+        foreignState = foreignThread;
+        // No thread behind a function slot: foreign unless this is a
+        // dead-thread Lua slot of this VM (its refs still resolve through
+        // the fallback state in get_connection_function).
+        if (!thread && slotIsFunction && !looks_like_dead_thread_lua_slot(signalPtr, weak_ref, L))
+            foreignState = true;
         if (!foreignThread)
         {
-            const uint64_t gen = Shared::StateGeneration.load();
-            if (Closure* fn = get_connection_function(weak_ref, L, signalPtr))
+            bool fnSet = false;
+            // meta.fnRef is trusted only while it is still one of the live
+            // function ids on this weak object; a recycled node's ref may
+            // already have been handed to a different closure.
+            bool metaFnLive = false;
+            if (metaUsable && meta.fnRef > LUA_REFNIL && meta.fnGlobal == L->global)
             {
-                if (fn->tt == LUA_TFUNCTION)
+                std::int32_t idA = 0, idB = 0;
+                signal_safe_read(reinterpret_cast<void*>(weak_ref + ConnOffsets::SlotWrapper::function_id), &idA,
+                                 sizeof(idA));
+                signal_safe_read(reinterpret_cast<void*>(weak_ref + ConnOffsets::SlotWrapper::function_id_fallback),
+                                 &idB, sizeof(idB));
+                metaFnLive = meta.fnRef == idA || meta.fnRef == idB;
+            }
+            if (metaFnLive)
+            {
+                lua_getref(L, meta.fnRef);
+                if (lua_isfunction(L, -1))
                 {
-                    setclvalue(L, L->top, fn);
-                    incr_top(L);
-                    lua_pushvalue(L, -1);
-                    const int cachedRef = lua_ref(L, -1);
-                    lua_pop(L, 1);
-                    if (cachedRef > LUA_REFNIL)
-                    {
-                        auto oldIt = g_node_fn_cache.find(signalPtr);
-                        if (oldIt != g_node_fn_cache.end() && oldIt->second.first == gen &&
-                            oldIt->second.second > LUA_REFNIL)
-                        {
-                            lua_unref(L, oldIt->second.second);
-                        }
-                        g_node_fn_cache[signalPtr] = {gen, cachedRef};
-                    }
                     lua_setfield(L, -2, ("_FN"));
+                    fnSet = true;
+                }
+                else
+                {
+                    lua_pop(L, 1);
                 }
             }
-            else
+            if (!fnSet)
             {
-                auto fnIt = g_node_fn_cache.find(signalPtr);
-                if (fnIt != g_node_fn_cache.end() && fnIt->second.first == gen && fnIt->second.second > LUA_REFNIL)
+                if (Closure* fn = get_connection_function(weak_ref, L, signalPtr))
                 {
-                    lua_getref(L, fnIt->second.second);
-                    if (lua_isfunction(L, -1))
-                        lua_setfield(L, -2, ("_FN"));
-                    else
-                        lua_pop(L, 1);
-                }
-                if (!thread)
-                {
-                    thread = get_wait_thread(signalPtr);
-                    if (thread)
+                    if (fn->tt == LUA_TFUNCTION)
                     {
-                        signal_safe_read(&thread->global, &threadGlobal, sizeof(threadGlobal));
-                        if (threadGlobal && L->global && threadGlobal != L->global)
-                            thread = nullptr;
+                        setclvalue(L, L->top, fn);
+                        incr_top(L);
+                        lua_pushvalue(L, -1);
+                        const int cachedRef = lua_ref(L, -1);
+                        lua_pop(L, 1);
+                        if (cachedRef > LUA_REFNIL)
+                        {
+                            if (meta.fnRef > LUA_REFNIL && meta.fnGlobal == L->global)
+                                lua_unref(L, meta.fnRef);
+                            meta.fnRef = cachedRef;
+                            meta.fnGlobal = L->global;
+                            g_fnResolvedCount.fetch_add(1, std::memory_order_relaxed);
+                        }
+                        lua_setfield(L, -2, ("_FN"));
+                        fnSet = true;
                     }
+                }
+                else
+                {
+                    g_fnMissCount.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            if (!fnSet && !thread)
+            {
+                thread = get_wait_thread(signalPtr);
+                if (thread)
+                {
+                    global_State* waitGlobal = nullptr;
+                    signal_safe_read(&thread->global, &waitGlobal, sizeof(waitGlobal));
+                    if (waitGlobal && L->global && waitGlobal != L->global)
+                        thread = nullptr;
                 }
             }
         }
@@ -2069,20 +2939,74 @@ static int push_connection_mt(lua_State* L, uintptr_t signalPtr)
             lua_setfield(L, -2, ("_TH"));
         }
     }
+    else if (slotIsFunction || slotIsWait)
+    {
+        // Wait slot without a weak object: snapshot its thread directly so
+        // Connection.Thread returns the waiting thread, not a stale _TH
+        // from a recycled proxy entry.
+        lua_State* wt = get_wait_thread(signalPtr);
+        if (wt && lua_thread_looks_alive(wt))
+        {
+            global_State* waitGlobal = nullptr;
+            signal_safe_read(&wt->global, &waitGlobal, sizeof(waitGlobal));
+            if (waitGlobal && L->global && waitGlobal == L->global)
+            {
+                foreignState = false;
+                setthvalue(L, L->top, wt);
+                incr_top(L);
+                lua_setfield(L, -2, ("_TH"));
+            }
+        }
+    }
+
+    // Raw field: Cobalt reads Connection.ForeignState before anything else on
+    // every proxy; a raw field skips connection_index entirely.
+    conn->ForeignState = foreignState;
+    lua_pushboolean(L, foreignState);
+    lua_rawsetfield(L, -2, ("ForeignState"));
 
     lua_getfield(L, LUA_REGISTRYINDEX, ("connection_signal_object"));
     lua_setmetatable(L, -2);
     lua_remove(L, -2); // drop userdata, keep the proxy table
 
+    {
+        lua_pushvalue(L, -1);
+        const int cachedRef = lua_ref(L, -1);
+        lua_pop(L, 1);
+        if (cachedRef > LUA_REFNIL)
+        {
+            int evictRef = LUA_NOREF;
+            {
+                std::lock_guard<std::mutex> lk(g_connection_cache_mutex);
+                auto& entries = g_connection_cache[L->global];
+                if (entries.size() >= kMaxCachedConnectionsPerState)
+                {
+                    auto oldest = entries.begin();
+                    for (auto it = entries.begin(); it != entries.end(); ++it)
+                    {
+                        if (it->second.lastUse < oldest->second.lastUse)
+                            oldest = it;
+                    }
+                    evictRef = oldest->second.ref;
+                    entries.erase(oldest);
+                }
+                entries[signalPtr] = CachedConnectionTable{cachedRef, metaGen, ++g_connection_cache_seq, conn};
+            }
+            if (evictRef > LUA_REFNIL)
+                lua_unref(L, evictRef);
+        }
+    }
+
     return 1;
 }
 
-static int push_connection_mt_safe(lua_State* L, uintptr_t signalPtr)
+static int push_connection_mt_safe(lua_State* L, uintptr_t signalPtr, uintptr_t ownerOverride = kOwnerUnset,
+                                   uintptr_t headSlotAddr = 0)
 {
-    int (*const body)(lua_State*, uintptr_t) = push_connection_mt;
+    int (*const body)(lua_State*, uintptr_t, uintptr_t, uintptr_t) = push_connection_mt;
     __try
     {
-        return body(L, signalPtr);
+        return body(L, signalPtr, ownerOverride, headSlotAddr);
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -2133,7 +3057,7 @@ void TrackConnection(lua_State* L, int signalIndex, uintptr_t conn_ptr, int func
     tc.ThreadRef = threadRef;
     tc.Generation = Shared::StateGeneration.load();
     tc.Internal = internal_conn;
-    tc.WeakObject = get_weak_object_ptr(internal_conn);
+    tc.WeakObject = get_weak_object_ptr(internal_conn, L);
     tc.OwnerGlobal = L->global;
 
     std::lock_guard<std::recursive_mutex> lk(g_signalMutex);
@@ -2199,7 +3123,7 @@ static int tracked_defer_connection(lua_State* ls)
 static int tracked_conn_disable(lua_State* L)
 {
     auto* con = get_con_from_table(L, 1);
-    if (!connection_proxy_live(con))
+    if (!connection_proxy_live(con, L))
         return 0;
     conn_disable(L);
     lua_pushboolean(L, false);
@@ -2210,10 +3134,10 @@ static int tracked_conn_disable(lua_State* L)
 static int tracked_conn_enable(lua_State* L)
 {
     auto* con = get_con_from_table(L, 1);
-    if (!connection_proxy_live(con))
+    if (!connection_proxy_live(con, L))
         return 0;
     conn_enable(L);
-    lua_pushboolean(L, con_enabled(con));
+    lua_pushboolean(L, con_enabled(con, L));
     lua_setfield(L, 1, ("Enabled"));
     return 0;
 }
@@ -2221,7 +3145,7 @@ static int tracked_conn_enable(lua_State* L)
 static int tracked_conn_disconnect(lua_State* L)
 {
     auto* con = get_con_from_table(L, 1);
-    if (!connection_proxy_live(con))
+    if (!connection_proxy_live(con, L))
         return 0;
     conn_disconnect(L);
     lua_pushboolean(L, false);
@@ -2248,14 +3172,14 @@ void PushTrackedConnections(lua_State* L, int signalIndex)
             continue;
         if (connection.OwnerGlobal != L->global)
             continue;
-        if (connection.WeakObject && get_weak_object_ptr(connection.Internal) != connection.WeakObject)
+        if (connection.WeakObject && get_weak_object_ptr(connection.Internal, L) != connection.WeakObject)
             continue;
-        if (connection_is_disconnected(connection.Internal))
+        if (connection_is_disconnected(connection.Internal, L))
             continue;
 
         lua_newtable(L);
         auto* con = static_cast<connection_struct*>(lua_newuserdata(L, sizeof(connection_struct)));
-        initialize_connection_proxy(con, connection.Internal);
+        initialize_connection_proxy(con, connection.Internal, L);
         if (!con->IsValid)
         {
             lua_pop(L, 2);
@@ -2267,7 +3191,7 @@ void PushTrackedConnections(lua_State* L, int signalIndex)
         lua_setfield(L, -3, ("_UD"));
         lua_pop(L, 1);
 
-        lua_pushboolean(L, con_enabled(con));
+        lua_pushboolean(L, con_enabled(con, L));
         lua_setfield(L, -2, ("Enabled"));
         lua_pushboolean(L, false);
         lua_setfield(L, -2, ("ForeignState"));
@@ -2393,9 +3317,53 @@ int fireclickdetector(lua_State* L)
 
 struct WalkResult
 {
-    uintptr_t connections[256];
-    int count;
+    // Heap storage (malloc/realloc, freed via walk_clear) so a signal with
+    // thousands of connections is not truncated at an arbitrary buffer size
+    // (finalUNC "has no small limit" case), and the walker never puts a
+    // huge frame on stack. POD on purpose: the walkers run inside __try
+    // blocks, where C++ objects needing unwinding are illegal (C2712).
+    // Ownership is manual: whoever receives a filled WalkResult must call
+    // walk_clear on it exactly once. 65536 entries is the hard ceiling.
+    static constexpr int kMaxWalk = 65536;
+    uintptr_t* connections = nullptr;
+    int count = 0;
+    int cap = 0;
+
+    bool append(uintptr_t v)
+    {
+        if (count >= kMaxWalk)
+            return false;
+        if (count == cap)
+        {
+            const int newCap = cap == 0 ? 256 : cap * 2;
+            uintptr_t* next = static_cast<uintptr_t*>(std::realloc(connections, newCap * sizeof(uintptr_t)));
+            if (!next)
+                return false;
+            connections = next;
+            cap = newCap;
+        }
+        connections[count++] = v;
+        return true;
+    }
 };
+
+inline void walk_clear(WalkResult& r)
+{
+    std::free(r.connections);
+    r.connections = nullptr;
+    r.count = 0;
+    r.cap = 0;
+}
+inline void walk_move(WalkResult& dst, WalkResult& src)
+{
+    walk_clear(dst);
+    dst.connections = src.connections;
+    dst.count = src.count;
+    dst.cap = src.cap;
+    src.connections = nullptr;
+    src.count = 0;
+    src.cap = 0;
+}
 
 static WalkResult walk_connections_safe(uintptr_t sentinelBase)
 {
@@ -2406,7 +3374,7 @@ static WalkResult walk_connections_safe(uintptr_t sentinelBase)
     __try
     {
         uintptr_t cur = *reinterpret_cast<uintptr_t*>(sentinelBase + ConnOffsets::Connection::next);
-        while (cur && cur != sentinelBase && result.count < 256)
+        while (cur && cur != sentinelBase && result.count < WalkResult::kMaxWalk)
         {
             if (cur < regionBase || cur + ConnOffsets::Connection::next + sizeof(uintptr_t) > regionEnd)
             {
@@ -2417,10 +3385,13 @@ static WalkResult walk_connections_safe(uintptr_t sentinelBase)
                 regionBase = reinterpret_cast<uintptr_t>(info.BaseAddress);
                 regionEnd = regionBase + info.RegionSize;
                 if (cur + ConnOffsets::Connection::next + sizeof(uintptr_t) > regionEnd)
+                {
+                    if (!result.append(cur)) break;
                     break;
+                }
             }
 
-            result.connections[result.count++] = cur;
+            if (!result.append(cur)) break;
             cur = *reinterpret_cast<uintptr_t*>(cur + ConnOffsets::Connection::next);
         }
     }
@@ -2485,7 +3456,7 @@ static WalkResult walk_connections_fast(uintptr_t head)
     __try
     {
         uintptr_t cur = head;
-        while (cur && result.count < 256)
+        while (cur && result.count < WalkResult::kMaxWalk)
         {
             if (cur < regionBase || cur + ConnOffsets::Connection::next + sizeof(uintptr_t) > regionEnd)
             {
@@ -2496,9 +3467,12 @@ static WalkResult walk_connections_fast(uintptr_t head)
                 regionBase = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
                 regionEnd = regionBase + mbi.RegionSize;
                 if (cur + ConnOffsets::Connection::next + sizeof(uintptr_t) > regionEnd)
+                {
+                    if (!result.append(cur)) break;
                     break;
+                }
             }
-            result.connections[result.count++] = cur;
+            if (!result.append(cur)) break;
             cur = *reinterpret_cast<uintptr_t*>(cur + ConnOffsets::Connection::next);
         }
     }
@@ -2508,100 +3482,439 @@ static WalkResult walk_connections_fast(uintptr_t head)
     return result;
 }
 
-struct SignalHeadLocation
-{
-    int baseKind = -1;
-    uintptr_t offset = 0;
-    int attempts = 0;
-    bool valid = false;
-};
-static const int kSignalBaseKinds = 9;
-static const int kMaxCalibrationAttempts = 4;
-inline SignalHeadLocation g_signalHead;
-
-struct HeadCandidate
+struct HeadChainCandidate
 {
     int kind;
-    uintptr_t offset;
+    uintptr_t chain[4];
+    int chainLen;
+    uintptr_t headOff;
 };
 
-static int collect_head_candidates(uintptr_t ud, uintptr_t sentinelBase, HeadCandidate* out, int maxOut)
+// One validated head-slot layout per signal class. The class key is the first
+// word at the signal's kind-0 base (a class-specific pointer into the client
+// image), so BindableEvent, RemoteEvent and friends each keep their own chain.
+struct SignalLayoutEntry
+{
+    uintptr_t classKey;
+    int baseKind;
+    uintptr_t chain[4];
+    int chainLen;
+    uintptr_t headOff;
+};
+
+static const int kSignalBaseKinds = 9;
+static const int kSignalLayoutSlots = 16;
+static const int kSignalCalibrateBudget = 64;
+static const int kMaxHeadCandidates = 24;
+inline SignalLayoutEntry g_signalLayouts[kSignalLayoutSlots];
+inline int g_signalLayoutCount = 0;
+inline int g_signalCalibrateAttempts = 0;
+
+// Signal classes whose one-shot calibration could not be verified. Retrying the
+// sentinel scan on every getconnections() call starved the signal mutex.
+static const int kSignalFailedClassSlots = 32;
+inline uintptr_t g_signalFailedClasses[kSignalFailedClassSlots];
+inline int g_signalFailedClassCount = 0;
+
+static bool signal_class_is_failed(uintptr_t key)
+{
+    if (!key)
+        return false;
+    for (int i = 0; i < g_signalFailedClassCount; ++i)
+    {
+        if (g_signalFailedClasses[i] == key)
+            return true;
+    }
+    return false;
+}
+
+static void mark_signal_class_failed(uintptr_t key)
+{
+    if (!key || signal_class_is_failed(key) || g_signalFailedClassCount >= kSignalFailedClassSlots)
+        return;
+    g_signalFailedClasses[g_signalFailedClassCount++] = key;
+}
+
+// A class whose calibration timed out gets one bounded retry per call site
+// budget instead of a permanent blacklist: a 30ms scan that misses the
+// candidate this time (deep base, cold caches) usually finds it next time,
+// and the sentinel fallback costs a Connect+walk on every call meanwhile.
+static const uint64_t kSignalClassRetryUs = 5000000;
+inline uint64_t g_signalClassFailedUs[kSignalFailedClassSlots]{};
+
+static bool signal_class_retry_due(uintptr_t key)
+{
+    if (!key)
+        return false;
+    for (int i = 0; i < g_signalFailedClassCount; ++i)
+    {
+        if (g_signalFailedClasses[i] == key)
+            return gcv2NowUs() - g_signalClassFailedUs[i] > kSignalClassRetryUs;
+    }
+    return false;
+}
+
+static void mark_signal_class_failed_at(uintptr_t key, uint64_t nowUs)
+{
+    for (int i = 0; i < g_signalFailedClassCount; ++i)
+    {
+        if (g_signalFailedClasses[i] == key)
+        {
+            g_signalClassFailedUs[i] = nowUs;
+            return;
+        }
+    }
+    if (g_signalFailedClassCount >= kSignalFailedClassSlots)
+        return;
+    g_signalFailedClasses[g_signalFailedClassCount] = key;
+    g_signalClassFailedUs[g_signalFailedClassCount] = nowUs;
+    ++g_signalFailedClassCount;
+}
+
+// Follow a pointer chain from the signal userdata to the slot holding the list
+// head pointer. Returns 0 when any hop is null or unreadable.
+static uintptr_t resolve_head_slot(uintptr_t ud, int baseKind, const uintptr_t* chain, int chainLen, uintptr_t headOff)
+{
+    uintptr_t cur = baseKind < 0 ? ud : resolve_signal_base(ud, baseKind);
+    if (!cur || !IsPtrValid(cur))
+        return 0;
+    for (int i = 0; i < chainLen; ++i)
+    {
+        uintptr_t next = 0;
+        if (!signal_safe_read(reinterpret_cast<void*>(cur + chain[i]), &next, sizeof(next)) || !next ||
+            !IsPtrValid(next))
+            return 0;
+        cur = next;
+    }
+    const uintptr_t slot = cur + headOff;
+    return IsReadableRangeCached(slot, sizeof(uintptr_t)) ? slot : 0;
+}
+
+// Walk the circular connection list starting at `node`, emitting `node` and
+// every following node until the cycle closes back on `node`.
+static WalkResult walk_cycle_from(uintptr_t node)
+{
+    WalkResult result{};
+    if (!node)
+        return result;
+    uintptr_t regionBase = 0;
+    uintptr_t regionEnd = 0;
+    __try
+    {
+        uintptr_t cur = node;
+        while (cur && result.count < WalkResult::kMaxWalk)
+        {
+            if (cur < regionBase || cur + ConnOffsets::Connection::next + sizeof(uintptr_t) > regionEnd)
+            {
+                MEMORY_BASIC_INFORMATION mbi{};
+                if (!VirtualQuery(reinterpret_cast<void*>(cur), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+                    (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+                    break;
+                regionBase = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+                regionEnd = regionBase + mbi.RegionSize;
+                if (cur + ConnOffsets::Connection::next + sizeof(uintptr_t) > regionEnd)
+                {
+                    if (!result.append(cur)) break;
+                    break;
+                }
+            }
+            if (!result.append(cur)) break;
+            cur = *reinterpret_cast<uintptr_t*>(cur + ConnOffsets::Connection::next);
+            if (cur == node)
+                break;
+        }
+        if (result.count >= WalkResult::kMaxWalk)
+        {
+            static std::atomic<int> walkCapLog{0};
+            if (walkCapLog.fetch_add(1, std::memory_order_relaxed) < 32)
+                LOGF("Signals", "walk_cycle_from hit %d cap node=0x%llx last=0x%llx", WalkResult::kMaxWalk,
+                     static_cast<unsigned long long>(node),
+                     static_cast<unsigned long long>(result.connections[result.count - 1]));
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+    }
+    return result;
+}
+
+static bool walked_contains(const WalkResult& walked, uintptr_t node)
+{
+    for (int i = 0; i < walked.count; ++i)
+    {
+        if (walked.connections[i] == node)
+            return true;
+    }
+    return false;
+}
+
+// Per-signal-userdata class-key cache. Cobalt calls getconnections() on the
+// same RBXScriptSignal userdata thousands of times per second; resolving the
+// class key uncached cost several VirtualQuery-backed reads per call
+// (keyMs dominated the gcv2 profile). Guarded by g_signalMutex like the
+// layout cache; validated by re-reading the kind-0 base pointer. The key is
+// only ever compared for equality, never dereferenced, so no IsPtrValid on it.
+inline std::unordered_map<uintptr_t, std::pair<uintptr_t, uintptr_t>> g_signalClassKeyCache;
+
+static uintptr_t signal_class_key(uintptr_t ud)
+{
+    uintptr_t base = 0;
+    if (!signal_safe_read(reinterpret_cast<void*>(ud), &base, sizeof(base)) || !base)
+        return 0;
+    const auto it = g_signalClassKeyCache.find(ud);
+    if (it != g_signalClassKeyCache.end() && it->second.first == base && it->second.second)
+        return it->second.second;
+    uintptr_t key = 0;
+    if (!signal_safe_read(reinterpret_cast<void*>(base), &key, sizeof(key)) || !key)
+        return 0;
+    if (g_signalClassKeyCache.size() >= 4096)
+        g_signalClassKeyCache.clear();
+    g_signalClassKeyCache[ud] = {base, key};
+    return key;
+}
+
+static void store_layout(uintptr_t key, const HeadChainCandidate& cand)
+{
+    if (!key)
+        return;
+    SignalLayoutEntry* layout = nullptr;
+    for (int i = 0; i < g_signalLayoutCount; ++i)
+    {
+        if (g_signalLayouts[i].classKey == key)
+        {
+            layout = &g_signalLayouts[i];
+            break;
+        }
+    }
+    if (!layout)
+    {
+        if (g_signalLayoutCount >= kSignalLayoutSlots)
+            return;
+        layout = &g_signalLayouts[g_signalLayoutCount++];
+    }
+    layout->classKey = key;
+    layout->baseKind = cand.kind;
+    for (int i = 0; i < 4; ++i)
+        layout->chain[i] = cand.chain[i];
+    layout->chainLen = cand.chainLen;
+    layout->headOff = cand.headOff;
+    static std::atomic<int> layoutLogCount{0};
+    if (layoutLogCount.fetch_add(1, std::memory_order_relaxed) < 64)
+        LOGF("Signals", "gcv2 layout stored key=0x%llx kind=%d chainLen=%d c0=0x%llx c1=0x%llx headOff=0x%llx",
+             static_cast<unsigned long long>(key), cand.kind, cand.chainLen,
+             static_cast<unsigned long long>(cand.chain[0]), static_cast<unsigned long long>(cand.chain[1]),
+             static_cast<unsigned long long>(cand.headOff));
+}
+
+// Fast path: use the cached layout for this signal's class. A null head is a
+// valid empty list; a non-null head must be a heap node. `key` is resolved
+// once by the caller (getconnectionsV2) and shared with the debug counters.
+static bool try_fast_layout(uintptr_t ud, uintptr_t key, WalkResult* outWalked, uintptr_t* outSlot)
+{
+    if (g_signalLayoutCount <= 0)
+        return false;
+    if (!key)
+        return false;
+    for (int i = 0; i < g_signalLayoutCount; ++i)
+    {
+        const SignalLayoutEntry& layout = g_signalLayouts[i];
+        if (layout.classKey != key)
+            continue;
+        const uintptr_t slot = resolve_head_slot(ud, layout.baseKind, layout.chain, layout.chainLen, layout.headOff);
+        if (!slot)
+            continue;
+        uintptr_t head = 0;
+        if (!signal_safe_read(reinterpret_cast<void*>(slot), &head, sizeof(head)))
+            continue;
+        if (head && !(IsPtrValid(head) && is_heap_address(head)))
+            continue;
+        *outWalked = head ? walk_cycle_from(head) : WalkResult{};
+        if (outSlot)
+            *outSlot = slot;
+        return true;
+    }
+    return false;
+}
+
+static bool append_candidate(HeadChainCandidate* out, int* count, int maxCount, int kind, const uintptr_t* chain,
+                             int chainLen, uintptr_t headOff)
+{
+    for (int i = 0; i < *count; ++i)
+    {
+        if (out[i].kind != kind || out[i].chainLen != chainLen || out[i].headOff != headOff)
+            continue;
+        bool same = true;
+        for (int j = 0; j < chainLen && same; ++j)
+            same = out[i].chain[j] == chain[j];
+        if (same)
+            return false;
+    }
+    if (*count >= maxCount)
+        return false;
+    HeadChainCandidate& cand = out[(*count)++];
+    cand.kind = kind;
+    for (int i = 0; i < 4; ++i)
+        cand.chain[i] = i < chainLen ? chain[i] : 0;
+    cand.chainLen = chainLen;
+    cand.headOff = headOff;
+    return true;
+}
+
+// While the temporary sentinel connection is linked, the real head slot holds
+// its address. Scan the signal object graph for such slots: `base + off1`
+// (len 0), `*(base + off1) + off2` (len 1) or
+// `*(*(base + off1) + off2) + 0x08` (len 2). Bounded to two pointer hops.
+static int collect_head_candidates(uintptr_t ud, uintptr_t sentinelBase, HeadChainCandidate* out, int maxCount)
 {
     int count = 0;
-    for (int kind = 0; kind < kSignalBaseKinds && count < maxOut; kind++)
+    const uint64_t scanDeadlineUs = gcv2NowUs() + 500000;
+    auto scanBase = [&](uintptr_t base, int kind)
     {
-        const uintptr_t base = resolve_signal_base(ud, kind);
-        if (!base)
-            continue;
-        for (uintptr_t off = 0; off < 0x200 && count < maxOut; off += sizeof(uintptr_t))
+        if (!base || !IsPtrValid(base))
+            return;
+        for (uintptr_t off1 = 0; off1 < 0x200; off1 += sizeof(uintptr_t))
         {
-            uintptr_t value = 0;
-            if (!signal_safe_read(reinterpret_cast<void*>(base + off), &value, sizeof(value)))
+            if ((off1 & 0x3F) == 0 && gcv2NowUs() > scanDeadlineUs)
+                return;
+            uintptr_t v1 = 0;
+            if (!signal_safe_read(reinterpret_cast<void*>(base + off1), &v1, sizeof(v1)))
                 break;
-            if (value == sentinelBase)
-                out[count++] = {kind, off};
+            if (v1 == sentinelBase)
+            {
+                const uintptr_t chain[4] = {0, 0, 0, 0};
+                append_candidate(out, &count, maxCount, kind, chain, 0, off1);
+                continue;
+            }
+            if (!v1 || !IsPtrValid(v1) || !is_heap_address(v1))
+                continue;
+            for (uintptr_t off2 = 0; off2 < 0x200; off2 += sizeof(uintptr_t))
+            {
+                if ((off2 & 0x3F) == 0 && gcv2NowUs() > scanDeadlineUs)
+                    return;
+                uintptr_t v2 = 0;
+                if (!signal_safe_read(reinterpret_cast<void*>(v1 + off2), &v2, sizeof(v2)))
+                    break;
+                if (v2 == sentinelBase)
+                {
+                    const uintptr_t chain[4] = {off1, 0, 0, 0};
+                    append_candidate(out, &count, maxCount, kind, chain, 1, off2);
+                    continue;
+                }
+                if (!v2 || !IsPtrValid(v2) || !is_heap_address(v2))
+                    continue;
+                uintptr_t v3 = 0;
+                if (signal_safe_read(reinterpret_cast<void*>(v2 + 0x08), &v3, sizeof(v3)) && v3 == sentinelBase)
+                {
+                    const uintptr_t chain[4] = {off1, off2, 0, 0};
+                    append_candidate(out, &count, maxCount, kind, chain, 2, 0x08);
+                }
+            }
         }
+    };
+    const uint64_t collectStartUs = gcv2NowUs();
+    // Several base kinds resolve to the same object; scanning it twice under
+    // the signal mutex only repeats the same reads. The scan also has a hard
+    // time ceiling (see scanDeadlineUs): this runs under g_signalMutex on the
+    // frame thread's path, so one slow calibration must not starve the frame.
+    // A scan that runs out before finding any candidate simply falls back to
+    // the sentinel walk for this call; the next call retries. A 30ms cut
+    // never found the candidate (full scans measure 30-66ms after the
+    // region-cache fixes) and paid a sentinel Connect+walk on every call
+    // instead, which is strictly worse; 500ms only bounds pathological
+    // scans that would otherwise run unbounded under the mutex.
+    uintptr_t scanned[16]{};
+    int scannedCount = 0;
+    auto budgetOut = [&]()
+    {
+        return gcv2NowUs() > scanDeadlineUs;
+    };
+    auto scanOnce = [&](uintptr_t base, int kind)
+    {
+        if (!base || budgetOut())
+            return;
+        for (int i = 0; i < scannedCount; ++i)
+        {
+            if (scanned[i] == base)
+                return;
+        }
+        if (scannedCount >= 16)
+            return;
+        scanned[scannedCount++] = base;
+        scanBase(base, kind);
+    };
+    scanOnce(ud, -1);
+    for (int kind = 0; kind < kSignalBaseKinds; ++kind)
+        scanOnce(resolve_signal_base(ud, kind), kind);
+    {
+        static std::atomic<int> collectLog{0};
+        if (collectLog.fetch_add(1, std::memory_order_relaxed) < 64)
+            LOGF("Signals", "collect_head_candidates cand=%d us=%llu",
+                 count, static_cast<unsigned long long>(gcv2NowUs() - collectStartUs));
     }
     return count;
 }
 
-static void finalize_head_calibration(uintptr_t ud, const HeadCandidate* candidates, int candidateCount,
-                                      uintptr_t prevHead, int walkedCount)
+// After the sentinel is disconnected the slot must hold exactly the list that
+// was walked through the sentinel before disconnecting.
+static bool verify_candidate_after_disconnect(uintptr_t ud, const HeadChainCandidate& cand, const WalkResult& walked,
+                                              uintptr_t* outSlot)
 {
-    int verified = 0;
-    int verifiedKind = -1;
-    uintptr_t verifiedOffset = 0;
-    for (int i = 0; i < candidateCount; i++)
+    const uintptr_t slot = resolve_head_slot(ud, cand.kind, cand.chain, cand.chainLen, cand.headOff);
+    if (!slot)
+        return false;
+    uintptr_t head = 0;
+    if (!signal_safe_read(reinterpret_cast<void*>(slot), &head, sizeof(head)))
+        return false;
+    if (head && !(IsPtrValid(head) && is_heap_address(head)))
+        return false;
+    WalkResult after = head ? walk_cycle_from(head) : WalkResult{};
+    bool same = after.count == walked.count;
+    for (int i = 0; same && i < after.count; ++i)
     {
-        const uintptr_t base = resolve_signal_base(ud, candidates[i].kind);
-        if (!base)
-            continue;
-        uintptr_t slot = 0;
-        if (!signal_safe_read(reinterpret_cast<void*>(base + candidates[i].offset), &slot, sizeof(slot)))
-            continue;
-        if (slot != prevHead)
-            continue;
-        if (walk_connections_fast(slot).count != walkedCount)
-            continue;
-        if (verified == 0)
-        {
-            verifiedKind = candidates[i].kind;
-            verifiedOffset = candidates[i].offset;
-        }
-        verified++;
+        if (!walked_contains(walked, after.connections[i]))
+            same = false;
     }
-    if (verified >= 1)
     {
-        g_signalHead.baseKind = verifiedKind;
-        g_signalHead.offset = verifiedOffset;
-        g_signalHead.valid = true;
+        static std::atomic<int> verifyLog{0};
+        if (verifyLog.fetch_add(1, std::memory_order_relaxed) < 200)
+            LOGF("Signals",
+                 "verify kind=%d chainLen=%d c0=0x%llx c1=0x%llx headOff=0x%llx walked=%d after=%d slot=0x%llx ok=%d",
+                 cand.kind, cand.chainLen, static_cast<unsigned long long>(cand.chain[0]),
+                 static_cast<unsigned long long>(cand.chain[1]), static_cast<unsigned long long>(cand.headOff),
+                 walked.count, after.count, static_cast<unsigned long long>(slot), same ? 1 : 0);
     }
+    walk_clear(after);
+    if (!same)
+        return false;
+    if (outSlot)
+        *outSlot = slot;
+    walk_clear(after);
+    return true;
 }
 
-// SEH-safe walker: only POD types inside __try
+// SEH-safe walker output: POD only (WalkResult storage is manual, see
+// walk_clear). Caller owns walked.connections and must walk_clear it.
 struct SehWalkOutput
 {
     WalkResult walked;
     bool ok;
 };
 
-static __declspec(noinline) SehWalkOutput seh_walk_fast(lua_State* L)
+static __declspec(noinline) SehWalkOutput seh_walk_fast(lua_State* L, uintptr_t key, uintptr_t* outSlot)
 {
     SehWalkOutput out{};
     out.ok = false;
     __try
     {
-        if (g_signalHead.valid)
+        const uintptr_t ud = reinterpret_cast<uintptr_t>(lua_touserdata(L, 1));
+        WalkResult walked{};
+        uintptr_t slot = 0;
+        if (try_fast_layout(ud, key, &walked, &slot))
         {
-            const uintptr_t ud = reinterpret_cast<uintptr_t>(lua_touserdata(L, 1));
-            const uintptr_t base = resolve_signal_base(ud, g_signalHead.baseKind);
-            uintptr_t head = 0;
-            if (base && signal_safe_read(reinterpret_cast<void*>(base + g_signalHead.offset), &head, sizeof(head)) &&
-                (!head || IsPtrValid(head)))
-            {
-                out.walked = walk_connections_fast(head);
-                out.ok = true;
-            }
+            walk_move(out.walked, walked);
+            out.ok = true;
+            if (outSlot)
+                *outSlot = slot;
         }
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
@@ -2624,6 +3937,7 @@ static __declspec(noinline) SehWalkOutput seh_walk_safe(lua_State* L, uintptr_t 
             out.walked = walk_connections_safe(sentinelBase);
             out.ok = true;
         }
+        // walk_connections_safe returns by value (moved into out.walked)
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -2634,7 +3948,11 @@ static __declspec(noinline) SehWalkOutput seh_walk_safe(lua_State* L, uintptr_t 
 
 int getconnectionsV2(lua_State* L)
 {
+    const uint64_t dbgEnterUs = gcv2NowUs();
     std::lock_guard<std::recursive_mutex> sigLock(g_signalMutex);
+    const uint64_t dbgLockedUs = gcv2NowUs();
+    const uint64_t dbgLockWaitUs = dbgLockedUs - dbgEnterUs;
+    g_dbgGcvLockTotalUs.fetch_add(dbgLockWaitUs, std::memory_order_relaxed);
     luaL_checktype(L, 1, LUA_TUSERDATA);
 
     const char* typeName = luaL_typename(L, 1);
@@ -2643,12 +3961,38 @@ int getconnectionsV2(lua_State* L)
 
     g_slot_sweep_failed.clear();
 
+    static std::atomic<int> dbgLogCount{0};
+    const uint64_t dbgStart = GetTickCount64();
+    const uint64_t dbgTypeDoneUs = gcv2NowUs();
+    g_dbgGcvTypeTotalUs.fetch_add(dbgTypeDoneUs - dbgLockedUs, std::memory_order_relaxed);
+    const uintptr_t dbgKey = signal_class_key(reinterpret_cast<uintptr_t>(lua_touserdata(L, 1)));
+    const bool dbgCanLog = dbgLogCount.load(std::memory_order_relaxed) < 300;
+    g_dbgGcvKeyTotalUs.fetch_add(gcv2NowUs() - dbgTypeDoneUs, std::memory_order_relaxed);
+
     const uint64_t generation = Shared::StateGeneration.load();
 
-    SehWalkOutput walkResult = seh_walk_fast(L);
+    std::uintptr_t headSlotAddr = 0;
+    const uint64_t dbgWalkStartUs = gcv2NowUs();
+    SehWalkOutput walkResult = seh_walk_fast(L, dbgKey, &headSlotAddr);
+    const uint64_t dbgFastUs = gcv2NowUs() - dbgWalkStartUs;
+    g_dbgGcvWalkTotalUs.fetch_add(dbgFastUs, std::memory_order_relaxed);
+    uint64_t dbgCalibUs = 0;
+    uint64_t dbgCollectUs = 0;
+    uint64_t dbgConnWalkUs = 0;
+    uint64_t dbgDiscUs = 0;
+    uint64_t dbgVerifyUs = 0;
+    int dbgCandCount = 0;
+    int dbgCandsTried = 0;
 
     if (!walkResult.ok)
     {
+        const uint64_t dbgFbStartUs = gcv2NowUs();
+        if (dbgCanLog)
+        {
+            dbgLogCount.fetch_add(1, std::memory_order_relaxed);
+            LOGF("Signals", "gcv2 fallback key=0x%llx cache=%d attempts=%d", static_cast<unsigned long long>(dbgKey),
+                 g_signalLayoutCount, g_signalCalibrateAttempts);
+        }
         lua_getfield(L, 1, ("Connect"));
         lua_pushvalue(L, 1);
         lua_pushcfunction(L, conn_noop, ("getconn_stub"));
@@ -2664,107 +4008,173 @@ int getconnectionsV2(lua_State* L)
         if (!sentinelUD)
         {
             lua_pop(L, 1);
+            walk_clear(walkResult.walked);
             PushTrackedConnections(L, 1);
             return 1;
         }
 
+        const uint64_t dbgConnWalkStartUs = gcv2NowUs();
         SehWalkOutput safeResult = seh_walk_safe(L, reinterpret_cast<uintptr_t>(sentinelUD));
+        dbgConnWalkUs = gcv2NowUs() - dbgConnWalkStartUs;
         if (!safeResult.ok)
         {
             lua_getfield(L, -1, ("Disconnect"));
             lua_insert(L, -2);
             lua_pcall(L, 1, 0, 0);
+            walk_clear(walkResult.walked);
             PushTrackedConnections(L, 1);
             return 1;
         }
-        walkResult = safeResult;
+        walk_move(walkResult.walked, safeResult.walked);
+        walkResult.ok = safeResult.ok;
 
-        const bool canCalibrate = !g_signalHead.valid && g_signalHead.attempts < kMaxCalibrationAttempts;
-        uintptr_t prevHead = 0;
-        HeadCandidate candidates[16];
-        int candidateCount = 0;
+        const uintptr_t signalUd = reinterpret_cast<uintptr_t>(lua_touserdata(L, 1));
 
         std::uintptr_t sentinelBase = 0;
         signal_safe_read(sentinelUD, &sentinelBase, sizeof(sentinelBase));
+        // The sentinel connection userdata is still on the stack here; the
+        // Disconnect calls below consume it via insert/move, and any path
+        // that skips them would leave it under the result table (which
+        // then receives the first rawseti instead). Calibration paths all
+        // disconnect; the else path below also disconnects.
 
-        if (canCalibrate && sentinelBase)
+        if (g_signalCalibrateAttempts < kSignalCalibrateBudget && sentinelBase &&
+            (!signal_class_is_failed(dbgKey) || signal_class_retry_due(dbgKey)))
         {
-            g_signalHead.attempts++;
-            signal_safe_read(reinterpret_cast<void*>(sentinelBase + ConnOffsets::Connection::next), &prevHead,
-                             sizeof(prevHead));
-            candidateCount = collect_head_candidates(reinterpret_cast<uintptr_t>(lua_touserdata(L, 1)), sentinelBase,
-                                                     candidates, 16);
+            g_signalCalibrateAttempts++;
+            bool storedLayout = false;
+            HeadChainCandidate matched{};
+            bool haveCandidate = false;
+
+            // A known class whose list was just lazily created: reuse its layout.
+            const uintptr_t key = dbgKey;
+            for (int i = 0; i < g_signalLayoutCount && key; ++i)
+            {
+                const SignalLayoutEntry& layout = g_signalLayouts[i];
+                if (layout.classKey != key)
+                    continue;
+                const uintptr_t slot =
+                    resolve_head_slot(signalUd, layout.baseKind, layout.chain, layout.chainLen, layout.headOff);
+                uintptr_t head = 0;
+                if (slot && signal_safe_read(reinterpret_cast<void*>(slot), &head, sizeof(head)) &&
+                    head == sentinelBase)
+                {
+                    matched.kind = layout.baseKind;
+                    for (int j = 0; j < 4; ++j)
+                        matched.chain[j] = layout.chain[j];
+                    matched.chainLen = layout.chainLen;
+                    matched.headOff = layout.headOff;
+                    haveCandidate = true;
+                }
+                break;
+            }
+
+            HeadChainCandidate candidates[kMaxHeadCandidates]{};
+            int candidateCount = 0;
+            const uint64_t dbgCollectStartUs = gcv2NowUs();
+            if (!haveCandidate)
+                candidateCount = collect_head_candidates(signalUd, sentinelBase, candidates, kMaxHeadCandidates);
+            dbgCollectUs = gcv2NowUs() - dbgCollectStartUs;
+            dbgCandCount = candidateCount;
+            if (dbgCanLog)
+                LOGF("Signals", "gcv2 calib key=0x%llx have=%d cand=%d walked=%d collect_us=%llu connwalk_us=%llu",
+                     static_cast<unsigned long long>(dbgKey), haveCandidate ? 1 : 0, candidateCount,
+                     walkResult.walked.count, static_cast<unsigned long long>(dbgCollectUs),
+                     static_cast<unsigned long long>(dbgConnWalkUs));
+
+            const uint64_t dbgDiscStartUs = gcv2NowUs();
+            lua_getfield(L, -1, ("Disconnect"));
+            lua_insert(L, -2);
+            lua_pcall(L, 1, 0, 0);
+            dbgDiscUs = gcv2NowUs() - dbgDiscStartUs;
+
+            const uint64_t dbgVerifyStartUs = gcv2NowUs();
+            if (haveCandidate)
+            {
+                std::uintptr_t slot = 0;
+                dbgCandsTried = 1;
+                if (verify_candidate_after_disconnect(signalUd, matched, walkResult.walked, &slot))
+                {
+                    store_layout(dbgKey, matched);
+                    storedLayout = true;
+                    headSlotAddr = slot;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < candidateCount; ++i)
+                {
+                    std::uintptr_t slot = 0;
+                    dbgCandsTried++;
+                    if (!verify_candidate_after_disconnect(signalUd, candidates[i], walkResult.walked, &slot))
+                        continue;
+                    store_layout(dbgKey, candidates[i]);
+                    storedLayout = true;
+                    headSlotAddr = slot;
+                    break;
+                }
+            }
+            dbgVerifyUs = gcv2NowUs() - dbgVerifyStartUs;
+            if (!storedLayout)
+                mark_signal_class_failed_at(dbgKey, gcv2NowUs());
         }
-
-        lua_getfield(L, -1, ("Disconnect"));
-        lua_insert(L, -2);
-        lua_pcall(L, 1, 0, 0);
-
-        if (canCalibrate && candidateCount > 0)
+        else
         {
-            finalize_head_calibration(reinterpret_cast<uintptr_t>(lua_touserdata(L, 1)), candidates, candidateCount,
-                                      prevHead, walkResult.walked.count);
+            lua_getfield(L, -1, ("Disconnect"));
+            lua_insert(L, -2);
+            lua_pcall(L, 1, 0, 0);
         }
+        dbgCalibUs = gcv2NowUs() - dbgFbStartUs;
     }
 
-    std::uintptr_t headSlotAddr = 0;
-    if (g_signalHead.valid)
-    {
-        const uintptr_t headBase =
-            resolve_signal_base(reinterpret_cast<uintptr_t>(lua_touserdata(L, 1)), g_signalHead.baseKind);
-        if (headBase)
-            headSlotAddr = headBase + g_signalHead.offset;
-    }
+    const uint64_t dbgProxyStartUs = gcv2NowUs();
+    g_dbgGcvPreTotalUs.fetch_add(dbgProxyStartUs - dbgEnterUs, std::memory_order_relaxed);
 
     lua_createtable(L, walkResult.walked.count, 0);
     int count = 1;
+    refresh_connection_generation();
+    const uint64_t dbgOwnStart = gcv2NowUs();
+    const uintptr_t owningInstance = get_owning_bindable_instance(L, 1);
+    g_dbgGcvOwnUs.fetch_add(gcv2NowUs() - dbgOwnStart, std::memory_order_relaxed);
+    const bool haveTracked = !TrackedConnectionsByConn.empty();
+    const bool haveExtraDisconnected = !g_extra_disconnected.empty();
 
     for (int i = 0; i < walkResult.walked.count; i++)
     {
         const uintptr_t signal = walkResult.walked.connections[i];
+        const uint64_t dbgOnceStart = gcv2NowUs();
         const bool isOnce = connection_once_state(signal);
-        const bool isDisc = !isOnce && connection_is_disconnected(signal);
+        const bool isDisc = !isOnce && haveExtraDisconnected && connection_is_disconnected(signal, L);
+        g_dbgGcvOnceUs.fetch_add(gcv2NowUs() - dbgOnceStart, std::memory_order_relaxed);
         if (isOnce || isDisc)
+            continue;
+
+        const uint64_t dbgPushCallStart = gcv2NowUs();
+        const bool pushed = push_connection_mt_safe(L, signal, owningInstance, headSlotAddr);
+        g_dbgGcvPushCallUs.fetch_add(gcv2NowUs() - dbgPushCallStart, std::memory_order_relaxed);
+        if (!pushed)
+            continue;
+
+        const uint64_t dbgTrackedStart = gcv2NowUs();
+        if (haveTracked)
         {
-            if (walkResult.walked.count <= 4)
+            const auto tracked = TrackedConnectionsByConn.find(signal);
+            if (tracked != TrackedConnectionsByConn.end() && tracked->second.Generation == generation &&
+                tracked->second.OwnerGlobal == L->global)
             {
-                LOGF("Signals", "getconnectionsV2 skip node=0x%llx once=%d disc=%d",
-                     static_cast<unsigned long long>(signal), isOnce ? 1 : 0, isDisc ? 1 : 0);
+                lua_pushnumber(L, tracked->second.FunctionRef);
+                lua_rawsetfield(L, -2, ("_TFR"));
+                lua_pushnumber(L, tracked->second.ThreadRef);
+                lua_rawsetfield(L, -2, ("_TTR"));
+                if (auto* con = get_con_from_table(L, -1))
+                    con->trackedRefs = true;
             }
-            continue;
         }
+        g_dbgGcvTrackedUs.fetch_add(gcv2NowUs() - dbgTrackedStart, std::memory_order_relaxed);
 
-        if (!push_connection_mt_safe(L, signal))
-            continue;
-
-        if (walkResult.walked.count <= 4)
-        {
-            auto* pushedCon = get_con_from_table(L, -1);
-            lua_rawgetfield(L, -1, ("_FN"));
-            const int fnType = lua_type(L, -1);
-            lua_pop(L, 1);
-            LOGF("Signals", "getconnectionsV2 push node=0x%llx idx=%d valid=%d foreign=%d fnType=%d",
-                 static_cast<unsigned long long>(signal), count, pushedCon && pushedCon->IsValid ? 1 : 0,
-                 pushedCon && pushedCon->ForeignState ? 1 : 0, fnType);
-        }
-
-        if (headSlotAddr)
-        {
-            if (auto* con = get_con_from_table(L, -1))
-                con->headSlotAddr = headSlotAddr;
-        }
-
-        const auto tracked = TrackedConnectionsByConn.find(signal);
-        if (tracked != TrackedConnectionsByConn.end() && tracked->second.Generation == generation &&
-            tracked->second.OwnerGlobal == L->global)
-        {
-            lua_pushnumber(L, tracked->second.FunctionRef);
-            lua_rawsetfield(L, -2, ("_TFR"));
-            lua_pushnumber(L, tracked->second.ThreadRef);
-            lua_rawsetfield(L, -2, ("_TTR"));
-        }
-
+        const uint64_t dbgSetiStart = gcv2NowUs();
         lua_rawseti(L, -2, count++);
+        g_dbgGcvSetiUs.fetch_add(gcv2NowUs() - dbgSetiStart, std::memory_order_relaxed);
     }
 
     if (count == 1)
@@ -2773,6 +4183,85 @@ int getconnectionsV2(lua_State* L)
         PushTrackedConnections(L, 1);
     }
 
+    {
+        const uint64_t dbgNowUs = gcv2NowUs();
+        const uint64_t dbgTotalUs = dbgNowUs - dbgEnterUs;
+        const uint64_t dbgProxyUs = dbgNowUs - dbgProxyStartUs;
+        g_dbgGcvProxyTotalUs.fetch_add(dbgProxyUs, std::memory_order_relaxed);
+        static std::atomic<int> dbgDoneCount{0};
+        if (dbgDoneCount.fetch_add(1, std::memory_order_relaxed) < 40)
+            LOGF("Signals", "gcv2 done key=0x%llx walked=%d slot=%d us=%llu cache=%d",
+                 static_cast<unsigned long long>(dbgKey), walkResult.walked.count, headSlotAddr ? 1 : 0,
+                 static_cast<unsigned long long>(dbgTotalUs), g_signalLayoutCount);
+        static std::atomic<int> dbgSlowCount{0};
+        if (dbgTotalUs >= 20000 && dbgSlowCount.fetch_add(1, std::memory_order_relaxed) < 400)
+            LOGF("Signals",
+                 "gcv2 slow key=0x%llx us=%llu lock=%llu fast=%llu calib=%llu collect=%llu connwalk=%llu disc=%llu "
+                 "verify=%llu proxy=%llu walked=%d cand=%d tried=%d slot=%d cache=%d",
+                 static_cast<unsigned long long>(dbgKey), static_cast<unsigned long long>(dbgTotalUs),
+                 static_cast<unsigned long long>(dbgLockWaitUs), static_cast<unsigned long long>(dbgFastUs),
+                 static_cast<unsigned long long>(dbgCalibUs), static_cast<unsigned long long>(dbgCollectUs),
+                 static_cast<unsigned long long>(dbgConnWalkUs), static_cast<unsigned long long>(dbgDiscUs),
+                 static_cast<unsigned long long>(dbgVerifyUs), static_cast<unsigned long long>(dbgProxyUs),
+                 walkResult.walked.count, dbgCandCount, dbgCandsTried, headSlotAddr ? 1 : 0, g_signalLayoutCount);
+        static uint64_t statWindowStartUs = 0;
+        static int statCalls = 0;
+        static uint64_t statTotalUs = 0;
+        static uint64_t statMaxUs = 0;
+        static uint64_t statLockUs = 0;
+        if (statWindowStartUs == 0)
+            statWindowStartUs = dbgEnterUs;
+        statCalls++;
+        statTotalUs += dbgTotalUs;
+        statLockUs += dbgLockWaitUs;
+        if (dbgTotalUs > statMaxUs)
+            statMaxUs = dbgTotalUs;
+        if (dbgEnterUs - statWindowStartUs >= 2000000 || statCalls >= 2000)
+        {
+            LOGF("Signals",
+                 "gcv2 stats calls=%d window_ms=%llu total_ms=%llu lock_ms=%llu max_us=%llu avg_us=%llu lastKey=0x%llx "
+                 "cache=%d walked=%d metaHit=%d metaMiss=%d fnOk=%d fnMiss=%d "
+                 "dispN=%llu dispFail=%llu dispArgs=%llu dispTbl=%llu dispMs=%llu copyMs=%llu "
+                 "idxN=%llu idxMs=%llu idxFS=%llu idxFSms=%llu idxFn=%llu idxTh=%llu pushN=%llu pushMs=%llu "
+                 "walkMs=%llu proxyMs=%llu ownMs=%llu onceMs=%llu pushCallMs=%llu slotMs=%llu trackedMs=%llu setiMs=%llu "
+                 "preMs=%llu typeMs=%llu keyMs=%llu lockUs=%llu",
+                 statCalls, static_cast<unsigned long long>((dbgEnterUs - statWindowStartUs) / 1000),
+                 static_cast<unsigned long long>(statTotalUs / 1000), static_cast<unsigned long long>(statLockUs / 1000),
+                 static_cast<unsigned long long>(statMaxUs),
+                 static_cast<unsigned long long>(statTotalUs / static_cast<uint64_t>(statCalls)),
+                 static_cast<unsigned long long>(dbgKey), g_signalLayoutCount, walkResult.walked.count,
+                 g_metaHitCount.load(std::memory_order_relaxed), g_metaMissCount.load(std::memory_order_relaxed),
+                 g_fnResolvedCount.load(std::memory_order_relaxed), g_fnMissCount.load(std::memory_order_relaxed),
+                 g_dbgDispatchCalls.load(std::memory_order_relaxed), g_dbgDispatchFail.load(std::memory_order_relaxed),
+                 g_dbgDispatchArgs.load(std::memory_order_relaxed), g_dbgDispatchTables.load(std::memory_order_relaxed),
+                 g_dbgDispatchUs.load(std::memory_order_relaxed) / 1000,
+                 g_dbgDispatchCopyUs.load(std::memory_order_relaxed) / 1000,
+                 g_dbgIndexCalls.load(std::memory_order_relaxed), g_dbgIndexUs.load(std::memory_order_relaxed) / 1000,
+                 g_dbgIndexForeignCalls.load(std::memory_order_relaxed),
+                 g_dbgIndexForeignUs.load(std::memory_order_relaxed) / 1000,
+                 g_dbgIndexFnCalls.load(std::memory_order_relaxed), g_dbgIndexThreadCalls.load(std::memory_order_relaxed),
+                 g_dbgPushCalls.load(std::memory_order_relaxed), g_dbgPushUs.load(std::memory_order_relaxed) / 1000,
+                 g_dbgGcvWalkTotalUs.load(std::memory_order_relaxed) / 1000,
+                 g_dbgGcvProxyTotalUs.load(std::memory_order_relaxed) / 1000,
+                 g_dbgGcvOwnUs.load(std::memory_order_relaxed) / 1000,
+                 g_dbgGcvOnceUs.load(std::memory_order_relaxed) / 1000,
+                 g_dbgGcvPushCallUs.load(std::memory_order_relaxed) / 1000,
+                 g_dbgGcvSlotUs.load(std::memory_order_relaxed) / 1000,
+                 g_dbgGcvTrackedUs.load(std::memory_order_relaxed) / 1000,
+                 g_dbgGcvSetiUs.load(std::memory_order_relaxed) / 1000,
+                 g_dbgGcvPreTotalUs.load(std::memory_order_relaxed) / 1000,
+                 g_dbgGcvTypeTotalUs.load(std::memory_order_relaxed) / 1000,
+                 g_dbgGcvKeyTotalUs.load(std::memory_order_relaxed) / 1000,
+                 g_dbgGcvLockTotalUs.load(std::memory_order_relaxed));
+            statWindowStartUs = dbgEnterUs;
+            statCalls = 0;
+            statTotalUs = 0;
+            statMaxUs = 0;
+            statLockUs = 0;
+        }
+    }
+
+    walk_clear(walkResult.walked);
     return 1;
 }
 
@@ -2808,13 +4297,18 @@ static WalkResult find_list_reaching_sentinel(uintptr_t signalUd, uintptr_t sent
             }
             if (sawSentinel)
             {
-                for (int i = 0; i < candidate.count && out.count < 256; ++i)
+                for (int i = 0; i < candidate.count && out.count < WalkResult::kMaxWalk; ++i)
                 {
-                    if (candidate.connections[i] != sentinel)
-                        out.connections[out.count++] = candidate.connections[i];
+                    if (candidate.connections[i] != sentinel && !out.append(candidate.connections[i]))
+                        break;
                 }
+                walk_clear(candidate);
                 if (out.count > 0)
                     return out;
+            }
+            else
+            {
+                walk_clear(candidate);
             }
         }
     }
@@ -2888,7 +4382,8 @@ int getconnections(lua_State* L)
                 if (signal_safe_read(reinterpret_cast<uint8_t*>(ud) + udOff, &altSentinel, sizeof(altSentinel)) &&
                     altSentinel && IsPtrValid(altSentinel))
                 {
-                    walked = walk_connections_safe(altSentinel);
+                    walk_clear(walked);
+        walked = walk_connections_safe(altSentinel);
                     if (walked.count == 0)
                         walked =
                             find_list_reaching_sentinel(reinterpret_cast<uintptr_t>(lua_touserdata(L, 1)), altSentinel);
@@ -2925,6 +4420,7 @@ int getconnections(lua_State* L)
         lua_rawseti(L, -2, index++);
     }
 
+    walk_clear(walked);
     return 1;
 }
 
@@ -3028,19 +4524,24 @@ static int firesignal_impl(lua_State* L, bool respectEnabled)
     while (lua_next(L, conns_idx))
     {
         auto* con = lua_istable(L, -1) ? get_con_from_table(L, -1) : nullptr;
-        if (con && con->connection && !connection_proxy_live(con))
+        if (con && con->connection && !connection_proxy_live(con, L))
         {
             lua_pop(L, 1);
             continue;
         }
-        if (respectEnabled && con && con->connection && !con_enabled(con))
+        if (respectEnabled && con && con->connection && !con_enabled(con, L))
+        {
+            lua_pop(L, 1);
+            continue;
+        }
+        if (con && con->connection && connection_once_state(con->connection, false))
         {
             lua_pop(L, 1);
             continue;
         }
         if (con && con->connection)
         {
-            const uintptr_t weakRef = get_weak_object_ptr(con->connection);
+            const uintptr_t weakRef = con->weakIdentity ? con->weakIdentity : get_weak_object_ptr(con->connection, L);
             lua_State* owner = weakRef ? get_connection_thread(weakRef) : nullptr;
             if (owner && is_foreign_state(L, owner))
             {
@@ -3053,6 +4554,10 @@ static int firesignal_impl(lua_State* L, bool respectEnabled)
             }
 
             Closure* function = weakRef ? get_connection_function(weakRef, L, con->connection) : nullptr;
+            // A Wait slot yields a resolvable closure through the generic
+            // weak-object path too; it must still take the resume branch.
+            if (is_known_wait_slot(con->connection))
+                function = nullptr;
             if (!function)
             {
                 lua_State* waiting = get_wait_thread(con->connection);
@@ -3068,7 +4573,7 @@ static int firesignal_impl(lua_State* L, bool respectEnabled)
                         continue;
                     }
 
-                    set_enabled(con, 0);
+                    set_enabled(con, 0, L);
                     con->IsValid = false;
                     setthvalue(L, L->top, waiting);
                     incr_top(L);
@@ -3096,8 +4601,16 @@ static int firesignal_impl(lua_State* L, bool respectEnabled)
                     lua_pushvalue(L, i);
                 if (lua_pcall(L, argCount, 0, 0) != LUA_OK)
                     lua_pop(L, 1);
-                else
+                else {
+                    // conn_fire already retires Once via connection_once_state
+                    // before invoking; drop the proxy afterwards so the loop
+                    // cannot re-fire it in this same pass.
+                    if (con && con->connection && connection_once_state(con->connection, false))
+                    {
+                        con->IsValid = false;
+                    }
                     fired++;
+                }
             }
             else
             {
@@ -3121,7 +4634,7 @@ static int firesignal_impl(lua_State* L, bool respectEnabled)
                     lua_resume(co, L, argCount - 1);
                     if (con && con->connection)
                     {
-                        set_enabled(con, 0);
+                        set_enabled(con, 0, L);
                         con->IsValid = false;
                         g_fired_connections.insert(con->connection);
                     }
@@ -3324,6 +4837,8 @@ inline bool IsPointerValid(uintptr_t address, size_t size = 1)
 // Defined further down; replicatesignal needs them before their bodies.
 static bool read_instance_class_name(uintptr_t instance, char* out, size_t outSize);
 static bool IsReplicableClass(const char* className);
+static bool IsReplicableEvent(const char* className, const char* eventName);
+static bool ResolveSignalEventName(lua_State* L, int index, char* out, size_t outSize);
 
 int replicatesignal(lua_State* luaState)
 {
@@ -3334,21 +4849,23 @@ int replicatesignal(lua_State* luaState)
         luaL_typeerror(luaState, 1, ("RBXScriptSignal"));
 
     {
-        // Only the whitelisted classes can be raised from the client; anything
-        // else (workspace.ChildAdded, a part's Touched) must raise instead.
+        // Only whitelisted (class, event) pairs can be raised from the
+        // client, same check as cansignalreplicate.
         const uintptr_t probeEvent = *static_cast<uintptr_t*>(lua_touserdata(luaState, 1));
         uintptr_t probeOwner = 0;
         char probeClass[128] = {};
+        char probeEventName[128] = {};
         if (!probeEvent || !IsPointerValid(probeEvent) ||
             !signal_safe_read(reinterpret_cast<void*>(probeEvent + ClientOffsets::RemoteEvent::OwningInstance),
                               &probeOwner, sizeof(probeOwner)) ||
             !probeOwner || !IsPointerValid(probeOwner) ||
-            !read_instance_class_name(probeOwner, probeClass, sizeof(probeClass)))
+            !read_instance_class_name(probeOwner, probeClass, sizeof(probeClass)) ||
+            !ResolveSignalEventName(luaState, 1, probeEventName, sizeof(probeEventName)))
             luaL_error(luaState, ("signal cannot be replicated"));
 
-        if (!IsReplicableClass(probeClass))
+        if (!IsReplicableEvent(probeClass, probeEventName))
         {
-            LOGF("Signals", "replicatesignal rejected class='%s'", probeClass);
+            LOGF("Signals", "replicatesignal rejected class='%s' event='%s'", probeClass, probeEventName);
             luaL_error(luaState, ("signal cannot be replicated"));
         }
     }
@@ -3586,64 +5103,40 @@ int firetouchinterest(lua_State* LS)
 
 int getsignalwhitelist(lua_State* L)
 {
-
     lua_newtable(L);
     int idx = 1;
 
-    const char* signals[][2] = {
-        {("Kill"), ("Player")},
-        {("Died"), ("Humanoid")},
-        {("Changed"), ("BasePart")},
-        {("Touched"), ("BasePart")},
-        {("TouchEnded"), ("BasePart")},
-        {("ChildAdded"), ("Instance")},
-        {("ChildRemoved"), ("Instance")},
-        {("DescendantAdded"), ("Instance")},
-        {("DescendantRemoving"), ("Instance")},
-        {("AncestryChanged"), ("Instance")},
-        {("PropertyChanged"), ("Instance")},
-        {("GetPropertyChangedSignal"), ("Instance")},
-        {("AttributeChanged"), ("Instance")},
-        {("AttributeChanged"), ("Instance")},
-        {("InputBegan"), ("UserInputService")},
-        {("InputEnded"), ("UserInputService")},
-        {("InputChanged"), ("UserInputService")},
-        {("RenderStepped"), ("RunService")},
-        {("Heartbeat"), ("RunService")},
-        {("Stepped"), ("RunService")},
-        {("Button1Down"), ("Mouse")},
-        {("Button1Up"), ("Mouse")},
-        {("Button2Down"), ("Mouse")},
-        {("Button2Up"), ("Mouse")},
-        {("Idle"), ("Mouse")},
-        {("Move"), ("Mouse")},
-        {("WheelForward"), ("Mouse")},
-        {("WheelBackward"), ("Mouse")},
-        {("CharacterAdded"), ("Players")},
-        {("CharacterRemoving"), ("Players")},
-        {("PlayerAdded"), ("Players")},
-        {("PlayerRemoving"), ("Players")},
-        {("Chatted"), ("Players")},
-        {("MembershipChanged"), ("Players")},
-        {("Activated"), ("Tool")},
-        {("Deactivated"), ("Tool")},
-        {("Equipped"), ("Tool")},
-        {("Unequipped"), ("Tool")},
-        {("OnServerEvent"), ("RemoteEvent")},
-        {("OnClientEvent"), ("RemoteEvent")},
-        {("Triggered"), ("ProximityPrompt")},
-        {("TriggerEnded"), ("ProximityPrompt")},
-        {("MouseClick"), ("ClickDetector")},
-        {("RightMouseClick"), ("ClickDetector")},
-        {("MouseActionReplicated"), ("ClickDetector")},
+    struct WL
+    {
+        const char* event;
+        const char* parent;
     };
-
-    for (auto& sig : signals)
+    static const WL kWhitelist[] = {
+        {"Kill", "Player"},
+        {"Died", "Humanoid"},
+        {"MouseWheelForward", "GuiObject"},
+        {"MouseWheelBackward", "GuiObject"},
+        {"MouseButton1Click", "GuiButton"},
+        {"MouseButton1Down", "GuiButton"},
+        {"MouseButton1Up", "GuiButton"},
+        {"MouseActionReplicated", "ClickDetector"},
+        {"TriggeredActionReplicated", "ProximityPrompt"},
+        {"MouseClick", "ClickDetector"},
+        {"RightMouseClick", "ClickDetector"},
+        {"Triggered", "ProximityPrompt"},
+        {"TriggerEnded", "ProximityPrompt"},
+        {"Activated", "Tool"},
+        {"Deactivated", "Tool"},
+        {"Equipped", "Tool"},
+        {"Unequipped", "Tool"},
+        {"OnServerEvent", "RemoteEvent"},
+    };
+    for (const auto& entry : kWhitelist)
     {
         lua_newtable(L);
-        lua_pushstring(L, sig[0]);
+        lua_pushstring(L, entry.event);
         lua_setfield(L, -2, ("Event"));
-        lua_pushstring(L, sig[1]);
+        lua_pushstring(L, entry.parent);
         lua_setfield(L, -2, ("Parent"));
         lua_rawseti(L, -2, idx++);
     }
@@ -3782,37 +5275,112 @@ static bool read_instance_class_name(uintptr_t instance, char* out, size_t outSi
            read_engine_string(classDescriptor + Offsets::Instance::ClassName, out, outSize);
 }
 
-// Classes whose events the client is allowed to raise by itself. debUNC checks
-// Player.Kill and Humanoid.Died, which Roblox always lets the client send.
+// Events the client is allowed to raise by itself, keyed by owning class.
+// A class-only check is wrong: TextButton.Activated is client-local while
+// TextButton.MouseButton1Click replicates, and Tool.Activated replicates.
+// The owning class reported for inherited events is the instance class
+// (Frame for GuiObject events), so GuiButton/GuiObject class names are
+// listed alongside the concrete ones.
+struct ReplicableEvent
+{
+    const char* klass;
+    const char* event;
+};
+
+static const ReplicableEvent kReplicableEvents[] = {
+    // RemoteEvent / RemoteFunction family
+    {"RemoteEvent", "OnServerEvent"},
+    {"UnreliableRemoteEvent", "OnServerEvent"},
+    {"RemoteFunction", "OnServerEvent"},
+    {"UnvalidatedRemoteEvent", "OnServerEvent"},
+    // Tool
+    {"Tool", "Activated"},
+    {"Tool", "Deactivated"},
+    {"Tool", "Equipped"},
+    {"Tool", "Unequipped"},
+    // ClickDetector / ProximityPrompt
+    {"ClickDetector", "MouseClick"},
+    {"ClickDetector", "RightMouseClick"},
+    {"ClickDetector", "MouseHoverEnter"},
+    {"ClickDetector", "MouseHoverLeave"},
+    {"ClickDetector", "MouseActionReplicated"},
+    {"ProximityPrompt", "Triggered"},
+    {"ProximityPrompt", "TriggerEnded"},
+    {"ProximityPrompt", "TriggeredActionReplicated"},
+    // Player / Humanoid
+    {"Player", "Kill"},
+    {"Humanoid", "Died"},
+    // GuiButton (TextButton/ImageButton/Frame instances)
+    {"TextButton", "MouseButton1Click"},
+    {"TextButton", "MouseButton1Down"},
+    {"TextButton", "MouseButton1Up"},
+    {"ImageButton", "MouseButton1Click"},
+    {"ImageButton", "MouseButton1Down"},
+    {"ImageButton", "MouseButton1Up"},
+    {"GuiButton", "MouseButton1Click"},
+    {"GuiButton", "MouseButton1Down"},
+    {"GuiButton", "MouseButton1Up"},
+    {"GuiButton", "MouseEnter"},
+    {"GuiButton", "MouseLeave"},
+    // GuiObject
+    {"Frame", "MouseWheelForward"},
+    {"Frame", "MouseWheelBackward"},
+    {"ScrollingFrame", "MouseWheelForward"},
+    {"ScrollingFrame", "MouseWheelBackward"},
+    {"GuiObject", "MouseWheelForward"},
+    {"GuiObject", "MouseWheelBackward"},
+    {"TextBox", "MouseWheelForward"},
+    // Handles
+    {"ArcHandles", "MouseDrag"},
+    {"Handles", "MouseDrag"},
+};
+
+static bool IsReplicableEvent(const char* className, const char* eventName)
+{
+    if (!className || !eventName)
+        return false;
+    for (const auto& entry : kReplicableEvents)
+    {
+        if (strcmp(className, entry.klass) == 0 && strcmp(eventName, entry.event) == 0)
+            return true;
+    }
+    return false;
+}
+
+// Kept for internal callers that only have the class: an event replicates
+// when any entry exists for that class. Public cansignalreplicate uses the
+// (class, event) check above.
 static bool IsReplicableClass(const char* className)
 {
     if (!className)
         return false;
-
-    static const char* kClasses[] = {"RemoteEvent",
-                                     "UnreliableRemoteEvent",
-                                     "RemoteFunction",
-                                     "UnvalidatedRemoteEvent",
-                                     "Tool",
-                                     "ClickDetector",
-                                     "ProximityPrompt",
-                                     "Player",
-                                     "Humanoid",
-                                     "Frame",
-                                     "TextButton",
-                                     "ImageButton",
-                                     "TextBox",
-                                     "ScrollingFrame",
-                                     "ArcHandles",
-                                     "Handles",
-                                     nullptr};
-
-    for (int i = 0; kClasses[i]; ++i)
+    for (const auto& entry : kReplicableEvents)
     {
-        if (strcmp(className, kClasses[i]) == 0)
+        if (strcmp(className, entry.klass) == 0)
             return true;
     }
     return false;
+}
+
+static bool ResolveSignalEventName(lua_State* L, int index, char* out, size_t outSize)
+{
+    if (!out || outSize < 2)
+        return false;
+    out[0] = '\0';
+    lua_pushvalue(L, index);
+    const char* text = luaL_tolstring(L, -1, nullptr);
+    if (!text)
+    {
+        lua_pop(L, 1);
+        return false;
+    }
+    const char* name = text;
+    if (strncmp(name, "Signal ", 7) == 0)
+        name += 7;
+    strncpy(out, name, outSize - 1);
+    out[outSize - 1] = '\0';
+    lua_pop(L, 1);
+    return out[0] != '\0';
 }
 
 int cansignalreplicate(lua_State* L)
@@ -3857,7 +5425,10 @@ int cansignalreplicate(lua_State* L)
             return 1;
         }
 
-        lua_pushboolean(L, IsReplicableClass(className) ? 1 : 0);
+        char eventName[128] = {};
+        const bool canReplicate =
+            ResolveSignalEventName(L, 1, eventName, sizeof(eventName)) && IsReplicableEvent(className, eventName);
+        lua_pushboolean(L, canReplicate ? 1 : 0);
         return 1;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
@@ -4015,33 +5586,14 @@ static int WalkSignalArguments(lua_State* L, uintptr_t eventInstance, uintptr_t 
             return false;
 
         char nameBuf[128] = {0};
-        // slot+0x68 holds a pointer to the argument-name MSVC std::string.
-        // Read it through the pointer (deterministic); the inline read is
-        // unreliable because the bytes at slot+0x68 are a pointer, not text.
+        // The argument name pointer sits 8 bytes before the slot record
+        // (slot - 0x08 = the previous record's +0x68 field). Reading it at
+        // slot + 0x68 returns the NEXT argument's name, shifting every
+        // multi-argument event by one (finalUNC: keeps the order).
         uintptr_t namePtr = 0;
-        if (signal_safe_read(reinterpret_cast<void*>(slot + 0x68), &namePtr, sizeof(namePtr)) && namePtr &&
+        if (signal_safe_read(reinterpret_cast<void*>(slot - 0x08), &namePtr, sizeof(namePtr)) && namePtr &&
             IsPointerValid(namePtr))
             read_msvc_string_at(namePtr, nameBuf, sizeof(nameBuf));
-
-        // Normalise the historic renames deUNC expects.
-        struct NameFix
-        {
-            const char* from;
-            const char* to;
-        };
-        static const NameFix kNameFixes[] = {
-            {"position", "otherPart"},       // BasePart.Touched
-            {"input", "gameProcessedEvent"}, // UserInputService.InputBegan arg 2
-            {"message", "player"},           // Players.PlayerAdded
-            {"reason", "player"},            // Players.PlayerRemoving
-            {"newSelection", "character"},   // Player.CharacterRemoving
-        };
-        for (const NameFix& Fix : kNameFixes)
-            if (std::strcmp(nameBuf, Fix.from) == 0)
-            {
-                std::strcpy(nameBuf, Fix.to);
-                break;
-            }
 
         // 0.750 quirk: in some sessions (notably when the client is launched
         // through the Roblox app Home before joining) the engine swaps the
@@ -4350,9 +5902,9 @@ int Defersignal(lua_State* L)
     int steps = 0;
     while (signal != 0 && signal != sentinelBase && steps++ < 4096)
     {
-        if (!connection_is_disconnected(signal))
+        if (!connection_is_disconnected(signal, L))
         {
-            const auto weak_ref = get_weak_object_ptr(signal);
+            const auto weak_ref = get_weak_object_ptr(signal, L);
             if (weak_ref)
             {
                 const auto function = get_connection_function(weak_ref, L, signal);
@@ -4452,7 +6004,7 @@ static int sig_iswaitingconnection(lua_State* L)
     luaL_checktype(L, 1, LUA_TTABLE);
     auto* con = get_con_from_table(L, 1);
     bool waiting = false;
-    if (connection_proxy_live(con))
+    if (connection_proxy_live(con, L))
     {
         lua_State* wt = get_wait_thread(con->connection);
         waiting = wt && wt->tt == LUA_TTHREAD && lua_status(wt) == LUA_YIELD;
@@ -4466,11 +6018,11 @@ static int sig_isgamescriptconnection(lua_State* L)
     luaL_checktype(L, 1, LUA_TTABLE);
     auto* con = get_con_from_table(L, 1);
     bool game = false;
-    if (connection_proxy_live(con))
+    if (connection_proxy_live(con, L))
     {
-        const auto weak_ref = get_weak_object_ptr(con->connection);
+        const auto weak_ref = con->weakIdentity ? con->weakIdentity : get_weak_object_ptr(con->connection, L);
         lua_State* owner = weak_ref ? get_connection_thread(weak_ref) : nullptr;
-        Closure* fn = weak_ref ? get_connection_function(weak_ref) : nullptr;
+        Closure* fn = weak_ref ? get_connection_function(weak_ref, L, con->connection) : nullptr;
         game = owner && fn && fn->tt == LUA_TFUNCTION && !fn->isC && is_foreign_state(L, owner);
     }
     lua_pushboolean(L, game);
@@ -4486,12 +6038,15 @@ static int sig_cfiresignal(lua_State* L)
     const uintptr_t probeEvent = *static_cast<uintptr_t*>(lua_touserdata(L, 1));
     uintptr_t probeOwner = 0;
     char probeClass[128] = {};
+    char probeEventName[128] = {};
     const bool whitelisted =
         probeEvent && IsPointerValid(reinterpret_cast<const void*>(probeEvent)) &&
         signal_safe_read(reinterpret_cast<void*>(probeEvent + ClientOffsets::RemoteEvent::OwningInstance), &probeOwner,
                          sizeof(probeOwner)) &&
         probeOwner && IsPointerValid(reinterpret_cast<const void*>(probeOwner)) &&
-        read_instance_class_name(probeOwner, probeClass, sizeof(probeClass)) && IsReplicableClass(probeClass);
+        read_instance_class_name(probeOwner, probeClass, sizeof(probeClass)) &&
+        ResolveSignalEventName(L, 1, probeEventName, sizeof(probeEventName)) &&
+        IsReplicableEvent(probeClass, probeEventName);
     if (whitelisted)
         return replicatesignal(L);
     // Docs (Madium): cfiresignal fires EVERY engine and script connection
@@ -4558,7 +6113,6 @@ void ResetLibraryState()
     global_State* const ownerGlobal = (L && L->global) ? L->global : nullptr;
 
     std::unordered_set<int> refs;
-    std::vector<std::pair<lua_State*, int>> foreignThreadRefs;
     auto collect = [&](int ref)
     {
         if (ref > LUA_REFNIL)
@@ -4588,30 +6142,55 @@ void ResetLibraryState()
         for (const auto& entry : g_disabled_slot_funcs)
         {
             const DisabledSlotState& state = entry.second;
-            if (ownerGlobal && state.thread && state.noopFuncId > LUA_REFNIL && lua_thread_looks_alive(state.thread) &&
-                state.thread->global == ownerGlobal)
+            if (ownerGlobal && state.thread && lua_thread_looks_alive(state.thread) &&
+                state.thread->global == ownerGlobal && state.backupFuncRef > LUA_REFNIL)
             {
-                foreignThreadRefs.emplace_back(state.thread, state.noopFuncId);
+                collect(state.backupFuncRef);
             }
         }
         g_disabled_slot_funcs.clear();
+        g_disabled_enabled_values.clear();
+        if (ownerGlobal)
+        {
+            const uint64_t generation = Shared::StateGeneration.load();
+            auto it = g_noop_refs.find(ownerGlobal);
+            if (it != g_noop_refs.end())
+            {
+                if (it->second.first == generation && it->second.second > LUA_REFNIL)
+                    collect(it->second.second);
+                g_noop_refs.erase(it);
+            }
+        }
+        else
+        {
+            g_noop_refs.clear();
+        }
         g_extra_disconnected.clear();
         g_fired_connections.clear();
         g_slot_function_ref_cache.clear();
         g_slot_sweep_failed.clear();
+        g_signalLayoutCount = 0;
+        g_signalClassKeyCache.clear();
+        g_signalCalibrateAttempts = 0;
+        g_signalFailedClassCount = 0;
         for (const auto& entry : g_node_fn_cache)
         {
-            if (entry.second.second > LUA_REFNIL)
-                collect(entry.second.second);
+            if (entry.second.fnRef > LUA_REFNIL && (!ownerGlobal || entry.second.fnGlobal == ownerGlobal))
+                collect(entry.second.fnRef);
         }
         g_node_fn_cache.clear();
 
         {
             std::lock_guard<std::mutex> cacheLock(g_connection_cache_mutex);
-            for (const auto& entry : g_connection_cache)
+            for (const auto& stateEntry : g_connection_cache)
             {
-                if (ownerGlobal && entry.first.global == ownerGlobal && entry.second.ref > LUA_REFNIL)
-                    collect(entry.second.ref);
+                if (ownerGlobal && stateEntry.first != ownerGlobal)
+                    continue;
+                for (const auto& entry : stateEntry.second)
+                {
+                    if (entry.second.ref > LUA_REFNIL)
+                        collect(entry.second.ref);
+                }
             }
             g_connection_cache.clear();
         }
@@ -4643,8 +6222,6 @@ void ResetLibraryState()
     {
         for (int ref : refs)
             lua_unref(L, ref);
-        for (const auto& entry : foreignThreadRefs)
-            lua_unref(entry.first, entry.second);
     }
 }
 } // namespace Signals

@@ -283,9 +283,8 @@ int rconsoleerr(lua_State* L)
         }
     }
 
-    // Also return the string
-    lua_pushstring(L, text.c_str());
-    return 1;
+    // Writes to the console and returns nothing (finalUNC: returns nothing).
+    return 0;
 }
 
 int rconsoleinput(lua_State* L)

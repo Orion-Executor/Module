@@ -77,7 +77,7 @@ bool plausible_instance_ptr(uintptr_t ptr)
     return ptr >= kInstanceScanMinPtr && ptr <= kInstanceScanMaxPtr && (ptr & 7) == 0;
 }
 
-bool instance_has_engine_children(uintptr_t instance)
+bool instance_has_unseen_engine_children(uintptr_t instance, const std::unordered_set<uintptr_t>& knownInstances)
 {
     if (!plausible_instance_ptr(instance))
         return false;
@@ -94,7 +94,20 @@ bool instance_has_engine_children(uintptr_t instance)
         return false;
 
     const uintptr_t bytes = end - start;
-    return bytes <= kMaxChildrenPerInstance * kChildStride && (bytes % kChildStride) == 0;
+    if (bytes > kMaxChildrenPerInstance * kChildStride || (bytes % kChildStride) != 0)
+        return false;
+
+    const uintptr_t count = bytes / kChildStride;
+    for (uintptr_t i = 0; i < count; ++i)
+    {
+        uintptr_t child = 0;
+        if (safe_read_u64(start + i * kChildStride, child) && plausible_instance_ptr(child) &&
+            knownInstances.find(child) == knownInstances.end())
+        {
+            return true;
+        }
+    }
+    return false;
 }
 } // namespace
 
@@ -102,26 +115,47 @@ int Instance::getinstances(lua_State* L)
 {
     luaL_trimstack(L, 0);
 
-    lua_createtable(L, 4096, 0);
-    const int resultIdx = lua_gettop(L);
-    int index = 0;
-    std::unordered_set<const void*> seen;
-    std::unordered_set<uintptr_t> knownInstances;
-
     lua_pushvalue(L, LUA_REGISTRYINDEX);
     lua_pushlightuserdata(L, reinterpret_cast<void*>(Roblox::InstanceBridge::UintPtr));
     lua_rawget(L, -2);
+    lua_remove(L, -2); // pop registry; stack: [1] bridge
 
-    if (lua_istable(L, -1))
+    size_t estCap = 4096;
+    if (lua_istable(L, 1))
+    {
+        const LuaTable* bridgeTbl = hvalue(luaA_toobject(L, 1));
+        if (bridgeTbl)
+        {
+            const size_t nodeCount = size_t{1} << bridgeTbl->lsizenode;
+            const size_t total = static_cast<size_t>(bridgeTbl->sizearray > 0 ? bridgeTbl->sizearray : 0) + nodeCount;
+            if (total > estCap)
+                estCap = (total < 65536) ? total : 65536;
+        }
+    }
+
+    lua_createtable(L, static_cast<int>(estCap), 0);
+    lua_insert(L, 1); // stack: [1] result, [2] bridge
+    const int resultIdx = 1;
+    const int bridgeIdx = 2;
+    int index = 0;
+    std::unordered_set<const void*> seen;
+    seen.reserve(estCap);
+    std::unordered_set<uintptr_t> knownInstances;
+    knownInstances.reserve(estCap);
+    std::vector<uintptr_t> queue;
+    queue.reserve(estCap);
+    LuaTable* cachedInstanceMt = nullptr;
+
+    if (lua_istable(L, bridgeIdx))
     {
         // Snapshot the cache values first: reading through the weak bridge table
         // must not let a GC step change the table while lua_next walks it.
-        lua_newtable(L);
+        lua_createtable(L, static_cast<int>(estCap), 0);
         const int snapIdx = lua_gettop(L);
         int rawCount = 0;
 
         lua_pushnil(L);
-        while (lua_next(L, -3) != 0)
+        while (lua_next(L, bridgeIdx) != 0)
         {
             if (lua_type(L, -1) == LUA_TUSERDATA)
                 lua_rawseti(L, snapIdx, ++rawCount);
@@ -132,8 +166,20 @@ int Instance::getinstances(lua_State* L)
         for (int i = 1; i <= rawCount; ++i)
         {
             lua_rawgeti(L, snapIdx, i);
-            const char* tn = luaL_typename(L, -1);
-            if (tn && strcmp(tn, ("Instance")) == 0)
+            const TValue* tv = luaA_toobject(L, -1);
+            Udata* u = (tv && ttisuserdata(tv)) ? uvalue(tv) : nullptr;
+            bool isInstance = (u != nullptr && cachedInstanceMt != nullptr && u->metatable == cachedInstanceMt);
+            if (!isInstance && u)
+            {
+                const char* tn = luaL_typename(L, -1);
+                if (tn && strcmp(tn, ("Instance")) == 0)
+                {
+                    isInstance = true;
+                    if (!cachedInstanceMt)
+                        cachedInstanceMt = u->metatable;
+                }
+            }
+            if (isInstance)
             {
                 void* ud = lua_touserdata(L, -1);
                 uintptr_t raw = 0;
@@ -141,10 +187,11 @@ int Instance::getinstances(lua_State* L)
                     std::memcpy(&raw, ud, sizeof(raw));
                 if (!raw || knownInstances.insert(raw).second)
                 {
-                    if (seen.insert(ud).second)
+                    if (ud && seen.insert(ud).second)
                     {
                         lua_pushvalue(L, -1);
                         lua_rawseti(L, resultIdx, ++index);
+                        queue.push_back(raw);
                     }
                 }
             }
@@ -152,37 +199,22 @@ int Instance::getinstances(lua_State* L)
         }
         lua_pop(L, 1); // snapIdx
     }
-    lua_pop(L, 2);
+    lua_pop(L, 1); // bridge ([1] result remains at resultIdx)
 
     // Include engine children of cached instances (for example the child of a
     // clone, which has no Lua userdata wrapper until someone touches it).
     // Breadth-first ensures direct children of every known instance are
-    // discovered before deeper levels.
+    // discovered before deeper levels; only query GetChildren() when C++
+    // child-vector inspection reveals an unseen instance pointer.
     constexpr int kMaxNewInstances = 8192;
     int newCount = 0;
-    for (int qi = 1; qi <= index && newCount < kMaxNewInstances; ++qi)
+    for (size_t qi = 0; qi < queue.size() && newCount < kMaxNewInstances; ++qi)
     {
-        lua_rawgeti(L, resultIdx, qi);
-        if (!lua_isuserdata(L, -1) || strcmp(luaL_typename(L, -1), ("Instance")) != 0)
-        {
-            lua_pop(L, 1);
+        const uintptr_t raw = queue[qi];
+        if (!raw || !instance_has_unseen_engine_children(raw, knownInstances))
             continue;
-        }
 
-        void* ud = lua_touserdata(L, -1);
-        uintptr_t raw = 0;
-        if (!ud || lua_objlen(L, -1) < sizeof(uintptr_t))
-        {
-            lua_pop(L, 1);
-            continue;
-        }
-        std::memcpy(&raw, ud, sizeof(raw));
-        if (!raw || !instance_has_engine_children(raw))
-        {
-            lua_pop(L, 1);
-            continue;
-        }
-
+        lua_rawgeti(L, resultIdx, static_cast<int>(qi) + 1);
         const int instIdx = lua_gettop(L);
         lua_getfield(L, instIdx, ("GetChildren"));
         if (!lua_isfunction(L, -1))
@@ -204,12 +236,21 @@ int Instance::getinstances(lua_State* L)
             for (int ci = 1; ci <= n && newCount < kMaxNewInstances; ++ci)
             {
                 lua_rawgeti(L, childListIdx, ci);
-                if (lua_isuserdata(L, -1) && strcmp(luaL_typename(L, -1), ("Instance")) == 0 &&
-                    seen.insert(lua_touserdata(L, -1)).second)
+                if (lua_isuserdata(L, -1) && strcmp(luaL_typename(L, -1), ("Instance")) == 0)
                 {
-                    lua_pushvalue(L, -1);
-                    lua_rawseti(L, resultIdx, ++index);
-                    ++newCount;
+                    void* childUd = lua_touserdata(L, -1);
+                    if (childUd && seen.insert(childUd).second)
+                    {
+                        uintptr_t childRaw = 0;
+                        if (lua_objlen(L, -1) >= sizeof(uintptr_t))
+                            std::memcpy(&childRaw, childUd, sizeof(childRaw));
+                        if (childRaw)
+                            knownInstances.insert(childRaw);
+                        lua_pushvalue(L, -1);
+                        lua_rawseti(L, resultIdx, ++index);
+                        queue.push_back(childRaw);
+                        ++newCount;
+                    }
                 }
                 lua_pop(L, 1);
             }
@@ -302,33 +343,27 @@ int Instance::getnilinstances(lua_State* L)
 
 int Instance::isnetworkowner(lua_State* L)
 {
-    if (!L || !lua_isuserdata(L, 1))
-    {
-        lua_pushboolean(L, 0);
-        return 1;
+    if (!L) {
+        return 0;
     }
+    luaL_checktype(L, 1, LUA_TUSERDATA);
 
     const char* tn = luaL_typename(L, 1);
     if (!tn || strcmp(tn, ("Instance")) != 0)
-    {
-        lua_pushboolean(L, 0);
-        return 1;
-    }
+        luaL_argerror(L, 1, ("BasePart expected"));
 
     lua_getfield(L, 1, ("IsA"));
     if (!lua_isfunction(L, -1))
     {
         lua_pop(L, 1);
-        lua_pushboolean(L, 0);
-        return 1;
+        luaL_argerror(L, 1, ("BasePart expected"));
     }
     lua_pushvalue(L, 1);
     lua_pushstring(L, ("BasePart"));
     if (lua_pcall(L, 2, 1, 0) != LUA_OK || !lua_toboolean(L, -1))
     {
         lua_pop(L, 1);
-        lua_pushboolean(L, 0);
-        return 1;
+        luaL_argerror(L, 1, ("BasePart expected"));
     }
     lua_pop(L, 1);
 

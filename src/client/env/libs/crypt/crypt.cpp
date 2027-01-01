@@ -424,7 +424,14 @@ inline std::string lz4_compress_block(const uint8_t* src, size_t srcSize)
     size_t anchor = 0;
     size_t i = 0;
 
-    while (i + 4 <= srcSize)
+    // LZ4 block end rules (liblz4 fast decoders refuse blocks violating them):
+    // the last match must start at least 12 bytes before the end, and the
+    // last 5 bytes are always literals. Search stops at srcSize - 12 and a
+    // match is never extended into the final 5 bytes.
+    const size_t lastMatchStart = srcSize > 12 ? srcSize - 12 : 0;
+    const size_t lastLiteralEnd = srcSize > 5 ? srcSize - 5 : 0;
+
+    while (srcSize > 12 && i <= lastMatchStart)
     {
         uint32_t seq = read32(i);
         size_t h = hash32(seq);
@@ -455,7 +462,7 @@ inline std::string lz4_compress_block(const uint8_t* src, size_t srcSize)
 
         size_t litLen = i - anchor;
         size_t mLen = 4;
-        while (i + mLen < srcSize && matchPos + mLen < srcSize && src[i + mLen] == src[matchPos + mLen])
+        while (i + mLen < lastLiteralEnd && matchPos + mLen < srcSize && src[i + mLen] == src[matchPos + mLen])
             mLen++;
 
         uint8_t token = 0;

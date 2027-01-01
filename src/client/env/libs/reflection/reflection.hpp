@@ -5,6 +5,7 @@
 #include <lstate.h>
 #include <lualib.h>
 
+#include <atomic>
 #include <cstring>
 #include <string>
 #include <type_traits>
@@ -25,6 +26,8 @@ struct CallbackRecord
 
 extern std::unordered_map<uintptr_t, std::unordered_map<uintptr_t, bool>> scriptable_overrides;
 extern std::unordered_map<uintptr_t, std::unordered_map<std::string, CallbackRecord>> callback_values;
+extern std::atomic<bool> HasScriptableOverrides;
+extern std::atomic<bool> HasTrackedCallbacks;
 
 bool can_read(uintptr_t address, size_t size = sizeof(uintptr_t)) noexcept;
 

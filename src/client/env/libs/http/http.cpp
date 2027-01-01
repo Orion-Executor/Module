@@ -1144,50 +1144,63 @@ inline int module::core::environment::c_http::request(lua_State* L)
 
             return [response](lua_State* L) -> int
             {
-                if (!response->success)
-                {
-                    lua_pushstring(L, (("request failed: ") + response->error).c_str());
-                    return 1;
-                }
+                // Always a table, including transport failures. Scripts (Cobalt's
+                // SafeFetchCustomImgData among them) index Response.Success and
+                // Response.StatusCode right after pcall(request, ...); a string here
+                // turns a network blip into "attempt to compare number <= nil".
+                const bool transportOk = response->success;
+                const int status = transportOk ? response->status_code : 0;
+                const bool ok = transportOk && status >= 200 && status < 300;
 
                 lua_newtable(L);
-                lua_pushboolean(L, response->status_code >= 200 && response->status_code < 300);
+                lua_pushboolean(L, ok);
                 lua_setfield(L, -2, ("Success"));
 
-                lua_pushinteger(L, response->status_code);
+                lua_pushinteger(L, status);
                 lua_setfield(L, -2, ("StatusCode"));
 
-                std::string phrase = get_status_phrase(response->status_code);
+                std::string phrase = transportOk
+                                         ? get_status_phrase(status)
+                                         : (response->error.empty() ? std::string("request failed") : response->error);
                 lua_pushstring(L, phrase.c_str());
                 lua_setfield(L, -2, ("StatusMessage"));
 
                 lua_newtable(L);
-                for (auto& header : response->headers)
+                if (transportOk)
                 {
-                    lua_pushstring(L, header.first.c_str());
-                    lua_pushstring(L, header.second.c_str());
-                    lua_settable(L, -3);
+                    for (auto& header : response->headers)
+                    {
+                        lua_pushstring(L, header.first.c_str());
+                        lua_pushstring(L, header.second.c_str());
+                        lua_settable(L, -3);
+                    }
                 }
                 lua_setfield(L, -2, ("Headers"));
 
                 lua_newtable(L);
-                auto set_cookie_range = response->headers.equal_range(("Set-Cookie"));
-                for (auto it = set_cookie_range.first; it != set_cookie_range.second; ++it)
+                if (transportOk)
                 {
-                    const std::string& cookie = it->second;
-                    size_t eq = cookie.find('=');
-                    size_t sc = cookie.find(';');
-                    if (eq == std::string::npos)
-                        continue;
-                    std::string key = cookie.substr(0, eq);
-                    std::string val = cookie.substr(eq + 1, (sc == std::string::npos ? cookie.size() : sc) - eq - 1);
-                    lua_pushstring(L, key.c_str());
-                    lua_pushstring(L, val.c_str());
-                    lua_settable(L, -3);
+                    auto set_cookie_range = response->headers.equal_range(("Set-Cookie"));
+                    for (auto it = set_cookie_range.first; it != set_cookie_range.second; ++it)
+                    {
+                        const std::string& cookie = it->second;
+                        size_t eq = cookie.find('=');
+                        size_t sc = cookie.find(';');
+                        if (eq == std::string::npos)
+                            continue;
+                        std::string key = cookie.substr(0, eq);
+                        std::string val = cookie.substr(eq + 1, (sc == std::string::npos ? cookie.size() : sc) - eq - 1);
+                        lua_pushstring(L, key.c_str());
+                        lua_pushstring(L, val.c_str());
+                        lua_settable(L, -3);
+                    }
                 }
                 lua_setfield(L, -2, ("Cookies"));
 
-                lua_pushlstring(L, response->body.data(), response->body.size());
+                if (transportOk)
+                    lua_pushlstring(L, response->body.data(), response->body.size());
+                else
+                    lua_pushstring(L, "");
                 lua_setfield(L, -2, ("Body"));
 
                 return 1;

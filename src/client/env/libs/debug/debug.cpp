@@ -1686,24 +1686,154 @@ static int debug_dumpheap(lua_State* L)
     return 1;
 }
 
+namespace
+{
+struct HeapWalkCtx
+{
+    lua_State* L = nullptr;
+    int resultIdx = 0;
+    size_t codesize = 0;
+    size_t protos = 0;
+};
+
+size_t ProtoCodeSizeBytes(const Proto* p)
+{
+    if (!p)
+        return 0;
+    size_t size = sizeof(Proto) + sizeof(Instruction) * static_cast<size_t>(p->sizecode) +
+                  sizeof(Proto*) * static_cast<size_t>(p->sizep) +
+                  sizeof(TValue) * static_cast<size_t>(p->sizek) +
+                  static_cast<size_t>(p->sizelineinfo) + sizeof(LocVar) * static_cast<size_t>(p->sizelocvars) +
+                  sizeof(TString*) * static_cast<size_t>(p->sizeupvalues);
+    if (p->source)
+        size += static_cast<size_t>(p->source->len);
+    if (p->debugname)
+        size += static_cast<size_t>(p->debugname->len);
+    for (int i = 0; i < p->sizek; ++i)
+    {
+        const TValue* k = &p->k[i];
+        if (k && k->tt == LUA_TSTRING && k->value.gc)
+            size += static_cast<size_t>(reinterpret_cast<const TString*>(k->value.gc)->len);
+    }
+    return size;
+}
+
+const char* GcTypeName(uint8_t tt)
+{
+    switch (tt)
+    {
+    case LUA_TSTRING: return "string";
+    case LUA_TTABLE: return "table";
+    case LUA_TFUNCTION: return "function";
+    case LUA_TUSERDATA: return "userdata";
+    case LUA_TTHREAD: return "thread";
+    case LUA_TVECTOR: return "vector";
+    case LUA_TBUFFER: return "buffer";
+    case LUA_TPROTO: return "proto";
+    case LUA_TUPVAL: return "upvalue";
+    case LUA_TCLASS: return "class";
+    case LUA_TOBJECT: return "object";
+    default: return "unknown";
+    }
+}
+
+bool HeapWalkVisitor(void* ctxRaw, lua_Page*, GCObject* gco)
+{
+    auto* ctx = static_cast<HeapWalkCtx*>(ctxRaw);
+    lua_State* L = ctx->L;
+    if (!gco || gco->gch.tt == LUA_TNIL)
+        return false;
+
+    const uint8_t tt = gco->gch.tt;
+    size_t size = 0;
+    if (tt == LUA_TPROTO)
+    {
+        const Proto* p = reinterpret_cast<const Proto*>(gco);
+        size = ProtoCodeSizeBytes(p);
+        ctx->codesize += size;
+        ++ctx->protos;
+    }
+    else if (tt == LUA_TSTRING)
+    {
+        size = offsetof(TString, data) + static_cast<size_t>(reinterpret_cast<const TString*>(gco)->len) + 1;
+    }
+    else if (tt == LUA_TTABLE)
+    {
+        const LuaTable* h = reinterpret_cast<const LuaTable*>(gco);
+        size = sizeof(LuaTable) + h->sizearray * sizeof(TValue);
+        if (h->node != &luaH_dummynode)
+            size += (static_cast<size_t>(1) << h->lsizenode) * sizeof(LuaNode);
+    }
+    else if (tt == LUA_TUSERDATA)
+    {
+        size = reinterpret_cast<const Udata*>(gco)->len;
+    }
+    else if (tt == LUA_TFUNCTION)
+    {
+        const Closure* cl = reinterpret_cast<const Closure*>(gco);
+        size = cl->isC ? sizeof(Closure) : sizeof(Closure);
+    }
+    else if (tt == LUA_TBUFFER)
+    {
+        size = reinterpret_cast<const Buffer*>(gco)->len;
+    }
+
+    lua_pushlightuserdata(L, gco);
+    lua_newtable(L);
+    lua_pushstring(L, GcTypeName(tt));
+    lua_setfield(L, -2, "type");
+    lua_pushinteger(L, static_cast<lua_Integer>(size));
+    lua_setfield(L, -2, "size");
+    lua_pushinteger(L, tt);
+    lua_setfield(L, -2, "tag");
+    if (tt == LUA_TSTRING)
+    {
+        const TString* ts = reinterpret_cast<const TString*>(gco);
+        lua_pushlstring(L, ts->data, ts->len);
+        lua_setfield(L, -2, "data");
+    }
+    lua_rawset(L, ctx->resultIdx);
+    return false;
+}
+} // namespace
+
 static int debug_dumpcodesize(lua_State* L)
 {
-    const int kb = lua_gc(L, LUA_GCCOUNT, 0);
-    const int rem = lua_gc(L, LUA_GCCOUNTB, 0);
-    const size_t totalBytes = static_cast<size_t>(kb) * 1024 + static_cast<size_t>(rem);
-    lua_pushfstring(L, "bytes=%zu (%d KB)", totalBytes, kb);
+    global_State* g = L->global;
+    if (!g)
+    {
+        lua_pushfstring(L, "bytes=0 (0 KB) protos=0");
+        return 1;
+    }
+    lua_newtable(L);
+    HeapWalkCtx ctx{L, lua_gettop(L), 0, 0};
+    luaM_visitgco(L, &ctx, HeapWalkVisitor);
+    lua_pop(L, 1);
+    lua_pushfstring(L, "bytes=%zu (%zu KB) protos=%zu", ctx.codesize, ctx.codesize / 1024, ctx.protos);
     return 1;
 }
 
 static int debug_tracerefs(lua_State* L)
 {
     lua_newtable(L);
+    const int resultIdx = lua_gettop(L);
+    global_State* g = L->global;
+    if (!g)
+        return 1;
+    HeapWalkCtx ctx{L, resultIdx, 0, 0};
+    luaM_visitgco(L, &ctx, HeapWalkVisitor);
     return 1;
 }
 
 static int debug_dumprefs(lua_State* L)
 {
     lua_newtable(L);
+    const int resultIdx = lua_gettop(L);
+    global_State* g = L->global;
+    if (!g)
+        return 1;
+    HeapWalkCtx ctx{L, resultIdx, 0, 0};
+    luaM_visitgco(L, &ctx, HeapWalkVisitor);
     return 1;
 }
 
@@ -1942,10 +2072,13 @@ void debug_library::initialize(lua_State* L)
                                Debug::funcnameinc++);
     Debug::register_if_missing(L, newDebugIdx, ("resetmemorycategory"), Debug::debug_resetmemorycategory,
                                Debug::funcnameinc++);
-    Debug::register_if_missing(L, newDebugIdx, ("dumpheap"), Debug::debug_dumpheap, Debug::funcnameinc++);
-    Debug::register_if_missing(L, newDebugIdx, ("dumpcodesize"), Debug::debug_dumpcodesize, Debug::funcnameinc++);
-    Debug::register_if_missing(L, newDebugIdx, ("tracerefs"), Debug::debug_tracerefs, Debug::funcnameinc++);
-    Debug::register_if_missing(L, newDebugIdx, ("dumprefs"), Debug::debug_dumprefs, Debug::funcnameinc++);
+    Environment->make_table_function(L, ("dumpheap"), Debug::debug_dumpheap, Debug::funcnameinc++);
+    // Roblox's native tracerefs/dumprefs/dumpcodesize are gated behind a
+    // client-side flag (they throw "not enabled"); always install the real
+    // heap-walking implementations on the executor debug table.
+    Environment->make_table_function(L, ("dumpcodesize"), Debug::debug_dumpcodesize, Debug::funcnameinc++);
+    Environment->make_table_function(L, ("tracerefs"), Debug::debug_tracerefs, Debug::funcnameinc++);
+    Environment->make_table_function(L, ("dumprefs"), Debug::debug_dumprefs, Debug::funcnameinc++);
     Debug::register_if_missing(L, newDebugIdx, ("loadmodule"), Debug::debug_loadmodule, Debug::funcnameinc++);
     Debug::register_if_missing(L, newDebugIdx, ("getclosure"), Debug::debug_getclosure, Debug::funcnameinc++);
     Debug::register_if_missing(L, newDebugIdx, ("getupvaluecount"), Debug::debug_getupvaluecount, Debug::funcnameinc++);

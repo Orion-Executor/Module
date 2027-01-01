@@ -19,6 +19,8 @@ namespace Reflection
 {
 std::unordered_map<uintptr_t, std::unordered_map<uintptr_t, bool>> scriptable_overrides;
 std::unordered_map<uintptr_t, std::unordered_map<std::string, CallbackRecord>> callback_values;
+std::atomic<bool> HasScriptableOverrides{false};
+std::atomic<bool> HasTrackedCallbacks{false};
 static lua_State* g_callbackLua = nullptr;
 
 bool can_read_with_protect(uintptr_t address, size_t size, DWORD requiredProtectMask) noexcept
@@ -414,6 +416,7 @@ void ResetLibraryState()
 {
     const bool releaseLuaRefs = false;
     scriptable_overrides.clear();
+    HasScriptableOverrides.store(false, std::memory_order_release);
     if (releaseLuaRefs && g_callbackLua)
     {
         for (auto& instanceEntry : callback_values)
@@ -429,6 +432,7 @@ void ResetLibraryState()
         }
     }
     callback_values.clear();
+    HasTrackedCallbacks.store(false, std::memory_order_release);
     g_callbackLua = nullptr;
 }
 
@@ -464,6 +468,7 @@ void TrackCallbackValue(lua_State* L, int instanceIndex, int propertyIndex, int 
             lua_unref(L, existing->second.ThreadRef);
     }
     instanceMap[property] = {functionRef, Shared::StateGeneration.load(), threadRef};
+    HasTrackedCallbacks.store(true, std::memory_order_release);
 }
 
 void ClearTrackedCallback(lua_State* L, int instanceIndex, int propertyIndex)
@@ -493,7 +498,11 @@ void ClearTrackedCallback(lua_State* L, int instanceIndex, int propertyIndex)
         lua_unref(L, propIt->second.ThreadRef);
     instanceIt->second.erase(propIt);
     if (instanceIt->second.empty())
+    {
         callback_values.erase(instanceIt);
+        if (callback_values.empty())
+            HasTrackedCallbacks.store(false, std::memory_order_release);
+    }
 }
 
 bool resolve_property(lua_State* L, std::uintptr_t& out_instance, std::uintptr_t& out_prop)
@@ -635,11 +644,9 @@ static int scriptable_overrides_table(lua_State* L)
     return 1;
 }
 
-static std::atomic<bool> s_hasScriptableOverrides{false};
-
 static bool fetch_scriptable_override(lua_State* L, int idx, const char* name, bool& out)
 {
-    if (!s_hasScriptableOverrides.load(std::memory_order_relaxed) || !L || !lua_isuserdata(L, idx) || !name || !name[0])
+    if (!HasScriptableOverrides.load(std::memory_order_acquire) || !L || !lua_isuserdata(L, idx) || !name || !name[0])
         return false;
     const int top = lua_gettop(L);
     scriptable_overrides_table(L);
@@ -668,7 +675,7 @@ static void store_scriptable_override(lua_State* L, int idx, const char* name, b
 {
     if (!L || !lua_isuserdata(L, idx) || !name || !name[0])
         return;
-    s_hasScriptableOverrides.store(true, std::memory_order_relaxed);
+    HasScriptableOverrides.store(true, std::memory_order_release);
     const int top = lua_gettop(L);
     scriptable_overrides_table(L);
     const int tbl = lua_gettop(L);
@@ -691,7 +698,7 @@ static bool is_string_like_property_type(uintptr_t prop, int propType);
 
 ScopedScriptable::ScopedScriptable(lua_State* L, int udIndex, const char* propName) noexcept
 {
-    if (!s_hasScriptableOverrides.load(std::memory_order_relaxed) || !L || !lua_isuserdata(L, udIndex) || !propName ||
+    if (!HasScriptableOverrides.load(std::memory_order_acquire) || !L || !lua_isuserdata(L, udIndex) || !propName ||
         !propName[0])
         return;
 
@@ -771,7 +778,7 @@ ScopedScriptable::~ScopedScriptable() noexcept
 
 bool try_push_overridden_property(lua_State* L, int udIndex, const char* propName)
 {
-    if (!s_hasScriptableOverrides.load(std::memory_order_relaxed) || !L || !lua_isuserdata(L, udIndex) || !propName ||
+    if (!HasScriptableOverrides.load(std::memory_order_acquire) || !L || !lua_isuserdata(L, udIndex) || !propName ||
         !propName[0])
         return false;
 

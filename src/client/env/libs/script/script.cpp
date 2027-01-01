@@ -1245,21 +1245,20 @@ void PushGCObjects(lua_State* L, bool includeTables, bool liveFirst)
     if (g->totalbytes >= g->GCthreshold)
         luaC_step(L, true);
 
-    lua_createtable(L, 4096, 0);
-    lua_newtable(L);
-    lua_pushstring(L, ("kvs"));
-    lua_setfield(L, -2, ("__mode"));
-    lua_setmetatable(L, -2);
+    thread_local std::vector<GCObject*> collected;
+    collected.clear();
+    const size_t minCap = includeTables ? 32768 : 16384;
+    if (collected.capacity() < minCap)
+        collected.reserve(minCap);
 
     struct GCOContext
     {
-        lua_State* luaThread;
         global_State* g;
+        std::vector<GCObject*>* collected;
         bool includeTables;
-        int itemsFound;
-    } gcCtx{L, g, includeTables, 0};
+    } gcCtx{g, &collected, includeTables};
 
-    // Pause the collector for the walk only, then restore the saved threshold.
+    // Pause the collector for the walk + table fill, then restore the saved threshold.
     const size_t savedThreshold = g->GCthreshold;
     g->GCthreshold = SIZE_MAX;
 
@@ -1267,17 +1266,52 @@ void PushGCObjects(lua_State* L, bool includeTables, bool liveFirst)
                   [](void* ctx, lua_Page*, GCObject* gcObj) -> bool
                   {
                       auto* c = static_cast<GCOContext*>(ctx);
-                      if (isdead(c->g, gcObj))
-                          return false;
-                      if (!gc_object_wanted(gcObj->gch.tt, c->includeTables))
-                          return false;
-                      lua_rawcheckstack(c->luaThread, 2);
-                      c->luaThread->top->value.gc = gcObj;
-                      c->luaThread->top->tt = gcObj->gch.tt;
-                      incr_top(c->luaThread);
-                      lua_rawseti(c->luaThread, -2, ++c->itemsFound);
+                      if (!isdead(c->g, gcObj) && gc_object_wanted(gcObj->gch.tt, c->includeTables))
+                          c->collected->push_back(gcObj);
                       return false;
                   });
+
+    const int count = static_cast<int>(collected.size());
+    lua_createtable(L, count, 0);
+
+    lua_rawgetfield(L, LUA_REGISTRYINDEX, ("__orion_gc_weak_mt"));
+    if (!lua_istable(L, -1))
+    {
+        lua_pop(L, 1);
+        lua_createtable(L, 0, 1);
+        lua_pushstring(L, ("kvs"));
+        lua_setfield(L, -2, ("__mode"));
+        lua_pushvalue(L, -1);
+        lua_setfield(L, LUA_REGISTRYINDEX, ("__orion_gc_weak_mt"));
+    }
+    lua_setmetatable(L, -2);
+
+    LuaTable* outTbl = hvalue(luaA_toobject(L, -1));
+    if (outTbl && outTbl->array && outTbl->sizearray >= count)
+    {
+        TValue* arr = outTbl->array;
+        for (int i = 0; i < count; ++i)
+        {
+            GCObject* o = collected[i];
+            arr[i].value.gc = o;
+            arr[i].tt = o->gch.tt;
+        }
+        luaC_barrierfast(L, outTbl);
+    }
+    else
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            lua_rawcheckstack(L, 1);
+            L->top->value.gc = collected[i];
+            L->top->tt = collected[i]->gch.tt;
+            incr_top(L);
+            lua_rawseti(L, -2, i + 1);
+        }
+    }
+
+    if (collected.capacity() > 131072)
+        std::vector<GCObject*>().swap(collected);
 
     g->GCthreshold = savedThreshold;
 }
