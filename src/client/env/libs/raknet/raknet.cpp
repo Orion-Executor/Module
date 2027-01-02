@@ -11,6 +11,7 @@
 
 #include <lstate.h>
 #include <lualib.h>
+#include <wchar.h>
 
 #include <algorithm>
 #include <atomic>
@@ -21,8 +22,6 @@
 #include <optional>
 #include <string>
 #include <vector>
-#include <wchar.h>
-#include <wchar.h>
 namespace Raknet
 {
 namespace
@@ -2311,7 +2310,8 @@ std::optional<uint32_t> ReadAssignedPeerId()
     FILETIME bestTime{};
     bool haveBest = false;
 
-    auto consider = [&](const std::wstring& full) {
+    auto consider = [&](const std::wstring& full)
+    {
         FILETIME ft{};
         if (!GetFileTime(CreateFileW(full.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr),
@@ -2352,8 +2352,8 @@ std::optional<uint32_t> ReadAssignedPeerId()
     if (!haveNewest || newest.empty())
         return std::nullopt;
 
-    HANDLE hFile = CreateFileW(newest.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE hFile = CreateFileW(newest.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile == INVALID_HANDLE_VALUE)
         return std::nullopt;
     LARGE_INTEGER size{};
@@ -2594,8 +2594,7 @@ int raknet_get_instance_by_id(lua_State* L)
             std::string peer, num;
             const char* dbg = lua_tostring(L, -1);
             lua_pop(L, 1); // result; candidate is now on top
-            if (dbg && ParseDebugId(dbg, peer, num) && num == wantNum &&
-                (wantPeer.empty() || peer == wantPeer))
+            if (dbg && ParseDebugId(dbg, peer, num) && num == wantNum && (wantPeer.empty() || peer == wantPeer))
                 hit = true;
         }
         if (hit)

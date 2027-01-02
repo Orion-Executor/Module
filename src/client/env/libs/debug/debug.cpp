@@ -1567,66 +1567,65 @@ int debug_getcallstack(lua_State* L)
             break;
         seen[seenCount++] = walk;
 
-    for (int level = (walk == L ? 1 : 0); lua_checkstack(walk, 2) && lua_getinfo(walk, level, "fnls", &ar);
-         ++level)
-    {
-        if (!lua_checkstack(L, 4))
+        for (int level = (walk == L ? 1 : 0); lua_checkstack(walk, 2) && lua_getinfo(walk, level, "fnls", &ar); ++level)
         {
-            lua_pop(walk, 1);
-            break;
-        }
-        // "f" pushes the function onto walk's stack
-        if (walk != L)
-            lua_xmove(walk, L, 1);
-        if (!lua_isfunction(L, -1))
-        {
+            if (!lua_checkstack(L, 4))
+            {
+                lua_pop(walk, 1);
+                break;
+            }
+            // "f" pushes the function onto walk's stack
+            if (walk != L)
+                lua_xmove(walk, L, 1);
+            if (!lua_isfunction(L, -1))
+            {
+                lua_pop(L, 1);
+                continue;
+            }
+            lua_newtable(L);
+
+            // func
+            lua_pushvalue(L, -2);
+            lua_setfield(L, -2, "func");
+
+            // line
+            lua_pushinteger(L, ar.currentline > 0 ? ar.currentline : ar.linedefined);
+            lua_setfield(L, -2, "line");
+            lua_pushinteger(L, ar.currentline);
+            lua_setfield(L, -2, "currentline");
+
+            // name
+            if (ar.name)
+            {
+                lua_pushstring(L, ar.name);
+                lua_setfield(L, -2, "name");
+            }
+
+            // source
+            {
+                std::string spoofed;
+                const Proto* proto = nullptr;
+                if (lua_isfunction(L, -2) && !lua_iscfunction(L, -2))
+                {
+                    Closure* cl = clvalue(luaA_toobject(L, -2));
+                    proto = (cl && !cl->isC) ? cl->l.p : nullptr;
+                }
+                if (spoofed_source_for(proto, spoofed))
+                {
+                    lua_pushlstring(L, spoofed.data(), spoofed.size());
+                    lua_setfield(L, -2, "source");
+                }
+                else if (ar.source)
+                {
+                    lua_pushstring(L, ar.source);
+                    lua_setfield(L, -2, "source");
+                }
+            }
+            lua_rawseti(L, -3, outIdx++);
             lua_pop(L, 1);
-            continue;
+
+            // pop func
         }
-        lua_newtable(L);
-
-        // func
-        lua_pushvalue(L, -2);
-        lua_setfield(L, -2, "func");
-
-        // line
-        lua_pushinteger(L, ar.currentline > 0 ? ar.currentline : ar.linedefined);
-        lua_setfield(L, -2, "line");
-        lua_pushinteger(L, ar.currentline);
-        lua_setfield(L, -2, "currentline");
-
-        // name
-        if (ar.name)
-        {
-            lua_pushstring(L, ar.name);
-            lua_setfield(L, -2, "name");
-        }
-
-        // source
-        {
-            std::string spoofed;
-            const Proto* proto = nullptr;
-            if (lua_isfunction(L, -2) && !lua_iscfunction(L, -2))
-            {
-                Closure* cl = clvalue(luaA_toobject(L, -2));
-                proto = (cl && !cl->isC) ? cl->l.p : nullptr;
-            }
-            if (spoofed_source_for(proto, spoofed))
-            {
-                lua_pushlstring(L, spoofed.data(), spoofed.size());
-                lua_setfield(L, -2, "source");
-            }
-            else if (ar.source)
-            {
-                lua_pushstring(L, ar.source);
-                lua_setfield(L, -2, "source");
-            }
-        }
-        lua_rawseti(L, -3, outIdx++);
-        lua_pop(L, 1);
-
-        // pop func
-    }
 
         // The OTH hook runs on its own thread; its ci ends at the hook. The
         // original thread holds the frame that called the hooked target.
@@ -1788,8 +1787,7 @@ size_t ProtoCodeSizeBytes(const Proto* p)
     if (!p)
         return 0;
     size_t size = sizeof(Proto) + sizeof(Instruction) * static_cast<size_t>(p->sizecode) +
-                  sizeof(Proto*) * static_cast<size_t>(p->sizep) +
-                  sizeof(TValue) * static_cast<size_t>(p->sizek) +
+                  sizeof(Proto*) * static_cast<size_t>(p->sizep) + sizeof(TValue) * static_cast<size_t>(p->sizek) +
                   static_cast<size_t>(p->sizelineinfo) + sizeof(LocVar) * static_cast<size_t>(p->sizelocvars) +
                   sizeof(TString*) * static_cast<size_t>(p->sizeupvalues);
     if (p->source)
@@ -1809,18 +1807,30 @@ const char* GcTypeName(uint8_t tt)
 {
     switch (tt)
     {
-    case LUA_TSTRING: return "string";
-    case LUA_TTABLE: return "table";
-    case LUA_TFUNCTION: return "function";
-    case LUA_TUSERDATA: return "userdata";
-    case LUA_TTHREAD: return "thread";
-    case LUA_TVECTOR: return "vector";
-    case LUA_TBUFFER: return "buffer";
-    case LUA_TPROTO: return "proto";
-    case LUA_TUPVAL: return "upvalue";
-    case LUA_TCLASS: return "class";
-    case LUA_TOBJECT: return "object";
-    default: return "unknown";
+    case LUA_TSTRING:
+        return "string";
+    case LUA_TTABLE:
+        return "table";
+    case LUA_TFUNCTION:
+        return "function";
+    case LUA_TUSERDATA:
+        return "userdata";
+    case LUA_TTHREAD:
+        return "thread";
+    case LUA_TVECTOR:
+        return "vector";
+    case LUA_TBUFFER:
+        return "buffer";
+    case LUA_TPROTO:
+        return "proto";
+    case LUA_TUPVAL:
+        return "upvalue";
+    case LUA_TCLASS:
+        return "class";
+    case LUA_TOBJECT:
+        return "object";
+    default:
+        return "unknown";
     }
 }
 

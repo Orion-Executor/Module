@@ -1189,7 +1189,8 @@ inline int module::core::environment::c_http::request(lua_State* L)
                         if (eq == std::string::npos)
                             continue;
                         std::string key = cookie.substr(0, eq);
-                        std::string val = cookie.substr(eq + 1, (sc == std::string::npos ? cookie.size() : sc) - eq - 1);
+                        std::string val =
+                            cookie.substr(eq + 1, (sc == std::string::npos ? cookie.size() : sc) - eq - 1);
                         lua_pushstring(L, key.c_str());
                         lua_pushstring(L, val.c_str());
                         lua_settable(L, -3);

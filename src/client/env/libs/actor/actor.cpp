@@ -20,9 +20,9 @@
 #include "client/env/libs/script/script.hpp"
 #include "client/env/libs/signals/signals.hpp"
 #include "client/env/libs/websocket/websocket.hpp"
+#include "core/diagnostics/log.hpp"
 #include "core/embed/embedded_scripts.hpp"
 #include "core/execution/execution.hpp"
-#include "core/diagnostics/log.hpp"
 #include "core/features/feature_gates.hpp"
 #include "core/globals.hpp"
 #include "core/roblox/offsets/update.hpp"
@@ -353,8 +353,8 @@ static lua_State* FindExistingActorState(lua_State* L, int actorIdx, uintptr_t a
                 {
                     lua_getfield(L, -1, "ClassName");
                     const char* cn = lua_isstring(L, -1) ? lua_tostring(L, -1) : nullptr;
-                    const bool isScript =
-                        cn && (strcmp(cn, "LocalScript") == 0 || strcmp(cn, "Script") == 0 || strcmp(cn, "ModuleScript") == 0);
+                    const bool isScript = cn && (strcmp(cn, "LocalScript") == 0 || strcmp(cn, "Script") == 0 ||
+                                                 strcmp(cn, "ModuleScript") == 0);
                     lua_pop(L, 1);
                     if (isScript && lua_objlen(L, -1) >= sizeof(uintptr_t))
                     {
@@ -583,8 +583,8 @@ int run_on_actor(lua_State* L)
         }
     };
 
-    const std::string WrappedCode = "task = table.clone(task)\n" +
-                                    EmbeddedScripts::Get(EmbeddedScripts::Id::ActorSignal) + "\n" + Code;
+    const std::string WrappedCode =
+        "task = table.clone(task)\n" + EmbeddedScripts::Get(EmbeddedScripts::Id::ActorSignal) + "\n" + Code;
     std::string Bytecode = Execution::CompileScript(WrappedCode);
     int LoadResult = luau_load(NL, "@Actor", Bytecode.c_str(), Bytecode.size(), 0);
     if (LoadResult == LUA_OK)

@@ -830,8 +830,8 @@ static int H_impl(lua_State* L)
     int na = lua_gettop(L);
     auto oi = g_oc.find(self);
     auto hi = g_hk.find(self);
-    LOGF("OTHT", "H_impl self=%p na=%d oc=%p hk=%d", (void*)self, na,
-         oi == g_oc.end() ? nullptr : (void*)oi->second, (int)(hi == g_hk.end() ? 0 : hi->second.size()));
+    LOGF("OTHT", "H_impl self=%p na=%d oc=%p hk=%d", (void*)self, na, oi == g_oc.end() ? nullptr : (void*)oi->second,
+         (int)(hi == g_hk.end() ? 0 : hi->second.size()));
     if (oi == g_oc.end() || !oi->second || !alive(oi->second) || hi == g_hk.end() || hi->second.empty())
         return 0;
     Closure* hp = hi->second.back();
@@ -849,15 +849,16 @@ static std::atomic<uint64_t> g_dbgHLastLogMs{0};
 static int H(lua_State* L)
 {
     const uint64_t dbgStart = static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count());
     struct HDbgGuard
     {
         uint64_t start;
         ~HDbgGuard()
         {
             const uint64_t now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-                                                            std::chrono::steady_clock::now().time_since_epoch())
-                                                            .count());
+                                                           std::chrono::steady_clock::now().time_since_epoch())
+                                                           .count());
             const uint64_t us = now - start;
             g_dbgHCount.fetch_add(1, std::memory_order_relaxed);
             g_dbgHUs.fetch_add(us, std::memory_order_relaxed);
@@ -1221,8 +1222,8 @@ static int older_dispatch(lua_State* L)
         }
     }
     const int na = lua_gettop(L);
-    LOGF("OTHT", "older_dispatch target=%p wantHook=%p hp=%p oc=%p na=%d", (void*)target, (void*)wantHook,
-         (void*)hp, (void*)oc, na);
+    LOGF("OTHT", "older_dispatch target=%p wantHook=%p hp=%p oc=%p na=%d", (void*)target, (void*)wantHook, (void*)hp,
+         (void*)oc, na);
     if (!hp)
     {
         lua_rawcheckstack(L, na + 2);

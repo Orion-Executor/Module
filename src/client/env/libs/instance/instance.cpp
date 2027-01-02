@@ -343,7 +343,8 @@ int Instance::getnilinstances(lua_State* L)
 
 int Instance::isnetworkowner(lua_State* L)
 {
-    if (!L) {
+    if (!L)
+    {
         return 0;
     }
     luaL_checktype(L, 1, LUA_TUSERDATA);

@@ -1018,8 +1018,8 @@ static bool try_set_string_property(uintptr_t instance, uintptr_t propDesc, cons
     if (!setterAddr || !getSetImpl || !Checker::CheckPointer(getSetImpl))
         return false;
     const std::string value(bytes ? bytes : "", length);
-    return call_string_setter_seh(setterAddr, reinterpret_cast<void*>(getSetImpl),
-                                  reinterpret_cast<void*>(instance), value);
+    return call_string_setter_seh(setterAddr, reinterpret_cast<void*>(getSetImpl), reinterpret_cast<void*>(instance),
+                                  value);
 }
 
 bool call_content_getter_seh(uintptr_t getterAddress, void* getset, void* instance, std::string& out)
@@ -1720,8 +1720,7 @@ int sethiddenproperty(lua_State* L)
     // The index/newindex hooks apply a false override from setscriptable
     // around Lua access; lift it for this write and put it back afterwards.
     bool overrideState = false;
-    const bool liftedOverride =
-        fetch_scriptable_override(L, 1, propertyName, overrideState) && !overrideState;
+    const bool liftedOverride = fetch_scriptable_override(L, 1, propertyName, overrideState) && !overrideState;
     if (liftedOverride)
         store_scriptable_override(L, 1, propertyName, true);
 

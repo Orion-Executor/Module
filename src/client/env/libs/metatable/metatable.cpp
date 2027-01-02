@@ -261,10 +261,10 @@ inline int hookmetamethod(lua_State* L)
     // wrapper (e.g. newproxy __namecall) must keep the normal dispatch:
     // the preserve-frame forward path calls the original c.f directly,
     // which re-enters the dispatcher forever for wrapper closures.
-    const bool isInstanceMm =
-        lua_isuserdata(L, 1) && targetCl && targetCl->isC && IsInstanceMetamethodFunction(targetCl->c.f) &&
-        (std::strcmp(method, ("__namecall")) == 0 || std::strcmp(method, ("__index")) == 0 ||
-         std::strcmp(method, ("__newindex")) == 0);
+    const bool isInstanceMm = lua_isuserdata(L, 1) && targetCl && targetCl->isC &&
+                              IsInstanceMetamethodFunction(targetCl->c.f) &&
+                              (std::strcmp(method, ("__namecall")) == 0 || std::strcmp(method, ("__index")) == 0 ||
+                               std::strcmp(method, ("__newindex")) == 0);
 
     // Filtered installs (5th argument): route through getfilter so the
     // hook only runs when the filter matches the call; other calls run

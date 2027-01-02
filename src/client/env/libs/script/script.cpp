@@ -20,6 +20,7 @@
 #include <wininet.h>
 #include <zstd/xxhash.h>
 #include <zstd/zstd.h>
+
 #include <algorithm>
 #pragma comment(lib, "zstd_static.lib")
 #pragma comment(lib, "wininet.lib")
@@ -1990,8 +1991,8 @@ int getrunningscriptsv2(lua_State* L)
             lua_State* thread = reinterpret_cast<lua_State*>(pos);
             if (!thread || !thread->userdata || thread->userdata->Script.expired())
                 continue;
-            const bool threadAlive = thread->status == LUA_YIELD || thread->status == LUA_BREAK ||
-                                     thread->isactive || thread->ci > thread->base_ci;
+            const bool threadAlive = thread->status == LUA_YIELD || thread->status == LUA_BREAK || thread->isactive ||
+                                     thread->ci > thread->base_ci;
             if (!threadAlive)
                 continue;
             const auto script = *reinterpret_cast<std::shared_ptr<std::uintptr_t*>*>(&thread->userdata->Script);

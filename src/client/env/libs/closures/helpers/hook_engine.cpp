@@ -11,14 +11,14 @@
 #include "core/scheduler/scheduler.hpp"
 #include "utils/utils.hpp"
 
+#include <Luau/Bytecode.h>
+#include <Luau/BytecodeUtils.h>
 #include <ldo.h>
 #include <lfunc.h>
 #include <lgc.h>
 #include <lstate.h>
 #include <lstring.h>
 #include <lualib.h>
-#include <Luau/Bytecode.h>
-#include <Luau/BytecodeUtils.h>
 
 #include <chrono>
 #include <cstdint>
@@ -1077,8 +1077,7 @@ inline int HookCDispatcher(lua_State* L)
             // Direct c.f calls are only safe for the native Roblox
             // functions: our own dispatchers key off curr_func (still the
             // patched target here) and would re-enter themselves forever.
-            if (orig && orig->isC && orig->c.f && orig->c.f != NewCClosureDispatcher &&
-                orig->c.f != HookCDispatcher)
+            if (orig && orig->isC && orig->c.f && orig->c.f != NewCClosureDispatcher && orig->c.f != HookCDispatcher)
             {
                 UnmarkActiveDispatch(current);
                 return orig->c.f(L);
@@ -1225,8 +1224,7 @@ static Proto* ensure_lua_hook_dispatcher_proto(lua_State* L)
 // through C_CALL_YIELD as before.
 static const std::string& HookStubBytecode()
 {
-    static const std::string bytecode =
-        Execution::CompileScript(("return (\"__orion_hook_stub_target\")(...)"), 0);
+    static const std::string bytecode = Execution::CompileScript(("return (\"__orion_hook_stub_target\")(...)"), 0);
     return bytecode;
 }
 
@@ -1815,7 +1813,7 @@ int hookfunction(lua_State* L)
             lua_pushvalue(L, 3); // filter
             lua_pushcfunction(L, clonefunction, ("clonefunction"));
             lua_pushvalue(L, 1);
-            lua_call(L, 1, 1); // original clone
+            lua_call(L, 1, 1);   // original clone
             lua_pushvalue(L, 2); // hook
             lua_call(L, 3, 1);   // routed
             const int routedIndex = lua_gettop(L);

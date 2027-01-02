@@ -1506,7 +1506,8 @@ static uintptr_t stepHook(uintptr_t Job, uintptr_t Stats)
     g_DbgStepSumMs.fetch_add(dbgOrigDur, std::memory_order_relaxed);
     {
         uint64_t curMax = g_DbgStepMaxMs.load(std::memory_order_relaxed);
-        while (dbgOrigDur > curMax && !g_DbgStepMaxMs.compare_exchange_weak(curMax, dbgOrigDur, std::memory_order_relaxed))
+        while (dbgOrigDur > curMax &&
+               !g_DbgStepMaxMs.compare_exchange_weak(curMax, dbgOrigDur, std::memory_order_relaxed))
         {
         }
     }
@@ -1519,7 +1520,8 @@ static uintptr_t stepHook(uintptr_t Job, uintptr_t Stats)
     g_DbgStepWinMs.fetch_add(dbgOrigDur, std::memory_order_relaxed);
     {
         uint64_t curMax = g_DbgStepWinMax.load(std::memory_order_relaxed);
-        while (dbgOrigDur > curMax && !g_DbgStepWinMax.compare_exchange_weak(curMax, dbgOrigDur, std::memory_order_relaxed))
+        while (dbgOrigDur > curMax &&
+               !g_DbgStepWinMax.compare_exchange_weak(curMax, dbgOrigDur, std::memory_order_relaxed))
         {
         }
     }
