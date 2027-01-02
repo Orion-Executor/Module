@@ -693,8 +693,12 @@ bool IsBlockedService(std::string_view name)
     return IsBlockedServiceLower(key);
 }
 
+static thread_local int g_internalCallDepth = 0;
+
 void EnforceBlockList(lua_State* L, int targetIdx, std::string_view key)
 {
+    if (g_internalCallDepth > 0)
+        return;
     if (!g_blockedKeyFilter.mayMatch(key) || !L)
         return;
     char lowerBuffer[128];
@@ -709,6 +713,22 @@ void EnforceBlockList(lua_State* L, int targetIdx, std::string_view key)
 
 namespace BlockList
 {
+void EnterInternalCall()
+{
+    ++g_internalCallDepth;
+}
+
+void LeaveInternalCall()
+{
+    if (g_internalCallDepth > 0)
+        --g_internalCallDepth;
+}
+
+bool InternalCallActive()
+{
+    return g_internalCallDepth > 0;
+}
+
 const std::vector<const char*>& Functions()
 {
     return blocked_func_names;
@@ -1029,11 +1049,24 @@ static inline void sync_executor_tls_capabilities(lua_State* L)
 
     auto* tlsId = reinterpret_cast<uint64_t*>(identity_ptr);
     auto* tlsCaps = reinterpret_cast<uint64_t*>(identity_ptr + Offsets::Capabilities::Capabilities);
-    if (*tlsId != static_cast<uint64_t>(data->Identity) || (*tlsCaps & 0x3FULL) != 0x3FULL)
+    if (*tlsId != static_cast<uint64_t>(data->Identity) || *tlsCaps != data->Capabilities)
     {
         *tlsId = static_cast<uint64_t>(data->Identity);
         *tlsCaps = data->Capabilities;
     }
+}
+
+static int coroutine_finally_hook(lua_State* L)
+{
+    // The engine checks the attaching thread's TLS identity capabilities, not
+    // just L->userdata; executor threads only sync TLS on the first hooked
+    // index/namecall, so a script that calls coroutine.finally before any
+    // hooked call would be refused.
+    sync_executor_tls_capabilities(L);
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, lua_gettop(L) - 1, LUA_MULTRET);
+    return lua_gettop(L);
 }
 
 static bool SafeReadPtr(uintptr_t addr, uintptr_t& out)
@@ -1977,6 +2010,28 @@ void initialize_hooks(lua_State* L)
         lua_pop(L, 1); // __namecall value
         lua_pop(L, 1); // metatable
     }
+
+    // Wrap coroutine.finally so the engine TLS identity capabilities are synced
+    // before the finalizer attach check. Skip if this state already sees the
+    // wrapped closure (shared library table across actor states).
+    lua_getglobal(L, "coroutine");
+    if (lua_istable(L, -1))
+    {
+        const int coroutineIdx = lua_gettop(L);
+        lua_getfield(L, coroutineIdx, "finally");
+        if (lua_isfunction(L, -1) && lua_tocfunction(L, -1) != coroutine_finally_hook)
+        {
+            lua_pushcclosurek(L, coroutine_finally_hook, "finally", 1, nullptr);
+            const int wasReadonly = lua_getreadonly(L, coroutineIdx);
+            if (wasReadonly)
+                lua_setreadonly(L, coroutineIdx, 0);
+            lua_setfield(L, coroutineIdx, "finally");
+            if (wasReadonly)
+                lua_setreadonly(L, coroutineIdx, 1);
+        }
+        lua_pop(L, 1); // finally
+    }
+    lua_pop(L, 1); // coroutine
 
     lua_settop(L, original_top);
 }

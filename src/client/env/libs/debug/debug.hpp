@@ -45,10 +45,11 @@ int debug_validlevel(lua_State* L);
 // Source spoofing store (see debug.cpp); true when `p` has a live spoof.
 bool spoofed_source_for(const Proto* p, std::string& out);
 
-// ProtoProxy support
+// ProtoProxy / inactive proto handle support
 bool debug_is_proto_proxy(lua_State* L, int idx);
+bool debug_is_proto_handle(lua_State* L, int idx); // ProtoProxy userdata or debug.getproto inactive closure
 int push_proto_proxy_info(lua_State* L, int proxyIdx, const char* options);
-Proto* debug_proto_proxy_proto(lua_State* L, int idx); // nullptr if not a ProtoProxy
+Proto* debug_proto_proxy_proto(lua_State* L, int idx); // nullptr if not a proto handle
 
 void register_lib(lua_State* L);
 } // namespace Debug

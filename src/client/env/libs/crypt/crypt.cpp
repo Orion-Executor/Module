@@ -671,6 +671,40 @@ inline bool bcrypt_aes_ecb_block(BCRYPT_KEY_HANDLE hKey, const uint8_t in[16], u
     return BCRYPT_SUCCESS(st) && cbResult == 16;
 }
 
+inline void aes_gcm_gf_mul(uint8_t x[16], const uint8_t h[16])
+{
+    // x = x * h in GF(2^128) with the NIST GCM bit ordering.
+    uint64_t hi = 0, lo = 0, hhi = 0, hlo = 0;
+    for (int i = 0; i < 8; ++i)
+    {
+        hi = (hi << 8) | x[i];
+        lo = (lo << 8) | x[i + 8];
+        hhi = (hhi << 8) | h[i];
+        hlo = (hlo << 8) | h[i + 8];
+    }
+    uint64_t zhi = 0, zlo = 0;
+    uint64_t vhi = hhi, vlo = hlo;
+    for (int i = 0; i < 128; ++i)
+    {
+        const uint64_t bit = i < 64 ? (hi >> (63 - i)) & 1ULL : (lo >> (127 - i)) & 1ULL;
+        if (bit)
+        {
+            zhi ^= vhi;
+            zlo ^= vlo;
+        }
+        const uint64_t lsb = vlo & 1ULL;
+        vlo = (vlo >> 1) | (vhi << 63);
+        vhi >>= 1;
+        if (lsb)
+            vhi ^= 0xE100000000000000ULL;
+    }
+    for (int i = 0; i < 8; ++i)
+    {
+        x[i] = static_cast<uint8_t>(zhi >> (56 - 8 * i));
+        x[i + 8] = static_cast<uint8_t>(zlo >> (56 - 8 * i));
+    }
+}
+
 inline bool aes_crypt_bcrypt(AesMode mode, std::string& data, const std::string& key, const std::string& iv,
                              bool encrypting)
 {
@@ -690,11 +724,11 @@ inline bool aes_crypt_bcrypt(AesMode mode, std::string& data, const std::string&
             BCryptCloseAlgorithmProvider(hAlg, 0);
     };
 
+    // GCM runs in software over raw ECB blocks (GHASH + CTR); BCrypt's GCM
+    // provider does not produce the NIST tag on every build.
     const wchar_t* chainMode = BCRYPT_CHAIN_MODE_ECB;
     if (mode == AesMode::CBC)
         chainMode = BCRYPT_CHAIN_MODE_CBC;
-    else if (mode == AesMode::GCM)
-        chainMode = BCRYPT_CHAIN_MODE_GCM;
 
     if (!BCRYPT_SUCCESS(BCryptSetProperty(hAlg, BCRYPT_CHAINING_MODE,
                                           reinterpret_cast<PUCHAR>(const_cast<wchar_t*>(chainMode)),
@@ -751,58 +785,91 @@ inline bool aes_crypt_bcrypt(AesMode mode, std::string& data, const std::string&
     }
     else if (mode == AesMode::GCM)
     {
-        // Standard AES-GCM uses a 12-byte nonce and a 16-byte authentication tag appended to ciphertext.
-        if (iv.size() < 12)
+        // AES-GCM with a 12-byte nonce, no AAD, 16-byte tag appended to ciphertext.
+        if (iv.size() < 12 || (!encrypting && data.size() < 16))
         {
             cleanup();
             return false;
         }
-        const ULONG nonceLen = (iv.size() >= 12) ? 12 : static_cast<ULONG>(iv.size());
-        uint8_t tag[16] = {};
-        BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO authInfo;
-        BCRYPT_INIT_AUTH_MODE_INFO(authInfo);
-        authInfo.pbNonce = reinterpret_cast<PUCHAR>(const_cast<char*>(iv.data()));
-        authInfo.cbNonce = nonceLen;
-        authInfo.pbTag = tag;
-        authInfo.cbTag = sizeof(tag);
-
-        if (encrypting)
+        const size_t ctLen = encrypting ? data.size() : data.size() - 16;
+        uint8_t H[16] = {};
+        uint8_t zeros[16] = {};
+        if (!bcrypt_aes_ecb_block(hKey, zeros, H))
         {
-            std::vector<uint8_t> out(data.size());
-            ULONG cbResult = 0;
-            NTSTATUS st =
-                BCryptEncrypt(hKey, reinterpret_cast<PUCHAR>(const_cast<char*>(data.data())),
-                              static_cast<ULONG>(data.size()), &authInfo, nullptr, 0,
-                              out.empty() ? nullptr : out.data(), static_cast<ULONG>(out.size()), &cbResult, 0);
-            ok = BCRYPT_SUCCESS(st);
-            if (ok)
-            {
-                std::string combined;
-                combined.reserve(cbResult + sizeof(tag));
-                if (cbResult > 0)
-                    combined.append(reinterpret_cast<const char*>(out.data()), cbResult);
-                combined.append(reinterpret_cast<const char*>(tag), sizeof(tag));
-                data = std::move(combined);
-            }
+            cleanup();
+            return false;
         }
-        else
+        uint8_t J0[16] = {};
+        memcpy(J0, iv.data(), 12);
+        J0[15] = 1;
+
+        const uint8_t* input = reinterpret_cast<const uint8_t*>(data.data());
+        std::vector<uint8_t> out(ctLen);
+        uint8_t counter[16];
+        memcpy(counter, J0, 16);
+        for (size_t off = 0; off < ctLen; off += 16)
         {
-            if (data.size() < sizeof(tag))
+            for (int i = 15; i >= 12; --i)
+            {
+                if (++counter[i] != 0)
+                    break;
+            }
+            uint8_t ks[16];
+            if (!bcrypt_aes_ecb_block(hKey, counter, ks))
             {
                 cleanup();
                 return false;
             }
-            const size_t ctLen = data.size() - sizeof(tag);
-            memcpy(tag, data.data() + ctLen, sizeof(tag));
-            std::vector<uint8_t> out(ctLen);
-            ULONG cbResult = 0;
-            NTSTATUS st = BCryptDecrypt(
-                hKey, reinterpret_cast<PUCHAR>(const_cast<char*>(data.data())), static_cast<ULONG>(ctLen), &authInfo,
-                nullptr, 0, out.empty() ? nullptr : out.data(), static_cast<ULONG>(out.size()), &cbResult, 0);
-            ok = BCRYPT_SUCCESS(st);
-            if (ok)
-                data.assign(reinterpret_cast<const char*>(out.data()), cbResult);
+            const size_t n = (std::min)(size_t(16), ctLen - off);
+            for (size_t i = 0; i < n; ++i)
+                out[off + i] = static_cast<uint8_t>(input[off + i] ^ ks[i]);
         }
+
+        uint8_t y[16] = {};
+        const uint8_t* ct = encrypting ? out.data() : input;
+        for (size_t off = 0; off < ctLen; off += 16)
+        {
+            const size_t n = (std::min)(size_t(16), ctLen - off);
+            for (size_t i = 0; i < n; ++i)
+                y[i] ^= ct[off + i];
+            aes_gcm_gf_mul(y, H);
+        }
+        const uint64_t bits = static_cast<uint64_t>(ctLen) * 8;
+        for (int i = 0; i < 8; ++i)
+            y[15 - i] ^= static_cast<uint8_t>(bits >> (8 * i));
+        aes_gcm_gf_mul(y, H);
+
+        uint8_t ej0[16];
+        if (!bcrypt_aes_ecb_block(hKey, J0, ej0))
+        {
+            cleanup();
+            return false;
+        }
+        uint8_t tag[16];
+        for (int i = 0; i < 16; ++i)
+            tag[i] = static_cast<uint8_t>(y[i] ^ ej0[i]);
+
+        if (encrypting)
+        {
+            std::string combined;
+            combined.reserve(ctLen + 16);
+            combined.append(reinterpret_cast<const char*>(out.data()), ctLen);
+            combined.append(reinterpret_cast<const char*>(tag), 16);
+            data = std::move(combined);
+        }
+        else
+        {
+            uint8_t diff = 0;
+            for (int i = 0; i < 16; ++i)
+                diff |= static_cast<uint8_t>(input[ctLen + i] ^ tag[i]);
+            if (diff != 0)
+            {
+                cleanup();
+                return false;
+            }
+            data.assign(reinterpret_cast<const char*>(out.data()), ctLen);
+        }
+        ok = true;
     }
     else if (mode == AesMode::CTR || mode == AesMode::CFB || mode == AesMode::OFB)
     {

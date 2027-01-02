@@ -17,6 +17,8 @@
 #include <lstate.h>
 #include <lstring.h>
 #include <lualib.h>
+#include <Luau/Bytecode.h>
+#include <Luau/BytecodeUtils.h>
 
 #include <chrono>
 #include <cstdint>
@@ -1012,6 +1014,8 @@ static bool TryForwardBadInstanceMetamethodCall(lua_State* L, Closure* current, 
 inline int NewCClosureDispatcher(lua_State* L)
 {
     Closure* current = curr_func(L);
+    LOGF("OTHT", "NewCClosureDispatcher current=%p cf=%llx", (void*)current,
+         (unsigned long long)reinterpret_cast<uintptr_t>(current->c.f));
     int fwdRes = 0;
     if (TryForwardBadInstanceMetamethodCall(L, current, fwdRes))
         return fwdRes;
@@ -1142,7 +1146,14 @@ int HookLuaDispatcher(lua_State* L)
                     }
                 }
                 if (hookRef != LUA_NOREF)
+                {
+                    // hookproto's dispatcher chunk passes the executing closure
+                    // as its first argument (debug.info(1, "f")); the hook must
+                    // receive the original call arguments only.
+                    if (isDispatcherProto && lua_gettop(L) >= 1)
+                        lua_remove(L, 1);
                     return call_referenced_function(L, hookRef, false, isDispatcherProto ? 2 : 1);
+                }
             }
         }
     }
@@ -1205,6 +1216,97 @@ static Proto* ensure_lua_hook_dispatcher_proto(lua_State* L)
 // debugname is attached so debug.info(f, "n") reports the pre-hook name
 // natively (Function Type Conversion detection) with no debug.info
 // interception and no per-call overhead.
+// Stub for a hooked Luau target: the callee is a string literal so the
+// compiler emits a plain LOADK (no AUX word, no env lookup). The
+// HookLuaDispatcher C closure is written into that constant slot afterwards,
+// so the stub never reads the target's env and the target keeps its own env,
+// nupvalues and uprefs. The C dispatcher then calls the hook closure itself,
+// which keeps errors free of the stub's position prefix and lets hooks yield
+// through C_CALL_YIELD as before.
+static const std::string& HookStubBytecode()
+{
+    static const std::string bytecode =
+        Execution::CompileScript(("return (\"__orion_hook_stub_target\")(...)"), 0);
+    return bytecode;
+}
+
+static uint32_t DecodeHookStubOpcode(uint32_t wire)
+{
+    uint8_t reverse[256];
+    std::memset(reverse, 0xFF, sizeof(reverse));
+    const auto table = reinterpret_cast<const uint8_t*>(Offsets::OpcodeLookupTable);
+    if (table)
+    {
+        for (int op = 0; op < 256; ++op)
+        {
+            const uint8_t encoded = table[static_cast<uint8_t>(op * ClientOffsets::Bytecode::OpcodeWireMultiplier)];
+            reverse[encoded] = static_cast<uint8_t>(op);
+        }
+    }
+    const uint8_t original = reverse[wire & 0xFF];
+    return original == 0xFF ? wire : original;
+}
+
+// On success the loader closure stays on the stack (caller pops it).
+// Returns nullptr (with the stack balanced) when the compiled shape is not
+// what we expect, so the caller can fall back to the dispatcher proto.
+static Proto* make_lua_hook_stub_proto(lua_State* L, Closure* dispatcherClosure, Proto* nameSource, uint8_t nups)
+{
+    const std::string& bytecode = HookStubBytecode();
+    if (luau_load(L, ("=hookfunction"), bytecode.data(), bytecode.size(), NULL) != LUA_OK)
+        lua_error(L);
+
+    Closure* loader = clvalue(index2addr(L, -1));
+    Proto* proto = loader->l.p;
+    task_scheduler::SetProtoCapabilities(proto, &MaxCapabilities);
+
+    const char* placeholder = "__orion_hook_stub_target";
+    const size_t placeholderLen = std::strlen(placeholder);
+    int patchedSlot = -1;
+    for (int pc = 0; pc < proto->sizecode;)
+    {
+        const Instruction insn = proto->code[pc];
+        const uint32_t op = DecodeHookStubOpcode(LUAU_INSN_OP(insn));
+        if (op == LOP_LOADK)
+        {
+            const int d = LUAU_INSN_D(insn);
+            if (d >= 0 && d < proto->sizek && ttisstring(&proto->k[d]))
+            {
+                TString* s = tsvalue(&proto->k[d]);
+                if (s->len == placeholderLen && std::memcmp(s->data, placeholder, placeholderLen) == 0)
+                {
+                    patchedSlot = d;
+                    break;
+                }
+            }
+        }
+        int length = Luau::getOpLength(static_cast<LuauOpcode>(op));
+        if (length < 1)
+            length = 1;
+        pc += length;
+    }
+
+    if (patchedSlot < 0)
+    {
+        lua_pop(L, 1); // loader closure
+        return nullptr;
+    }
+
+    TValue* slot = &proto->k[patchedSlot];
+    setclvalue(L, slot, dispatcherClosure);
+    luaC_barrier(L, proto, slot);
+    proto->nups = nups;
+
+    if (nameSource && nameSource->debugname)
+    {
+        proto->debugname = clone_tstring(L, nameSource->debugname);
+        if (proto->debugname)
+            luaC_objbarrier(L, proto, proto->debugname);
+    }
+
+    return proto;
+}
+
 static Proto* make_hook_dispatcher_proto(lua_State* L, Proto* nameSource)
 {
     const std::string& bytecode = HookDispatcherBytecode();
@@ -1620,18 +1722,11 @@ int hookfunction(lua_State* L, int targetIndex, int hookIndex)
             }
             target->c.f = NewCClosureDispatcher;
         }
-        else if (directC && hook->nupvalues <= record.OriginalClosure->nupvalues)
-        {
-            copy_closure_body(L, target, hook);
-            target->env = record.OriginalClosure->env;
-            target->c.debugname = clone_tstring(L, record.OriginalClosure->c.debugname);
-            if (target->env)
-                luaC_objbarrier(L, target, target->env);
-            if (target->c.debugname)
-                luaC_objbarrier(L, target, target->c.debugname);
-        }
         else
         {
+            // Native C hooks run through the dispatcher too: it calls the
+            // hook closure itself, so errors carry the hook's debugname
+            // (string.rep reports 'rep', not the target's name).
             target->c.f = HookCDispatcher;
             target->c.cont = DispatchContinuation;
         }
@@ -1646,18 +1741,41 @@ int hookfunction(lua_State* L, int targetIndex, int hookIndex)
         Proto* nameSource = original->isC ? nullptr : original->l.p;
         lua_pop(L, 1);
 
-        Proto* dispatcher = make_hook_dispatcher_proto(L, nameSource);
-        HookProtoRecords[dispatcher] = record.HookRef;
+        // dispatch continuation is required: the hook may yield (and even a
+        // plain Lua call re-enters through SCHEDULED_REENTRY when yieldable),
+        // and the VM resumes this closure through c.cont.
+        lua_pushcclosurek(L, HookLuaDispatcher, ("hookfunction"), 0, DispatchContinuation);
+        Closure* stubDispatcher = clvalue(index2addr(L, -1));
+        Proto* stub = make_lua_hook_stub_proto(L, stubDispatcher, nameSource, target->nupvalues);
+        if (stub)
+        {
+            // target layout is untouched: env, nupvalues and uprefs stay the
+            // original closure's so live frames and getfenv(Target) keep
+            // seeing the original function.
+            target->stacksize = stub->maxstacksize;
+            target->preload = 0;
+            target->l.p = stub;
+            luaC_objbarrier(L, target, stub);
+            HookProtoRecords[stub] = record.HookRef;
+            lua_pop(L, 1); // loader closure
+            lua_pop(L, 1); // stub dispatcher C closure (now held by stub->k)
+        }
+        else
+        {
+            lua_pop(L, 1); // stub dispatcher C closure
+            Proto* dispatcher = make_hook_dispatcher_proto(L, nameSource);
+            HookProtoRecords[dispatcher] = record.HookRef;
 
-        target->stacksize = dispatcher->maxstacksize;
-        target->preload = 0;
-        target->nupvalues = 0;
-        target->env = L->gt;
-        target->l.p = dispatcher;
-        luaC_objbarrier(L, target, L->gt);
-        luaC_objbarrier(L, target, dispatcher);
+            target->stacksize = dispatcher->maxstacksize;
+            target->preload = 0;
+            target->nupvalues = 0;
+            target->env = L->gt;
+            target->l.p = dispatcher;
+            luaC_objbarrier(L, target, L->gt);
+            luaC_objbarrier(L, target, dispatcher);
 
-        lua_pop(L, 1); // loader closure
+            lua_pop(L, 1); // loader closure
+        }
     }
 
     if (!record.PreserveFrameIdentity)
@@ -1680,9 +1798,33 @@ int hookfunction(lua_State* L, int targetIndex, int hookIndex)
 }
 
 // plain lua_CFunction entry point for the hookfunction/hookfunc/
-// replaceclosure globals — target at 1, hook at 2.
+// replaceclosure globals — target at 1, hook at 2, optional filter at 3.
+// With a filter, the installed hook is getfilter(filter, original, hook):
+// only matching calls run the hook, the rest run the old behavior.
 int hookfunction(lua_State* L)
 {
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+
+    if (lua_gettop(L) >= 3 && !lua_isnoneornil(L, 3))
+    {
+        lua_getglobal(L, ("getfilter"));
+        if (lua_isfunction(L, -1))
+        {
+            const int routeBase = lua_gettop(L);
+            lua_pushvalue(L, 3); // filter
+            lua_pushcfunction(L, clonefunction, ("clonefunction"));
+            lua_pushvalue(L, 1);
+            lua_call(L, 1, 1); // original clone
+            lua_pushvalue(L, 2); // hook
+            lua_call(L, 3, 1);   // routed
+            const int routedIndex = lua_gettop(L);
+            const int results = hookfunction(L, 1, routedIndex);
+            lua_remove(L, routeBase); // drop getfilter/routed beneath the results
+            return results;
+        }
+        lua_pop(L, 1); // no getfilter: fall through as an unfiltered hook
+    }
 
     return hookfunction(L, 1, 2);
 }
@@ -2345,8 +2487,8 @@ static int debug_info_wrapper(lua_State* L)
         }
     }
 
-    // ProtoProxy: inactive protos answer debug.info directly.
-    if (lua_type(L, 1) == LUA_TUSERDATA && Debug::debug_is_proto_proxy(L, 1))
+    // ProtoProxy / inactive proto handle: answer debug.info directly.
+    if ((lua_type(L, 1) == LUA_TUSERDATA || lua_iscfunction(L, 1)) && Debug::debug_is_proto_handle(L, 1))
     {
         const char* options = lua_type(L, 2) == LUA_TSTRING ? lua_tostring(L, 2) : "";
         return Debug::push_proto_proxy_info(L, 1, options);

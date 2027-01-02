@@ -37,6 +37,10 @@ const std::vector<const char*>& Functions();
 const std::vector<const char*>& Services();
 bool IsFunctionBlocked(std::string_view name);
 bool IsServiceBlocked(std::string_view name);
+// Executor-internal callers (e.g. getobjects's InsertService:LoadLocalAsset)
+// bypass the blocklist for the duration of the scope.
+void EnterInternalCall();
+void LeaveInternalCall();
 void SetFunctionBlocked(std::string_view name, bool blocked);
 void SetServiceBlocked(std::string_view name, bool blocked);
 Status GetStatus();

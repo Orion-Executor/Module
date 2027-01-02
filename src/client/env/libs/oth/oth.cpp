@@ -301,12 +301,12 @@ static void opush(lua_State* L, Closure* c)
 static void oclone(lua_State* L, int i)
 {
     auto* s = clvalue(luaA_toobject(L, i));
-    auto* d = luaF_newCclosure(L, s->nupvalues, s->env);
-    d->c.f = s->c.f;
-    d->c.cont = s->c.cont;
-    d->c.debugname = s->c.debugname;
-    for (int j = 0; j < s->nupvalues; ++j)
-        setobj(L, &d->c.upvals[j], &s->c.upvals[j]);
+    // clone_closure also registers a newcclosure wrapper clone in
+    // NewCClosureRefs and snapshots hookfunction records, so calling the copy
+    // does not trip "missing wrapped function".
+    auto* d = Closures::clone_closure(L, s);
+    lua_rawcheckstack(L, 1);
+    luaC_threadbarrier(L);
     setclvalue(L, L->top, d);
     L->top++;
 }
@@ -347,6 +347,8 @@ static int _wp(lua_State* L)
 {
     if (!L->ci || !L->ci->func || L->ci->func->tt != LUA_TFUNCTION)
         return 0;
+    LOGF("OTHT", "_wp L=%p func=%p cf=%llx", (void*)L, (void*)clvalue(L->ci->func),
+         (unsigned long long)reinterpret_cast<uintptr_t>(clvalue(L->ci->func)->c.f));
     Closure* t = nullptr;
     {
         std::lock_guard<std::recursive_mutex> oth_lock(g_othStateMutex);
@@ -423,10 +425,15 @@ struct OReq
 static lua_CFunction g_hf = nullptr;
 static std::unordered_map<Closure*, Closure*> g_oc;
 static std::unordered_map<Closure*, std::vector<Closure*>> g_hk;
+// The callable oth.hook returned for each hook in g_hk (same index). For the
+// first hook it is the root original; for later hooks it continues with the
+// next older hook.
+static std::unordered_map<Closure*, std::vector<Closure*>> g_hkRet;
 static std::unordered_map<lua_State*, lua_State*> g_hp, g_ph;
-static std::unordered_map<lua_State*, Closure*> g_cb;
-static std::unordered_map<lua_State*, int> g_cbRef;
-static Closure* make_chain_closure(lua_State* L, Closure* target, int idx);
+// Root original closure of the hook running on a hook thread.
+static std::unordered_map<lua_State*, Closure*> g_root;
+static int older_dispatch(lua_State* L);
+static Closure* make_chain_closure(lua_State* L, Closure* target, Closure* wantHook, Closure* oc);
 struct PrRef
 {
     lua_State* state = nullptr;
@@ -456,15 +463,7 @@ lua_State* GetOriginalThread(lua_State* L)
     auto it = g_hp.find(L);
     if (it == g_hp.end() || !it->second)
         return nullptr;
-    lua_State* Current = it->second;
-    for (int depth = 0; depth < 32; ++depth)
-    {
-        auto parent = g_hp.find(Current);
-        if (parent == g_hp.end() || !parent->second || parent->second == Current)
-            break;
-        Current = parent->second;
-    }
-    return Current;
+    return it->second;
 }
 
 static bool ihk(Closure* c)
@@ -478,6 +477,9 @@ static void drest(Closure* o)
     auto i = g_oc.find(o);
     if (i != g_oc.end() && i->second)
     {
+        LOGF("OTHT", "drest o=%p clone=%p cf=%llx oc_cf=%llx", (void*)o, (void*)i->second,
+             (unsigned long long)reinterpret_cast<uintptr_t>(o->c.f),
+             (unsigned long long)reinterpret_cast<uintptr_t>(i->second->c.f));
         o->c.f = i->second->c.f;
         o->c.cont = i->second->c.cont;
     }
@@ -497,6 +499,7 @@ static void dclean(lua_State* L, Closure* o)
         // a stale pointer in Closures::HiddenClosures
         Closures::UnhideClosure(L, oi->second);
         g_oc.erase(oi);
+        LOGF("OTHT", "dclean done o=%p", (void*)o);
     }
     auto hi = g_hk.find(o);
     if (hi != g_hk.end())
@@ -507,6 +510,18 @@ static void dclean(lua_State* L, Closure* o)
             s_wm.erase(h);
         }
         g_hk.erase(hi);
+    }
+    auto ri = g_hkRet.find(o);
+    if (ri != g_hkRet.end())
+    {
+        auto oci = g_oc.find(o);
+        Closure* root = oci != g_oc.end() ? oci->second : nullptr;
+        for (Closure* r : ri->second)
+        {
+            if (r && r != root)
+                s_gc.unprot(L, r);
+        }
+        g_hkRet.erase(ri);
     }
     auto gi = g_orig.find(o);
     if (gi != g_orig.end())
@@ -529,13 +544,7 @@ static void hlclean(lua_State* L, lua_State* hl)
     }
     if (g_hp.erase(hl) > 0)
         g_activeHookThreadCount.fetch_sub(1, std::memory_order_release);
-    auto cri = g_cbRef.find(hl);
-    if (cri != g_cbRef.end())
-    {
-        lua_unref(L, cri->second);
-        g_cbRef.erase(cri);
-    }
-    g_cb.erase(hl);
+    g_root.erase(hl);
     g_ph.erase(L);
     auto rqi = g_rq.find(hl);
     if (rqi != g_rq.end())
@@ -705,62 +714,11 @@ static int preq(lua_State* L, lua_State* hl)
     return preq_impl(L, hl);
 }
 
-static int H_impl(lua_State* L)
+static int invoke_hook(lua_State* L, Closure* target, Closure* oc, Closure* hp, int na)
 {
-    std::lock_guard<std::recursive_mutex> oth_lock(g_othStateMutex);
-    g_dispatches.fetch_add(1, std::memory_order_relaxed);
-    if (!L->ci || !L->ci->func || L->ci->func->tt != LUA_TFUNCTION)
-        return 0;
-    Closure* self = clvalue(L->ci->func);
-    int na = lua_gettop(L);
-    if (g_hp.count(L))
-    {
-        auto oi = g_oc.find(self);
-        if (oi == g_oc.end() || !oi->second || !alive(oi->second))
-            return 0;
-        if (!lua_isyieldable(L))
-        {
-            lua_rawcheckstack(L, na + 2);
-            luaC_threadbarrier(L);
-            setclvalue(L, L->top++, oi->second);
-            lua_insert(L, 1);
-            luaD_callint(L, L->top - na - 1, LUA_MULTRET, 0);
-            return lua_gettop(L);
-        }
-        OReq rq;
-        rq.orig = oi->second;
-        rq.argCount = na;
-        rq.hasNc = (L->namecall != nullptr);
-        lua_rawcheckstack(L, 3);
-        lua_createtable(L, na, rq.hasNc ? 1 : 0);
-        const int tblIdx = lua_gettop(L);
-        for (int i = 1; i <= na; ++i)
-        {
-            lua_pushvalue(L, i);
-            lua_rawseti(L, tblIdx, i);
-        }
-        if (rq.hasNc)
-        {
-            lua_pushlstring(L, L->namecall->data, L->namecall->len);
-            lua_rawseti(L, tblIdx, 0);
-        }
-        rq.argsRef = lua_ref(L, -1);
-        lua_pop(L, 1);
-        g_rq[L] = std::move(rq);
-        lua_settop(L, 0);
-        return lua_yield(L, 0);
-    }
-    auto hi = g_hk.find(self);
-    if (hi == g_hk.end() || hi->second.empty())
-        return 0;
-    auto oi = g_oc.find(self);
-    if (oi == g_oc.end() || !oi->second)
-        return 0;
-    Closure *hp = hi->second.back(), *oc = oi->second;
-    if (!alive(hp) || !alive(oc))
-        return 0;
     TString* snc = L->namecall;
-    if (g_ph.count(L) || L->nCcalls >= 150 || L->baseCcalls >= 150)
+    LOGF("OTHT", "invoke_hook L=%p oc=%p hp=%p na=%d nccalls=%d", (void*)L, (void*)oc, (void*)hp, na, L->nCcalls);
+    if (L->nCcalls >= 150 || L->baseCcalls >= 150)
     {
         int n = lua_gettop(L);
         lua_rawcheckstack(L, n + 1);
@@ -780,23 +738,22 @@ static int H_impl(lua_State* L)
     lua_pop(anchor, 1);
     if (hl->userdata && IsPtrValid(reinterpret_cast<uintptr_t>(hl->userdata)))
     {
-        hl->userdata->Identity = 8;
-        hl->userdata->Capabilities = Shared::MaxCapabilities;
+        if (L->userdata && IsPtrValid(reinterpret_cast<uintptr_t>(L->userdata)))
+        {
+            hl->userdata->Identity = L->userdata->Identity;
+            hl->userdata->Capabilities = L->userdata->Capabilities;
+        }
+        else
+        {
+            hl->userdata->Identity = 8;
+            hl->userdata->Capabilities = Shared::MaxCapabilities;
+        }
     }
     if (snc)
         hl->namecall = snc;
     if (g_hp.emplace(hl, L).second)
         g_activeHookThreadCount.fetch_add(1, std::memory_order_release);
-    if (hi->second.size() > 1)
-    {
-        g_cb[hl] = make_chain_closure(hl, self, static_cast<int>(hi->second.size()) - 1);
-        g_cbRef[hl] = lua_ref(hl, -1);
-        lua_pop(hl, 1);
-    }
-    else
-    {
-        g_cb[hl] = oc;
-    }
+    g_root[hl] = oc;
     g_ph[L] = hl;
     struct HlGuard
     {
@@ -814,29 +771,7 @@ static int H_impl(lua_State* L)
     opush(hl, hp);
     if (na > 0 && L->top - na >= L->base)
         lua_xmove(L, hl, na);
-    int st = 0;
-    try
-    {
-        st = lua_resume(hl, nullptr, na);
-    }
-    catch (...)
-    {
-        // The hook thread threw the client's own exception type. Keep the
-        // original message if it made it onto the thread stack.
-        std::string emsg = "oth: hook error";
-        if (lua_gettop(hl) > 0)
-        {
-            const char* s = lua_tostring(hl, -1);
-            if (s && *s)
-                emsg = s;
-        }
-        hlGuard.active = false;
-        hlclean(L, hl);
-        lua_rawcheckstack(L, 2);
-        lua_pushlstring(L, emsg.data(), emsg.size());
-        throw_client_error(L);
-        return 0;
-    }
+    int st = lua_resume(hl, nullptr, na);
     if (hl->ci && hl->ci->top < hl->top)
         hl->ci->top = hl->top;
     while (st == LUA_YIELD && g_rq.count(hl))
@@ -885,6 +820,25 @@ static int H_impl(lua_State* L)
     expandstacklimit(L, L->top);
     return nr;
 }
+static int H_impl(lua_State* L)
+{
+    std::lock_guard<std::recursive_mutex> oth_lock(g_othStateMutex);
+    g_dispatches.fetch_add(1, std::memory_order_relaxed);
+    if (!L->ci || !L->ci->func || L->ci->func->tt != LUA_TFUNCTION)
+        return 0;
+    Closure* self = clvalue(L->ci->func);
+    int na = lua_gettop(L);
+    auto oi = g_oc.find(self);
+    auto hi = g_hk.find(self);
+    LOGF("OTHT", "H_impl self=%p na=%d oc=%p hk=%d", (void*)self, na,
+         oi == g_oc.end() ? nullptr : (void*)oi->second, (int)(hi == g_hk.end() ? 0 : hi->second.size()));
+    if (oi == g_oc.end() || !oi->second || !alive(oi->second) || hi == g_hk.end() || hi->second.empty())
+        return 0;
+    Closure* hp = hi->second.back();
+    if (!alive(hp))
+        return 0;
+    return invoke_hook(L, self, oi->second, hp, na);
+}
 static std::atomic<uint64_t> g_dbgHCount{0};
 static std::atomic<uint64_t> g_dbgHUs{0};
 static std::atomic<uint64_t> g_dbgHWinCount{0};
@@ -928,26 +882,14 @@ static int H(lua_State* L)
             }
         }
     } dbgGuard{dbgStart};
-    try
-    {
-        return H_impl(L);
-    }
-    catch (...)
-    {
-        // The hook thread threw the client's own exception type. Re-raise it
-        // through the client's throw function so its pcall handler, not
-        // ours, unwinds the call.
-        LOGF("Oth", "H caught exception");
-        lua_rawcheckstack(L, 2);
-        lua_pushstring(L, ("oth: hook error"));
-        throw_client_error(L);
-        return 0;
-    }
+    return H_impl(L);
 }
 
 static int HC_impl(lua_State* L, int status)
 {
     std::lock_guard<std::recursive_mutex> oth_lock(g_othStateMutex);
+    LOGF("OTHT", "HC_impl L=%p status=%d func=%p", (void*)L, status,
+         (L->ci && L->ci->func) ? (void*)clvalue(L->ci->func) : nullptr);
     if (g_hp.count(L))
         return lua_gettop(L);
     auto pi = g_ph.find(L);
@@ -1074,18 +1016,7 @@ static int HC_impl(lua_State* L, int status)
 }
 static int HC(lua_State* L, int status)
 {
-    try
-    {
-        return HC_impl(L, status);
-    }
-    catch (...)
-    {
-        LOGF("Oth", "HC caught exception");
-        lua_rawcheckstack(L, 2);
-        lua_pushstring(L, ("oth: hook error"));
-        throw_client_error(L);
-        return 0;
-    }
+    return HC_impl(L, status);
 }
 
 int api_hook(lua_State* L)
@@ -1095,6 +1026,8 @@ int api_hook(lua_State* L)
     luaL_checktype(L, 2, LUA_TFUNCTION);
     Closure* original = clvalue(luaA_toobject(L, 1));
     Closure* hook = clvalue(luaA_toobject(L, 2));
+    LOGF("OTHT", "api_hook orig=%p isC=%d cf=%llx hook=%p hooked=%d", (void*)original, (int)original->isC,
+         (unsigned long long)reinterpret_cast<uintptr_t>(original->c.f), (void*)hook, (int)ihk(original));
     if (!original->isC)
         luaL_error(L, ("oth.hook: C closure expected"));
     if (original == hook)
@@ -1102,10 +1035,25 @@ int api_hook(lua_State* L)
     if (ihk(original))
     {
         // Multiple hooks on one target stack LIFO; the newest hook runs first.
+        auto oi = g_oc.find(original);
+        if (oi == g_oc.end() || !oi->second)
+            luaL_error(L, ("oth.hook: missing original"));
+        Closure* oc = oi->second;
+        Closure* prevHook = g_hk[original].empty() ? nullptr : g_hk[original].back();
         Closure* hp = owrap(L, 2);
         s_gc.prot(L, hp);
         g_hk[original].push_back(hp);
-        opush(L, original);
+        Closure* ret = nullptr;
+        if (!prevHook)
+            ret = oc;
+        else
+        {
+            ret = make_chain_closure(L, original, prevHook, oc);
+            lua_pop(L, 1);
+            s_gc.prot(L, ret);
+        }
+        g_hkRet[original].push_back(ret);
+        opush(L, ret);
         return 1;
     }
     oclone(L, 1);
@@ -1116,12 +1064,15 @@ int api_hook(lua_State* L)
     s_gc.prot(L, hp);
     g_oc[original] = oc;
     g_hk[original].push_back(hp);
+    g_hkRet[original].push_back(oc);
     if (!g_hf)
         g_hf = H;
     Closures::HideClosure(L, oc, original);
+    LOGF("OTHT", "api_hook first orig=%p oc=%p oc_cf=%llx hp=%p", (void*)original, (void*)oc,
+         (unsigned long long)reinterpret_cast<uintptr_t>(oc->c.f), (void*)hp);
     original->c.f = H;
     original->c.cont = HC;
-    opush(L, original);
+    opush(L, oc);
     return 1;
 }
 
@@ -1132,6 +1083,7 @@ int api_unhook(lua_State* L)
     if (!lua_isnoneornil(L, 2))
         luaL_checktype(L, 2, LUA_TFUNCTION);
     Closure* c = clvalue(luaA_toobject(L, 1));
+    LOGF("OTHT", "api_unhook c=%p hasArg2=%d hooked=%d", (void*)c, (int)!lua_isnoneornil(L, 2), (int)ihk(c));
     if (!ihk(c))
     {
         lua_pushboolean(L, false);
@@ -1143,37 +1095,67 @@ int api_unhook(lua_State* L)
         lua_pushboolean(L, false);
         return 1;
     }
-    if (!lua_isnoneornil(L, 2))
+    auto& hooks = hi->second;
+    auto retIt = g_hkRet.find(c);
+    bool hadRet = retIt != g_hkRet.end() && retIt->second.size() == hooks.size();
+    auto removeAt = [&](size_t idx)
+    {
+        Closure* removed = hooks[idx];
+        s_gc.unprot(L, removed);
+        s_wm.erase(removed);
+        if (hadRet)
+        {
+            Closure* ret = retIt->second[idx];
+            auto oi = g_oc.find(c);
+            Closure* root = oi != g_oc.end() ? oi->second : nullptr;
+            if (ret && ret != root)
+                s_gc.unprot(L, ret);
+            retIt->second.erase(retIt->second.begin() + static_cast<ptrdiff_t>(idx));
+        }
+        hooks.erase(hooks.begin() + static_cast<ptrdiff_t>(idx));
+    };
+    if (lua_isnoneornil(L, 2))
+    {
+        while (!hooks.empty())
+            removeAt(hooks.size() - 1);
+    }
+    else
     {
         Closure* wanted = clvalue(luaA_toobject(L, 2));
-        auto matches = [wanted](Closure* h)
+        size_t found = static_cast<size_t>(-1);
+        for (size_t i = 0; i < hooks.size(); ++i)
         {
+            Closure* h = hooks[i];
             if (h == wanted)
-                return true;
+            {
+                found = i;
+                break;
+            }
             auto wi = s_wm.find(h);
-            return wi != s_wm.end() && wi->second == wanted;
-        };
-        auto it = std::find_if(hi->second.begin(), hi->second.end(), matches);
-        if (it == hi->second.end())
+            if (wi != s_wm.end() && wi->second == wanted)
+            {
+                found = i;
+                break;
+            }
+            if (hadRet && retIt->second[i] == wanted)
+            {
+                found = i;
+                break;
+            }
+        }
+        if (found == static_cast<size_t>(-1))
         {
             lua_pushboolean(L, false);
             return 1;
         }
-        Closure* removed = *it;
-        hi->second.erase(it);
-        s_gc.unprot(L, removed);
-        s_wm.erase(removed);
-        if (!hi->second.empty())
-        {
-            lua_pushboolean(L, true);
-            return 1;
-        }
+        removeAt(found);
     }
-    else if (hi->second.size() != 1)
+    if (!hooks.empty())
     {
-        lua_pushboolean(L, false);
+        lua_pushboolean(L, true);
         return 1;
     }
+    LOGF("OTHT", "api_unhook cleaning c=%p", (void*)c);
     dclean(L, c);
     lua_pushboolean(L, true);
     return 1;
@@ -1203,130 +1185,84 @@ int api_got(lua_State* L)
     return 1;
 }
 
-static Closure* make_chain_closure(lua_State* L, Closure* target, int idx);
-
-// Calls hook `idx` (1-based) of the target's chain; get_root_callback inside
-// that hook resolves to the next hook below it, or the original closure.
-static int chain_dispatch(lua_State* L)
+static int older_dispatch(lua_State* L)
 {
     std::lock_guard<std::recursive_mutex> oth_lock(g_othStateMutex);
     Closure* self = clvalue(L->ci->func);
-    if (self->nupvalues < 2 || self->c.upvals[0].tt != LUA_TFUNCTION)
+    if (self->nupvalues < 3 || self->c.upvals[2].tt != LUA_TFUNCTION)
     {
         lua_pushstring(L, ("oth: bad hook chain"));
         throw_client_error(L);
         return 0;
     }
     Closure* target = clvalue(&self->c.upvals[0]);
-    const int idx = static_cast<int>(self->c.upvals[1].value.n);
-    auto hi = g_hk.find(target);
-    auto oi = g_oc.find(target);
-    if (hi == g_hk.end() || oi == g_oc.end() || idx < 1 || idx > static_cast<int>(hi->second.size()) ||
-        !alive(hi->second[idx - 1]) || !alive(oi->second))
+    Closure* wantHook = self->c.upvals[1].tt == LUA_TFUNCTION ? clvalue(&self->c.upvals[1]) : nullptr;
+    Closure* oc = clvalue(&self->c.upvals[2]);
+    if (!oc || !alive(oc))
     {
-        lua_pushstring(L, ("oth: stale hook chain"));
+        lua_pushstring(L, ("oth: collected"));
         throw_client_error(L);
         return 0;
     }
-    Closure* hook = hi->second[idx - 1];
-    Closure* oc = oi->second;
-
-    auto prevCb = g_cb.find(L);
-    Closure* saved = prevCb != g_cb.end() ? prevCb->second : nullptr;
-    bool hadCb = prevCb != g_cb.end();
-    auto prevRef = g_cbRef.find(L);
-    int savedRef = prevRef != g_cbRef.end() ? prevRef->second : LUA_NOREF;
-    bool hadRef = prevRef != g_cbRef.end();
-
-    if (idx > 1)
+    Closure* hp = nullptr;
+    if (wantHook && alive(wantHook))
     {
-        Closure* next = make_chain_closure(L, target, idx - 1);
-        g_cb[L] = next;
-        g_cbRef[L] = lua_ref(L, -1);
-        lua_pop(L, 1);
+        auto hi = g_hk.find(target);
+        if (hi != g_hk.end())
+        {
+            for (Closure* h : hi->second)
+            {
+                if (h == wantHook)
+                {
+                    hp = wantHook;
+                    break;
+                }
+            }
+        }
+    }
+    const int na = lua_gettop(L);
+    LOGF("OTHT", "older_dispatch target=%p wantHook=%p hp=%p oc=%p na=%d", (void*)target, (void*)wantHook,
+         (void*)hp, (void*)oc, na);
+    if (!hp)
+    {
+        lua_rawcheckstack(L, na + 2);
+        luaC_threadbarrier(L);
+        setclvalue(L, L->top++, oc);
+        lua_insert(L, 1);
+        return lua_pcallyieldable(L, na, LUA_MULTRET, 0);
+    }
+    return invoke_hook(L, target, oc, hp, na);
+}
+
+static Closure* make_chain_closure(lua_State* L, Closure* target, Closure* wantHook, Closure* oc)
+{
+    lua_rawcheckstack(L, 5);
+    luaC_threadbarrier(L);
+    setclvalue(L, L->top++, target);
+    if (wantHook)
+    {
+        setclvalue(L, L->top++, wantHook);
     }
     else
     {
-        g_cb[L] = oc;
-        if (hadRef)
-        {
-            lua_unref(L, g_cbRef[L]);
-            g_cbRef.erase(L);
-        }
+        L->top->tt = LUA_TNIL;
+        L->top++;
     }
-
-    struct ChainGuard
-    {
-        lua_State* L;
-        Closure* saved;
-        bool hadCb;
-        int savedRef;
-        bool hadRef;
-        bool active = true;
-        ~ChainGuard()
-        {
-            if (!active)
-                return;
-            auto r = g_cbRef.find(L);
-            if (r != g_cbRef.end())
-            {
-                lua_unref(L, r->second);
-                g_cbRef.erase(r);
-            }
-            if (hadCb)
-                g_cb[L] = saved;
-            else
-                g_cb.erase(L);
-            if (hadRef)
-                g_cbRef[L] = savedRef;
-        }
-    } guard{L, saved, hadCb, savedRef, hadRef};
-
-    const int n = lua_gettop(L);
-    lua_rawcheckstack(L, n + 2);
-    luaC_threadbarrier(L);
-    opush(L, hook);
-    lua_insert(L, 1);
-    luaD_callint(L, L->top - n - 1, LUA_MULTRET, lua_isyieldable(L) != 0);
-    if (L->status == LUA_YIELD || L->status == LUA_BREAK || L->status == SCHEDULED_REENTRY)
-    {
-        guard.active = false;
-        return -1;
-    }
-    return lua_gettop(L);
-}
-
-static Closure* make_chain_closure(lua_State* L, Closure* target, int idx)
-{
-    lua_rawcheckstack(L, 4);
-    luaC_threadbarrier(L);
-    setclvalue(L, L->top++, target);
-    L->top->value.n = static_cast<double>(idx);
-    L->top->tt = LUA_TNUMBER;
-    L->top++;
-    lua_pushcclosure(L, chain_dispatch, nullptr, 2);
+    setclvalue(L, L->top++, oc);
+    lua_pushcclosurek(L, older_dispatch, nullptr, 3, HC);
     return clvalue(luaA_toobject(L, -1));
 }
 
 int api_grc(lua_State* L)
 {
     std::lock_guard<std::recursive_mutex> oth_lock(g_othStateMutex);
-    auto i = g_cb.find(L);
-    if (i == g_cb.end() || !i->second || !alive(i->second))
+    auto i = g_root.find(L);
+    if (i == g_root.end() || !i->second || !alive(i->second))
     {
-        if (!g_hp.count(L))
-        {
-            lua_pushstring(L, ("not running on a hook thread"));
-            throw_client_error(L);
-            return 0;
-        }
         lua_pushnil(L);
         return 1;
     }
-    lua_rawcheckstack(L, 2);
-    luaC_threadbarrier(L);
-    setclvalue(L, L->top++, i->second);
-    lua_pushcclosure(L, oproxy, nullptr, 1);
+    opush(L, i->second);
     return 1;
 }
 
@@ -1335,6 +1271,7 @@ int api_ih(lua_State* L)
     std::lock_guard<std::recursive_mutex> oth_lock(g_othStateMutex);
     luaL_checktype(L, 1, LUA_TFUNCTION);
     Closure* c = clvalue(luaA_toobject(L, 1));
+    LOGF("OTHT", "api_ih c=%p isC=%d hooked=%d", (void*)c, (int)c->isC, (int)(g_oc.count(c) > 0));
     lua_pushboolean(L, g_oc.count(c) > 0);
     return 1;
 }
@@ -1917,9 +1854,9 @@ void ResetLibrary()
     g_hf = nullptr;
     g_oc.clear();
     g_hk.clear();
+    g_hkRet.clear();
+    g_root.clear();
     g_hp.clear();
-    g_cb.clear();
-    g_cbRef.clear();
     g_ph.clear();
     g_pr.clear();
     g_rq.clear();

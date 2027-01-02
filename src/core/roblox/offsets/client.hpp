@@ -266,7 +266,7 @@ const uintptr_t InstanceSubobject = 0x1F0;
 const uintptr_t PlaceId = 0x1A8;
 const uintptr_t FakeDataModelToDataModel = 0x1F8;
 const uintptr_t FakeDataModelPointer = REBASE(0x940F410);
-const uintptr_t InParallelPhase = 0x58D;
+const uintptr_t InParallelPhase = 0x39D;
 } // namespace DataModel
 
 namespace ScriptContext

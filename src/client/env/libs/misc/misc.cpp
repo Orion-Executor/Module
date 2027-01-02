@@ -1,5 +1,7 @@
 ﻿#include "client/env/libs/misc/misc.hpp"
 
+#include "client/env/hooks/hooks.hpp"
+
 #include "client/env/env.hpp"
 #include "client/env/libs/closures/closures.hpp"
 #include "client/env/libs/http/http.hpp"
@@ -282,16 +284,22 @@ int GetObjects(lua_State* L)
         return 0;
     }
     lua_remove(L, -2);
+    // LoadLocalAsset is on the script blocklist (Security: local files stay
+    // private), but getobjects is the executor's own loader and needs it.
+    BlockList::EnterInternalCall();
     lua_getfield(L, -1, ("LoadLocalAsset"));
     if (!lua_isfunction(L, -1))
     {
+        BlockList::LeaveInternalCall();
         lua_pop(L, 2);
         luaL_error(L, ("InsertService:LoadLocalAsset is unavailable"));
         return 0;
     }
     lua_pushvalue(L, -2);
     lua_pushvalue(L, 2);
-    if (lua_pcall(L, 2, 1, NULL) != LUA_OK)
+    const int loadStatus = lua_pcall(L, 2, 1, NULL);
+    BlockList::LeaveInternalCall();
+    if (loadStatus != LUA_OK)
     {
         const char* err = lua_tostring(L, -1);
         char message[512];
@@ -2002,14 +2010,28 @@ int saveinstance(lua_State* L)
     g_save = SaveOptions{};
     apply_saveinstance_defaults(siCfg);
     int top = lua_gettop(L);
-    const int optIdx = (top >= 2 && lua_istable(L, 2)) ? 2 : ((top >= 1 && lua_istable(L, 1)) ? 1 : 0);
+    // saveinstance(Root: Instance, Options?: table) scopes the save to Root;
+    // saveinstance(Options?: table) / saveinstance(FilePath: string) keeps the
+    // whole-game behaviour.
+    const int rootIdx = (top >= 1 && lua_isuserdata(L, 1)) ? 1 : 0;
+    int optIdx = 0;
+    if (top >= 2 && lua_istable(L, 2))
+        optIdx = 2;
+    else if (top >= 3 && lua_istable(L, 3))
+        optIdx = 3;
+    else if (top >= 1 && lua_istable(L, 1))
+        optIdx = 1;
     if (optIdx)
     {
         read_save_options(L, optIdx, pathStorage);
         if (!pathStorage.empty())
             savePath = pathStorage.c_str();
     }
-    else if (top >= 1 && lua_isstring(L, 1))
+    else if (rootIdx && top >= 2 && lua_isstring(L, 2))
+    {
+        savePath = lua_tostring(L, 2);
+    }
+    else if (!rootIdx && top >= 1 && lua_isstring(L, 1))
     {
         savePath = lua_tostring(L, 1);
     }
@@ -2264,6 +2286,13 @@ int saveinstance(lua_State* L)
         lua_pushvalue(L, gameIdx);
         task->gameRef = lua_ref(L, -1);
         lua_pop(L, 1);
+        if (rootIdx)
+        {
+            lua_pushvalue(L, rootIdx);
+            task->rootRef = lua_ref(L, -1);
+            task->hasRootScope = true;
+            lua_pop(L, 1);
+        }
         lua_pop(L, 1); // game value
 
         lua_State* W = lua_newthread(L);

@@ -20,6 +20,7 @@
 #include <wininet.h>
 #include <zstd/xxhash.h>
 #include <zstd/zstd.h>
+#include <algorithm>
 #pragma comment(lib, "zstd_static.lib")
 #pragma comment(lib, "wininet.lib")
 #pragma comment(lib, "urlmon.lib")
@@ -962,7 +963,7 @@ __forceinline int getscripts(lua_State* L)
                               }
 
                               if (cls && (!strcmp(cls, ("LocalScript")) || !strcmp(cls, ("ModuleScript")) ||
-                                          !strcmp(cls, ("CoreScript"))))
+                                          (gCtx->includeCore && !strcmp(cls, ("CoreScript")))))
                               {
                                   if (!poppedCls)
                                       lua_pop(gCtx->L, 1);
@@ -1062,7 +1063,7 @@ __forceinline int getscripts(lua_State* L)
                             if (addr && ReadInstanceClassName(addr, classBuf, sizeof(classBuf)))
                             {
                                 if (!strcmp(classBuf, ("LocalScript")) || !strcmp(classBuf, ("ModuleScript")) ||
-                                    !strcmp(classBuf, ("CoreScript")))
+                                    (Context.includeCore && !strcmp(classBuf, ("CoreScript"))))
                                 {
                                     include = true;
                                 }
@@ -1131,7 +1132,7 @@ __forceinline int getscripts(lua_State* L)
                 if (haveClass)
                 {
                     if (!strcmp(classBuf, ("LocalScript")) || !strcmp(classBuf, ("ModuleScript")) ||
-                        !strcmp(classBuf, ("CoreScript")))
+                        (Context.includeCore && !strcmp(classBuf, ("CoreScript"))))
                     {
                         keep = true;
                     }
@@ -1466,51 +1467,26 @@ static LuaTable* SafeGetClosureEnv(const Closure* fn) noexcept
     }
 }
 
-static int PushCallingScript(lua_State* L, lua_State* Source)
-{
-    // A stale or reused CallInfo can carry a non-stack func slot;
-    // ttisfunction(Frame->func) would dereference it. Bound the walk to
-    // this thread's own ci array and stack allocation first.
-    if (!Source || !Source->base_ci || !Source->end_ci || Source->ci < Source->base_ci || Source->ci >= Source->end_ci)
-    {
-        lua_pushnil(L);
-        return 1;
-    }
-
-    const StkId stackLo = Source->stack;
-    const StkId stackHi = stackLo ? stackLo + Source->stacksize : stackLo;
-
-    for (CallInfo* Frame = Source->ci; Frame >= Source->base_ci; --Frame)
-    {
-        // The base frame carries no function; ttisfunction dereferences it.
-        if (!Frame->func || Frame->func < stackLo || Frame->func >= stackHi || !ttisfunction(Frame->func))
-            continue;
-
-        Closure* Function = clvalue(Frame->func);
-        LuaTable* Env = SafeGetClosureEnv(Function);
-        if (!Env)
-            continue;
-
-        PushTable(L, Env);
-        lua_getfield(L, -1, ("script"));
-        lua_remove(L, -2);
-
-        if (!lua_isnil(L, -1))
-            return 1;
-
-        lua_pop(L, 1);
-    }
-
-    lua_pushnil(L);
-    return 1;
-}
-
 int getcallingscript(lua_State* L)
 {
     // OTH hook callbacks execute on an isolated lua_State; stack queries are
     // documented to observe the original calling thread instead.
     lua_State* Source = Oth::GetOriginalThread(L);
-    return PushCallingScript(L, Source ? Source : L);
+    if (!Source)
+        Source = L;
+
+    // The engine keeps the script reference on the thread itself (Roblox
+    // extra space). The env 'script' global is game-writable (can be nil or
+    // forged) and a fresh coroutine of a game script may have no game frame.
+    if (Source->userdata && !Source->userdata->Script.expired())
+    {
+        auto script = Source->userdata->Script.lock();
+        Roblox::InstanceBridge::Weak(L, script);
+        return 1;
+    }
+
+    lua_pushnil(L);
+    return 1;
 }
 
 // The client frees a thread's extra space once the script thread finishes, so a
@@ -1605,6 +1581,52 @@ static lua_State* FindScriptThread(lua_State* L, std::uintptr_t script)
     return fallbackLive ? fallbackLive : fallbackDeadEnv ? fallbackDeadEnv : fallbackDead;
 }
 
+// A loaded ModuleScript has no live thread once it returns; its functions keep
+// the environment table alive through Closure::env. Find one whose raw
+// 'script' field is the exact Instance pointer, never through __index.
+static LuaTable* FindClosureEnvForScript(lua_State* L, std::uintptr_t script)
+{
+    if (!L || !L->global || !script)
+        return nullptr;
+
+    const int top = lua_gettop(L);
+    for (lua_Page* cur = L->global->allgcopages; cur;)
+    {
+        lua_Page* next = luaM_getnextpage(cur);
+        char* start;
+        char* end;
+        int busy;
+        int block;
+        luaM_getpagewalkinfo(cur, &start, &end, &busy, &block);
+        for (char* pos = start; pos != end; pos += block)
+        {
+            auto gco = reinterpret_cast<GCObject*>(pos);
+            if (!gco || isdead(L->global, gco) || gco->gch.tt != LUA_TFUNCTION)
+                continue;
+            auto cl = reinterpret_cast<Closure*>(pos);
+            if (cl->isC)
+                continue;
+            LuaTable* env = SafeGetClosureEnv(cl);
+            if (!env)
+                continue;
+            lua_settop(L, top);
+            PushTable(L, env);
+            if (lua_rawgetfield(L, -1, ("script")) == LUA_TUSERDATA)
+            {
+                const void* payload = lua_touserdata(L, -1);
+                if (payload && *reinterpret_cast<const std::uintptr_t*>(payload) == script)
+                {
+                    lua_settop(L, top);
+                    return env;
+                }
+            }
+        }
+        cur = next;
+    }
+    lua_settop(L, top);
+    return nullptr;
+}
+
 int getsenv(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TUSERDATA);
@@ -1631,24 +1653,34 @@ int getsenv(lua_State* L)
     std::string className = lua_tostring(L, -1);
     lua_pop(L, 1);
 
-    if (className != ("LocalScript") && className != ("Script"))
+    if (className != ("LocalScript") && className != ("Script") && className != ("ModuleScript"))
     {
         lua_pushnil(L);
         return 1;
     }
 
     lua_State* thread = FindScriptThread(L, script);
-    if (!thread)
+    if (thread && thread->global == L->global)
     {
-        lua_pushnil(L);
+        luaC_threadbarrier(L);
+        luaC_threadbarrier(thread);
+        lua_pushvalue(thread, LUA_GLOBALSINDEX);
+        lua_xmove(thread, L, 1);
+        lua_setsafeenv(L, -1, false);
         return 1;
     }
 
-    luaC_threadbarrier(L);
-    luaC_threadbarrier(thread);
+    if (className == ("ModuleScript"))
+    {
+        if (LuaTable* env = FindClosureEnvForScript(L, script))
+        {
+            PushTable(L, env);
+            lua_setsafeenv(L, -1, false);
+            return 1;
+        }
+    }
 
-    lua_pushvalue(thread, LUA_GLOBALSINDEX);
-    lua_xmove(thread, L, 1);
+    lua_pushnil(L);
     return 1;
 }
 
@@ -1931,76 +1963,89 @@ int getrunningscriptsv2(lua_State* L)
     int tableIndex = lua_gettop(L);
     int i = 0;
     std::unordered_map<std::shared_ptr<std::uintptr_t*>, bool> running_scripts = {};
+    global_State* g = L->global;
+    if (!g)
+        return 1;
     lua_rawcheckstack(L, 5);
     luaC_threadbarrier(L);
-    lua_pushvalue(L, LUA_REGISTRYINDEX);
-    lua_pushnil(L);
-    while (lua_next(L, -2))
+
+    // Walk every live thread of the caller's global state. Script threads are
+    // not all rooted in the registry, so the GC pages are the source of truth.
+    // A thread counts as running while it is yielded or on a call stack; a
+    // thread whose code ended (status OK, empty stack) is dead even if a
+    // connection or the registry still keeps it alive.
+    GCPauseGuard gcPause(L);
+    for (lua_Page* page = g->allgcopages; page; page = luaM_getnextpage(page))
     {
-        if (lua_isthread(L, -1))
+        char* start;
+        char* end;
+        int busy;
+        int block;
+        luaM_getpagewalkinfo(page, &start, &end, &busy, &block);
+        for (char* pos = start; pos != end; pos += block)
         {
-            lua_State* thread = lua_tothread(L, -1);
-            if (thread && thread->userdata != nullptr && !thread->userdata->Script.expired())
+            GCObject* gco = reinterpret_cast<GCObject*>(pos);
+            if (gco->gch.tt != LUA_TTHREAD || isdead(g, gco))
+                continue;
+            lua_State* thread = reinterpret_cast<lua_State*>(pos);
+            if (!thread || !thread->userdata || thread->userdata->Script.expired())
+                continue;
+            const bool threadAlive = thread->status == LUA_YIELD || thread->status == LUA_BREAK ||
+                                     thread->isactive || thread->ci > thread->base_ci;
+            if (!threadAlive)
+                continue;
+            const auto script = *reinterpret_cast<std::shared_ptr<std::uintptr_t*>*>(&thread->userdata->Script);
+            if (running_scripts.contains(script))
+                continue;
+            Roblox::InstanceBridge::SharedInstance(L, script);
+            lua_getfield(L, -1, ("ClassName"));
+            const char* className = lua_tostring(L, -1);
+            lua_pop(L, 1);
+
+            bool isValidScript = false;
+            if (className)
             {
-                if (thread->global->mainthread == L->global->mainthread)
+                if (strcmp(className, ("LocalScript")) == 0 || strcmp(className, ("ModuleScript")) == 0)
                 {
-                    const auto script = *reinterpret_cast<std::shared_ptr<std::uintptr_t*>*>(&thread->userdata->Script);
-                    if (!running_scripts.contains(script))
+                    isValidScript = true;
+                }
+                else if (strcmp(className, ("Script")) == 0)
+                {
+                    lua_getfield(L, -1, ("RunContext"));
+                    if (lua_type(L, -1) != LUA_TNIL)
                     {
-                        Roblox::InstanceBridge::SharedInstance(L, script);
-                        lua_getfield(L, -1, ("ClassName"));
-                        const char* className = lua_tostring(L, -1);
-                        lua_pop(L, 1);
-
-                        bool isValidScript = false;
-
-                        if (className)
+                        if (lua_isnumber(L, -1))
                         {
-                            if (strcmp(className, ("LocalScript")) == 0 || strcmp(className, ("ModuleScript")) == 0)
-                            {
-                                isValidScript = true;
-                            }
-                            else if (strcmp(className, ("Script")) == 0)
-                            {
-                                lua_getfield(L, -1, ("RunContext"));
-                                if (lua_type(L, -1) != LUA_TNIL)
-                                {
-                                    if (lua_isnumber(L, -1))
-                                    {
-                                        int runContext = lua_tointeger(L, -1);
-                                        isValidScript = (runContext == 2);
-                                    }
-                                    else
-                                    {
-                                        lua_getfield(L, -1, ("Value"));
-                                        if (lua_isnumber(L, -1))
-                                        {
-                                            int runContext = lua_tointeger(L, -1);
-                                            isValidScript = (runContext == 2);
-                                        }
-                                        lua_pop(L, 1);
-                                    }
-                                }
-                                lua_pop(L, 1);
-                            }
-                        }
-
-                        if (isValidScript && (includeCore || !ScriptUnderCore(L, lua_gettop(L), anchors)))
-                        {
-                            running_scripts[script] = true;
-                            lua_rawseti(L, tableIndex, ++i);
+                            int runContext = lua_tointeger(L, -1);
+                            isValidScript = (runContext == 2);
                         }
                         else
                         {
+                            lua_getfield(L, -1, ("Value"));
+                            if (lua_isnumber(L, -1))
+                            {
+                                int runContext = lua_tointeger(L, -1);
+                                isValidScript = (runContext == 2);
+                            }
                             lua_pop(L, 1);
                         }
                     }
+                    lua_pop(L, 1);
                 }
             }
+
+            if (isValidScript && (includeCore || !ScriptUnderCore(L, lua_gettop(L), anchors)))
+            {
+                running_scripts[script] = true;
+                luaC_threadbarrier(L);
+                lua_rawseti(L, tableIndex, ++i);
+            }
+            else
+            {
+                lua_pop(L, 1);
+            }
         }
-        lua_pop(L, 1);
     }
-    lua_pop(L, 1);
     if (includeCore)
         AppendCoreScripts(L, tableIndex, i);
     return 1;
@@ -2395,28 +2440,6 @@ int getmenv(lua_State* L)
 
 namespace FilterGCUtils
 {
-inline bool lua_equal_tuff(lua_State* L, int a, int b)
-{
-    const int ta = lua_type(L, a);
-    const int tb = lua_type(L, b);
-
-    if (ta != tb)
-        return false;
-
-    if (ta == LUA_TNUMBER)
-    {
-        const lua_Number na = lua_tonumber(L, a);
-        const lua_Number nb = lua_tonumber(L, b);
-
-        if (std::isnan(na) && std::isnan(nb))
-            return true;
-
-        return na == nb;
-    }
-
-    return lua_equal(L, a, b);
-}
-
 inline bool tableHasKeys(lua_State* L, int tableIndex, int keysIndex)
 {
     if (!lua_istable(L, keysIndex))
@@ -2475,6 +2498,13 @@ inline bool tvalue_equal_fast(const TValue* a, const TValue* b)
     default:
         return gcvalue(a) == gcvalue(b);
     }
+}
+
+// Raw equality: a table with __eq must not match another table during the
+// search, and no metamethod may run over game data.
+inline bool lua_equal_tuff(lua_State* L, int a, int b)
+{
+    return tvalue_equal_fast(luaA_toobject(L, a), luaA_toobject(L, b));
 }
 
 inline bool tableHasValues(lua_State* L, int tableIndex, int valuesIndex)
@@ -2815,11 +2845,29 @@ inline int filtergc(lua_State* L)
             keyTypesIdx = fetchOpt("KeyTypes");
         }
 
+        // The option table itself and the option tables stored in it (Keys,
+        // Values, KeyValuePairs, Metatable) are not search candidates; a
+        // ReturnOne search would otherwise hand back the caller's own table.
+        std::vector<const GCObject*> skipTables;
+        if (hasOptions)
+        {
+            skipTables.push_back(reinterpret_cast<const GCObject*>(hvalue(index2addr(L, filterOptions))));
+            lua_pushnil(L);
+            while (lua_next(L, filterOptions) != 0)
+            {
+                if (ttistable(luaA_toobject(L, -1)))
+                    skipTables.push_back(reinterpret_cast<const GCObject*>(hvalue(luaA_toobject(L, -1))));
+                lua_pop(L, 1);
+            }
+        }
+
         GCPauseGuard gcGuard(L);
         const std::vector<GCObject*> tableObjects = CollectGCObjectsOfType(L, LUA_TTABLE);
 
         for (GCObject* gcObj : tableObjects)
         {
+            if (std::find(skipTables.begin(), skipTables.end(), gcObj) != skipTables.end())
+                continue;
             PushGCObjectRaw(L, gcObj, LUA_TTABLE);
             bool passed = true;
             const int currentTable = lua_gettop(L);
@@ -3035,7 +3083,7 @@ inline int filtergc(lua_State* L)
                     TString* ts = currentClosure->l.p->debugname;
                     fnName = ts ? getstr(ts) : nullptr;
                 }
-                passed = fnName && std::strstr(fnName, requiredName) != nullptr;
+                passed = fnName && std::strcmp(fnName, requiredName) == 0;
             }
 
             if (passed && scriptIdx)

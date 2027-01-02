@@ -1117,18 +1117,22 @@ int loadfile(lua_State* L)
     return 1;
 }
 
+int DofileContinuation(lua_State* L, int)
+{
+    // The chunk ran on this frame; whatever sits on the stack is its result.
+    return lua_gettop(L);
+}
+
 int dofile(lua_State* L)
 {
-    // forward every value the chunk returns; passing 0 here dropped them
-    // and made dofile() report nil for any file that returned something.
     if (loadfile(L) != 1)
         lua_error(L);
-
-    // loadfile leaves exactly the chunk on the stack; run it and return
-    // only the call's results, not the stack below the chunk.
-    const int base = lua_gettop(L) - 1;
-    lua_call(L, 0, LUA_MULTRET);
-    return lua_gettop(L) - base;
+    // leave only the chunk at slot 1 (no arguments), then call it through the
+    // yieldable path so task.wait inside the file can suspend this frame and
+    // the continuation hands the file's results back when it resumes.
+    lua_replace(L, 1);
+    lua_settop(L, 1);
+    return lua_callyieldable(L, 0, LUA_MULTRET);
 }
 
 int runfileasync(lua_State* L)
@@ -1721,8 +1725,10 @@ void register_lib(lua_State* L)
     Environment->make_global(L, ("writefilebytes"), Filesystem::writefilebytes, Filesystem::funcnameinc++);
     Environment->make_global(L, ("findfiles"), Filesystem::findfiles, Filesystem::funcnameinc++);
     Environment->make_global(L, ("loadfile"), Filesystem::loadfile, Filesystem::funcnameinc++);
-    Environment->make_global(L, ("dofile"), Filesystem::dofile, Filesystem::funcnameinc++);
-    Environment->make_global(L, ("runfile"), Filesystem::dofile, Filesystem::funcnameinc++);
+    Environment->make_global(L, ("dofile"), Filesystem::dofile, Filesystem::funcnameinc++,
+                             Filesystem::DofileContinuation);
+    Environment->make_global(L, ("runfile"), Filesystem::dofile, Filesystem::funcnameinc++,
+                             Filesystem::DofileContinuation);
     Environment->make_global(L, ("runfileasync"), Filesystem::runfileasync, Filesystem::funcnameinc++);
     Environment->make_global(L, ("getcustomasset"), Filesystem::getcustomasset, Filesystem::funcnameinc++);
     Environment->make_global(L, ("writecustomasset"), Filesystem::writecustomasset, Filesystem::funcnameinc++);

@@ -25,7 +25,8 @@ class EnvironmentAPI
 
     // Register a global function with SEH guard
     // Usage: Environment->make_global(L, funcname, myFunc, funcnameinc++);
-    void make_global(lua_State* LuaState, const char* name, lua_CFunction func, int id);
+    void make_global(lua_State* LuaState, const char* name, lua_CFunction func, int id,
+                     lua_Continuation continuation = nullptr);
 
     // Register a function on the table at stack top (-2)
     // Usage: Environment->make_table_function(L, encode, base64encode, funcnameinc++);

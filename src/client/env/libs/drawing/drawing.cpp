@@ -212,9 +212,33 @@ void PushVector2(lua_State* L, float x, float y)
     }
 }
 
+static bool ValueHasTypeName(lua_State* L, int idx, const char* wanted)
+{
+    lua_getglobal(L, ("typeof"));
+    if (!lua_isfunction(L, -1))
+    {
+        lua_pop(L, 1);
+        return false;
+    }
+    lua_pushvalue(L, idx);
+    if (lua_pcall(L, 1, 1, 0) != 0)
+    {
+        lua_pop(L, 1);
+        return false;
+    }
+    const char* actual = lua_isstring(L, -1) ? lua_tostring(L, -1) : nullptr;
+    const bool ok = actual && !strcmp(actual, wanted);
+    lua_pop(L, 1);
+    return ok;
+}
+
 bool ReadColor3(lua_State* L, int idx, float& r, float& g, float& b)
 {
     if (lua_isnil(L, idx))
+        return false;
+    // Reading R/G/B field-wise accepts userdata that happen to carry those
+    // names (a CFrame has no R/G/B, but other types can), so require Color3.
+    if (!ValueHasTypeName(L, idx, "Color3"))
         return false;
     idx = lua_absindex(L, idx);
     lua_getfield(L, idx, ("R"));
@@ -235,6 +259,10 @@ bool ReadColor3(lua_State* L, int idx, float& r, float& g, float& b)
 bool ReadVector2(lua_State* L, int idx, float& x, float& y)
 {
     if (lua_isnil(L, idx))
+        return false;
+    // A CFrame also answers X and Y with numbers, so a field read alone
+    // would let a CFrame into a Vector2 property. Require Vector2 itself.
+    if (!ValueHasTypeName(L, idx, "Vector2"))
         return false;
     idx = lua_absindex(L, idx);
     lua_getfield(L, idx, ("X"));

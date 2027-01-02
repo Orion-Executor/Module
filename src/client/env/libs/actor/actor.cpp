@@ -281,12 +281,12 @@ static bool GetValidatedInstance(lua_State* L, int idx, uintptr_t& outPtr, std::
 
 // __try cannot share a function frame with C++ objects that require
 // unwinding (C2712), so the guarded read lives in its own function.
-bool ReadParallelFlag(uintptr_t actorPtr)
+bool ReadParallelFlag(uintptr_t dataModel)
 {
     bool set = false;
     __try
     {
-        set = *reinterpret_cast<const uint8_t*>(actorPtr + ParallelFlag) != 0;
+        set = *reinterpret_cast<const uint8_t*>(dataModel + ClientOffsets::DataModel::InParallelPhase) != 0;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
@@ -297,22 +297,13 @@ bool ReadParallelFlag(uintptr_t actorPtr)
 
 int isparallel(lua_State* L)
 {
+    // Phase lives on the DataModel, not on the thread: task.synchronize blocks
+    // it until serial resumes, and a coroutine runs in the phase of whoever
+    // resumes it (which is how the engine starts ConnectParallel callbacks).
     bool parallel = false;
-
-    if (L && L->userdata && L->global)
-    {
-        // Exploit / Roblox main VM states never run parallel Lua
-        const bool isExploit =
-            (L == Shared::ExploitThread) || (L == Shared::RobloxState) || (L == L->global->mainthread);
-
-        if (!isExploit && !L->userdata->Actor.expired())
-        {
-            auto locked = L->userdata->Actor.lock();
-            uintptr_t actorPtr = reinterpret_cast<uintptr_t>(locked.get());
-            if (actorPtr && CheckMemory(actorPtr + ParallelFlag))
-                parallel = ReadParallelFlag(actorPtr);
-        }
-    }
+    const uintptr_t dataModel = Shared::LastDataModel;
+    if (dataModel && CheckMemory(dataModel + ClientOffsets::DataModel::InParallelPhase))
+        parallel = ReadParallelFlag(dataModel);
 
     lua_pushboolean(L, parallel ? 1 : 0);
     return 1;
@@ -493,7 +484,6 @@ int run_on_actor(lua_State* L)
             lua_unref(ActorState, previousRef);
     }
 
-    // Inject isparallel Lua wrapper (overrides C-level with coroutine-aware version)
     // The loaded code must run in Roblox's VM, which decodes client opcodes.
 
     // Deep copy helper (cycle-preserving, depth-bounded, never crosses global_States with lua_xmove)
@@ -594,8 +584,7 @@ int run_on_actor(lua_State* L)
     };
 
     const std::string WrappedCode = "task = table.clone(task)\n" +
-                                    EmbeddedScripts::Get(EmbeddedScripts::Id::ActorSignal) + "\n" +
-                                    EmbeddedScripts::Get(EmbeddedScripts::Id::ActorIsParallel) + "\n" + Code;
+                                    EmbeddedScripts::Get(EmbeddedScripts::Id::ActorSignal) + "\n" + Code;
     std::string Bytecode = Execution::CompileScript(WrappedCode);
     int LoadResult = luau_load(NL, "@Actor", Bytecode.c_str(), Bytecode.size(), 0);
     if (LoadResult == LUA_OK)

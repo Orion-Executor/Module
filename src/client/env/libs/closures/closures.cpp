@@ -7,6 +7,7 @@
 
 #include <lapi.h>
 #include <lualib.h>
+#include <lvm.h>
 
 namespace Closures
 {
@@ -40,8 +41,22 @@ static bool ProtoIsActive(lua_State* L, Proto* target)
     return false;
 }
 
+// Roblox core scripts are loaded through luau_loadlazy: a nested Proto may be
+// a stub whose body is deserialized on first call (that build would overwrite
+// any patch written before it). Materialize the target subtree first.
+static void BuildLazySubtree(lua_State* L, Proto* p)
+{
+    if (!p)
+        return;
+    if (p->lazychunk)
+        luaV_buildlazyproto(L, p);
+    for (int i = 0; i < p->sizep; ++i)
+        BuildLazySubtree(L, p->p[i]);
+}
+
 static void PatchSingleProto(lua_State* L, Proto* target, int hookStackIdx)
 {
+    BuildLazySubtree(L, target);
     auto& backup = HookedProtos[target];
     if (backup.DispatcherRef == LUA_NOREF)
     {
@@ -149,6 +164,9 @@ static bool RestoreSingleProto(lua_State* L, Proto* target)
 int hookproto(lua_State* L)
 {
     luaL_checktype(L, 2, LUA_TFUNCTION);
+    // A C closure has no Proto; copying l.p from it reads a function pointer.
+    if (Closure* hookCl = to_closure(L, 2); !hookCl || hookCl->isC)
+        luaL_argerror(L, 2, ("Lua function expected"));
 
     // debug.getproto inactive protos are ProtoProxy userdata; accept them.
     if (Proto* proxyProto = Debug::debug_proto_proxy_proto(L, 1))

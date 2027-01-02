@@ -383,6 +383,7 @@ enum class Kind
     Double,
     String,
     ProtectedString,
+    BinaryString,
     Content,
     Color3,
     Color3uint8,
@@ -396,7 +397,8 @@ enum class Kind
     UDim2,
     Rect,
     NumberRange,
-    Token
+    Token,
+    Ref
 };
 
 struct CachedProp
@@ -404,7 +406,48 @@ struct CachedProp
     std::string name;     // Lua property name
     std::string xml_name; // property name written into the place XML
     Kind kind;
+    uintptr_t propDesc = 0; // descriptor for hidden (non-scriptable) props
+    bool hidden = false;
 };
+
+// Referent map for the save in progress (thread-local because actor states can
+// serialize on their own threads). Built before the first property is written
+// so forward references resolve.
+static thread_local const std::unordered_map<uintptr_t, uint64_t>* g_refmap = nullptr;
+
+static std::string base64_encode_bytes(const std::string& in)
+{
+    static const char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((in.size() + 2) / 3) * 4);
+    size_t i = 0;
+    const auto* p = reinterpret_cast<const uint8_t*>(in.data());
+    while (i + 3 <= in.size())
+    {
+        const uint32_t v = (uint32_t(p[i]) << 16) | (uint32_t(p[i + 1]) << 8) | p[i + 2];
+        out += kTable[(v >> 18) & 63];
+        out += kTable[(v >> 12) & 63];
+        out += kTable[(v >> 6) & 63];
+        out += kTable[v & 63];
+        i += 3;
+    }
+    if (i + 1 == in.size())
+    {
+        const uint32_t v = uint32_t(p[i]) << 16;
+        out += kTable[(v >> 18) & 63];
+        out += kTable[(v >> 12) & 63];
+        out += "==";
+    }
+    else if (i + 2 == in.size())
+    {
+        const uint32_t v = (uint32_t(p[i]) << 16) | (uint32_t(p[i + 1]) << 8);
+        out += kTable[(v >> 18) & 63];
+        out += kTable[(v >> 12) & 63];
+        out += kTable[(v >> 6) & 63];
+        out += "=";
+    }
+    return out;
+}
 
 struct ClassInfo
 {
@@ -645,6 +688,10 @@ static bool classify_kind(const std::string& type, Kind& out)
         out = Kind::String;
     else if (type == "protectedstring")
         out = Kind::ProtectedString;
+    else if (type == "binarystring")
+        out = Kind::BinaryString;
+    else if (type == "ref" || type == "instance")
+        out = Kind::Ref;
     else if (type == "content" || type == "contentid")
         out = Kind::Content;
     else if (type == "color3")
@@ -681,9 +728,9 @@ static bool classify_kind(const std::string& type, Kind& out)
 static bool is_skipped_type(const std::string& type)
 {
     static const std::unordered_set<std::string> kSkip = {
-        "ref", "instance", "camera", "terrain", "font", "fontface", "numbersequence", "colorsequence",
+        "camera", "terrain", "font", "fontface", "numbersequence", "colorsequence",
         "colorsequencekeypoint", "numbersequencekeypoint", "faces", "axes", "physicalproperties", "ray", "region3",
-        "region3int16", "sharedstring", "binarystring", "uniqueid", "soundgroup", "sharedtable", "pathwaypoint",
+        "region3int16", "sharedstring", "uniqueid", "soundgroup", "sharedtable", "pathwaypoint",
         "dockwidgetpluginguiinfo", "catalogsearchparams"};
     return kSkip.count(type) != 0;
 }
@@ -789,16 +836,21 @@ static const ClassInfo& class_info(lua_State* L, int instIdx, uintptr_t instAddr
         if (!raw_name)
             continue;
         const std::string name(raw_name);
-        if (skip_prop_name(name, basepart, opt))
+        const bool hidden_attr = (name == "AttributesSerialize" || name == "Tags");
+        if (!hidden_attr && skip_prop_name(name, basepart, opt))
             continue;
         // Skip hidden / write-only descriptors: they would only throw and force
-        // the slow per-property fallback path during serialization.
-        if (!Reflection::read_scriptable_flag(prop) || !Reflection::get_property_getter(prop))
+        // the slow per-property fallback path during serialization. The
+        // attribute and tag blobs are hidden but the XML loader reads them.
+        if (!hidden_attr && !Reflection::read_scriptable_flag(prop))
+            continue;
+        if (!Reflection::get_property_getter(prop))
             continue;
         std::string raw_type;
-        if (!read_type_name(prop, raw_type) || raw_type.empty())
+        const bool has_type = read_type_name(prop, raw_type) && !raw_type.empty();
+        if (!has_type && !hidden_attr)
             continue;
-        const std::string type = to_lower_ascii(raw_type);
+        const std::string type = has_type ? to_lower_ascii(raw_type) : std::string();
 
         std::string xml_name = name;
         if (basepart && (name == "Size" || name == "size"))
@@ -809,6 +861,14 @@ static const ClassInfo& class_info(lua_State* L, int instIdx, uintptr_t instAddr
         CachedProp cp;
         cp.name = name;
         cp.xml_name = xml_name;
+        cp.propDesc = prop;
+        cp.hidden = hidden_attr;
+        if (hidden_attr)
+        {
+            cp.kind = Kind::BinaryString;
+            info.props.push_back(std::move(cp));
+            continue;
+        }
         if (classify_kind(type, cp.kind))
         {
             if (cp.kind == Kind::Content && name == "LinkedSource")
@@ -821,21 +881,51 @@ static const ClassInfo& class_info(lua_State* L, int instIdx, uintptr_t instAddr
 
         // Enum properties expose an EnumItem userdata with a numeric Value;
         // their reflection type name is the enum's own name (e.g. "material").
+        // Some reference properties name an Instance subclass as their type
+        // (e.g. Model.PrimaryPart is typed "BasePart"); a userdata value that
+        // carries an Instance pointer serialises as <Ref>.
         const int top = lua_gettop(L);
         bool is_enum = false;
+        bool is_inst_ref = false;
         if (push_member(L, instIdx, name.c_str()))
         {
             const int v = lua_gettop(L);
-            if (lua_isuserdata(L, v) && push_member(L, v, "Value"))
+            if (lua_isuserdata(L, v))
             {
-                is_enum = lua_isnumber(L, -1) != 0;
-                lua_pop(L, 1);
+                bool handled_enum = false;
+                const int vtop = lua_gettop(L);
+                if (push_member(L, v, "Value"))
+                {
+                    if (lua_isnumber(L, -1))
+                    {
+                        is_enum = true;
+                        handled_enum = true;
+                    }
+                    lua_pop(L, 1);
+                }
+                lua_settop(L, vtop);
+                if (!handled_enum && lua_objlen(L, v) >= sizeof(uintptr_t))
+                {
+                    const void* ud = lua_touserdata(L, v);
+                    uintptr_t addr = 0;
+                    if (Reflection::can_read(reinterpret_cast<uintptr_t>(ud), sizeof(uintptr_t)))
+                        addr = *reinterpret_cast<const uintptr_t*>(ud);
+                    if (addr && Reflection::can_read(addr + ClientOffsets::Instance::ClassDescriptor,
+                                                     sizeof(uintptr_t)))
+                        is_inst_ref = true;
+                }
             }
         }
         lua_settop(L, top);
         if (is_enum)
         {
             cp.kind = Kind::Token;
+            info.props.push_back(std::move(cp));
+            continue;
+        }
+        if (is_inst_ref)
+        {
+            cp.kind = Kind::Ref;
             info.props.push_back(std::move(cp));
             continue;
         }
@@ -950,6 +1040,44 @@ static bool append_property(lua_State* L, int valIdx, const std::string& xmlName
         else
             out += xml_escape(text);
         close(tag);
+        return true;
+    }
+    case Kind::BinaryString:
+    {
+        if (!lua_isstring(L, valIdx))
+            return false;
+        size_t len = 0;
+        const char* s = lua_tolstring(L, valIdx, &len);
+        if (!s || len == 0)
+            return false;
+        open("BinaryString");
+        out += base64_encode_bytes(std::string(s, len));
+        close("BinaryString");
+        return true;
+    }
+    case Kind::Ref:
+    {
+        uintptr_t addr = 0;
+        if (lua_isuserdata(L, valIdx) &&
+            Reflection::can_read(reinterpret_cast<uintptr_t>(lua_touserdata(L, valIdx)), sizeof(uintptr_t)))
+            addr = *reinterpret_cast<uintptr_t*>(lua_touserdata(L, valIdx));
+        uint64_t ref = 0;
+        if (addr && g_refmap)
+        {
+            auto it = g_refmap->find(addr);
+            if (it != g_refmap->end())
+                ref = it->second;
+        }
+        open("Ref");
+        if (ref)
+        {
+            char buf[32];
+            snprintf(buf, sizeof(buf), "RBX%llX", static_cast<unsigned long long>(ref));
+            out += buf;
+        }
+        else
+            out += "null";
+        close("Ref");
         return true;
     }
     case Kind::Color3:
@@ -1476,6 +1604,9 @@ struct AsyncSaveTask
     lua_State* workerThread = nullptr;
     int workerRef = LUA_NOREF;
     int gameRef = LUA_NOREF;
+    int rootRef = LUA_NOREF;
+    bool hasRootScope = false;
+    std::unordered_map<uintptr_t, uint64_t> referents;
     lua_State* callerThread = nullptr;
     int callerThreadRef = LUA_NOREF;
     uintptr_t scriptContext = 0;
@@ -1554,6 +1685,7 @@ static void rbxl_write_checkpoint(AsyncSaveTask& task)
     j["format"] = task.options.outputFormat;
     j["roots"] = task.nextPending;
     j["saved_instances"] = task.options.savedInstances;
+    j["referent_counter"] = task.options.referent_counter;
     j["bytes"] = task.output.size();
     j["generation"] = task.generation;
     const std::string dumped = j.dump(2);
@@ -1597,6 +1729,7 @@ static bool rbxl_try_resume(AsyncSaveTask& task)
 
         task.output = std::move(loaded);
         task.options.savedInstances = j.value("saved_instances", static_cast<long long>(0));
+        task.options.referent_counter = j.value("referent_counter", static_cast<uint64_t>(0));
         task.nextPending = roots;
         for (size_t i = 0; i < roots; ++i)
             lua_unref(task.workerThread, task.pendingRefs[i]);
@@ -1611,9 +1744,119 @@ static bool rbxl_try_resume(AsyncSaveTask& task)
     }
 }
 
+static void rbxl_prepass_referent_node(lua_State* W, int instIdx, int depth, AsyncSaveTask& task)
+{
+    instIdx = lua_absindex(W, instIdx);
+    const int top = lua_gettop(W);
+    if (!lua_isuserdata(W, instIdx) || !lua_checkstack(W, 8))
+    {
+        lua_settop(W, top);
+        return;
+    }
+    uintptr_t instAddr = 0;
+    if (Reflection::can_read(reinterpret_cast<uintptr_t>(lua_touserdata(W, instIdx)), sizeof(uintptr_t)))
+        instAddr = *reinterpret_cast<uintptr_t*>(lua_touserdata(W, instIdx));
+    if (!instAddr)
+    {
+        lua_settop(W, top);
+        return;
+    }
+    std::string className;
+    if (!rbxl_string_prop(W, instIdx, "ClassName", className) || className.empty())
+    {
+        lua_settop(W, top);
+        return;
+    }
+    SaveOptions& opt = task.options;
+    if (opt.noscripts && className.find("Script") != std::string::npos)
+    {
+        lua_settop(W, top);
+        return;
+    }
+    if (!opt.ignoreClasses.empty() && opt.ignoreClasses.count(className))
+    {
+        lua_settop(W, top);
+        return;
+    }
+    std::string rawName;
+    rbxl_string_prop(W, instIdx, "Name", rawName);
+    if (!opt.ignoreList.empty() && opt.ignoreList.count(rawName))
+    {
+        lua_settop(W, top);
+        return;
+    }
+    if (!opt.savePlayerCharacters && !opt.playerCharacters.empty() && opt.playerCharacters.count(instAddr))
+    {
+        lua_settop(W, top);
+        return;
+    }
+    const bool archivable = rbxl_bool_prop(W, instIdx, "Archivable", true);
+    if (opt.ignoreArchivable && !archivable)
+    {
+        lua_settop(W, top);
+        return;
+    }
+    if (task.referents.find(instAddr) == task.referents.end())
+        task.referents.emplace(instAddr, ++opt.referent_counter);
+
+    if (depth >= 512)
+    {
+        lua_settop(W, top);
+        return;
+    }
+    lua_getfield(W, instIdx, "GetChildren");
+    if (lua_isfunction(W, -1))
+    {
+        lua_pushvalue(W, instIdx);
+        if (lua_pcall(W, 1, 1, 0) == LUA_OK && lua_istable(W, -1))
+        {
+            const int tableIdx = lua_gettop(W);
+            const int count = static_cast<int>(lua_objlen(W, tableIdx));
+            for (int i = 1; i <= count; ++i)
+            {
+                if (save_progress::cancelled())
+                {
+                    task.cancelled = true;
+                    break;
+                }
+                lua_rawgeti(W, tableIdx, i);
+                rbxl_prepass_referent_node(W, lua_gettop(W), depth + 1, task);
+                lua_pop(W, 1);
+            }
+        }
+    }
+    lua_settop(W, top);
+}
+
+static void rbxl_assign_referents(lua_State* W, AsyncSaveTask& task)
+{
+    task.referents.clear();
+    for (size_t i = task.nextPending; i < task.pendingRefs.size(); ++i)
+    {
+        if (task.cancelled || save_progress::cancelled())
+            break;
+        lua_settop(W, 0);
+        lua_getref(W, task.pendingRefs[i]);
+        rbxl_prepass_referent_node(W, lua_gettop(W), 0, task);
+        lua_settop(W, 0);
+    }
+}
+
 static void rbxl_collect_roots_async(lua_State* W, AsyncSaveTask& task)
 {
     const int top = lua_gettop(W);
+    if (task.hasRootScope && task.rootRef != LUA_NOREF)
+    {
+        lua_getref(W, task.rootRef);
+        if (lua_isuserdata(W, -1))
+        {
+            const int ref = lua_ref(W, -1);
+            if (ref != LUA_NOREF)
+                task.pendingRefs.push_back(ref);
+        }
+        lua_settop(W, top);
+        return;
+    }
     lua_getref(W, task.gameRef);
     const int gameIdx = lua_gettop(W);
     if (lua_isuserdata(W, gameIdx))
@@ -1692,6 +1935,7 @@ static void rbxl_collect_roots_async(lua_State* W, AsyncSaveTask& task)
 struct BatchPropertyContext
 {
     const rbxl::ClassInfo* classInfo = nullptr;
+    uintptr_t instAddr = 0;
     std::string* out = nullptr;
     const std::string* pindent = nullptr;
     bool looksLikeScript = false;
@@ -1714,17 +1958,27 @@ static int rbxl_read_properties_batch(lua_State* L)
     {
         if (ctx->looksLikeScript && cp.xml_name == "Source")
             continue;
-        lua_getfield(L, instIdx, cp.name.c_str());
-        if (!lua_isnil(L, -1))
+        if (cp.hidden)
         {
-            ctx->serialised.clear();
-            if (rbxl::append_property(L, lua_gettop(L), cp.xml_name, cp.kind, ctx->serialised) &&
-                !ctx->serialised.empty())
+            if (!Reflection::push_property_value_direct(L, ctx->instAddr, cp.propDesc))
+                continue;
+        }
+        else
+        {
+            lua_getfield(L, instIdx, cp.name.c_str());
+            if (lua_isnil(L, -1))
             {
-                ctx->out->append(*ctx->pindent);
-                ctx->out->append(ctx->serialised);
-                ctx->out->push_back('\n');
+                lua_pop(L, 1);
+                continue;
             }
+        }
+        ctx->serialised.clear();
+        if (rbxl::append_property(L, lua_gettop(L), cp.xml_name, cp.kind, ctx->serialised) &&
+            !ctx->serialised.empty())
+        {
+            ctx->out->append(*ctx->pindent);
+            ctx->out->append(ctx->serialised);
+            ctx->out->push_back('\n');
         }
         lua_pop(L, 1);
     }
@@ -1814,7 +2068,17 @@ static bool rbxl_open_frame_async(lua_State* W, AsyncSaveTask& task, SaveWalkFra
     }
 
     const std::string indent(static_cast<size_t>(frame.depth) * 2, ' ');
-    const uint64_t referent = ++opt.referent_counter;
+    uint64_t referent = 0;
+    {
+        auto refIt = task.referents.find(instAddr);
+        if (refIt != task.referents.end())
+            referent = refIt->second;
+        else
+        {
+            referent = ++opt.referent_counter;
+            task.referents.emplace(instAddr, referent);
+        }
+    }
     char header[128];
     snprintf(header, sizeof(header), " referent=\"RBX%llX\">\n", static_cast<unsigned long long>(referent));
 
@@ -1862,17 +2126,20 @@ static bool rbxl_open_frame_async(lua_State* W, AsyncSaveTask& task, SaveWalkFra
         const size_t propsStart = out.size();
         BatchPropertyContext bctx;
         bctx.classInfo = classInfo;
+        bctx.instAddr = instAddr;
         bctx.out = &out;
         bctx.pindent = &pindent;
         bctx.looksLikeScript = looks_like_script;
         bctx.hasScriptSource = false;
         bctx.scriptSource = nullptr;
         lua_rawcheckstack(W, 4);
+        rbxl::g_refmap = &task.referents;
         lua_pushcfunction(W, rbxl_read_properties_batch, "rbxl_props_batch");
         lua_pushvalue(W, instIdx);
         lua_pushlightuserdata(W, &bctx);
         const int batchStatus = lua_pcall(W, 2, 0, 0);
         rbxl::g_direct_lookup = false;
+        rbxl::g_refmap = nullptr;
         if (batchStatus != LUA_OK)
         {
             lua_pop(W, 1);
@@ -1893,14 +2160,27 @@ static bool rbxl_open_frame_async(lua_State* W, AsyncSaveTask& task, SaveWalkFra
                 if (looks_like_script && cp.xml_name == "Source")
                     continue;
                 const int top = lua_gettop(W);
-                if (!rbxl::push_member(W, instIdx, cp.name.c_str()))
+                if (cp.hidden)
+                {
+                    rbxl::g_refmap = &task.referents;
+                    const bool pushed = Reflection::push_property_value_direct(W, instAddr, cp.propDesc);
+                    if (!pushed)
+                    {
+                        rbxl::g_refmap = nullptr;
+                        lua_settop(W, top);
+                        continue;
+                    }
+                }
+                else if (!rbxl::push_member(W, instIdx, cp.name.c_str()))
                 {
                     lua_settop(W, top);
                     continue;
                 }
                 std::string serialised;
-                if (rbxl::append_property(W, lua_gettop(W), cp.xml_name, cp.kind, serialised) &&
-                    !serialised.empty())
+                rbxl::g_refmap = &task.referents;
+                const bool appended = rbxl::append_property(W, lua_gettop(W), cp.xml_name, cp.kind, serialised);
+                rbxl::g_refmap = nullptr;
+                if (appended && !serialised.empty())
                 {
                     out += pindent;
                     out += serialised;
@@ -1978,6 +2258,8 @@ static void rbxl_advance_save(AsyncSaveTask& task, std::chrono::steady_clock::ti
         rbxl_prepare_checkpoint_paths(task);
         if (!task.cancelled)
             rbxl_try_resume(task);
+        if (!task.cancelled)
+            rbxl_assign_referents(W, task);
     }
 
     while (!task.finished)
@@ -2108,6 +2390,11 @@ static void rbxl_advance_save(AsyncSaveTask& task, std::chrono::steady_clock::ti
             {
                 lua_unref(task.workerThread, task.gameRef);
                 task.gameRef = LUA_NOREF;
+            }
+            if (task.rootRef != LUA_NOREF)
+            {
+                lua_unref(task.workerThread, task.rootRef);
+                task.rootRef = LUA_NOREF;
             }
             if (task.workerRef != LUA_NOREF)
             {

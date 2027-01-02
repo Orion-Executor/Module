@@ -997,6 +997,31 @@ bool call_string_getter_seh(uintptr_t getter_addr, void* getset, void* inst, std
     return ok;
 }
 
+static bool call_string_setter_seh(uintptr_t setter_addr, void* getset, void* inst, const std::string& value) noexcept
+{
+    using Fn = void(__fastcall*)(void*, void*, void*);
+    __try
+    {
+        reinterpret_cast<Fn>(setter_addr)(getset, inst, const_cast<std::string*>(&value));
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return false;
+    }
+}
+
+static bool try_set_string_property(uintptr_t instance, uintptr_t propDesc, const char* bytes, size_t length)
+{
+    const uintptr_t setterAddr = get_property_setter(propDesc);
+    const uintptr_t getSetImpl = seh_read_ptr(propDesc + ClientOffsets::Property::GetSet);
+    if (!setterAddr || !getSetImpl || !Checker::CheckPointer(getSetImpl))
+        return false;
+    const std::string value(bytes ? bytes : "", length);
+    return call_string_setter_seh(setterAddr, reinterpret_cast<void*>(getSetImpl),
+                                  reinterpret_cast<void*>(instance), value);
+}
+
 bool call_content_getter_seh(uintptr_t getterAddress, void* getset, void* instance, std::string& out)
 {
     using GetterFn = void(__fastcall*)(void*, uintptr_t*, void*);
@@ -1218,6 +1243,12 @@ bool push_property_value_direct(lua_State* L, uintptr_t instance, uintptr_t prop
 
     const std::string typeName = get_property_type_name_lower(prop_desc);
 
+    // Serialization-only descriptors (e.g. Fire.ValuesAndTimes) point their
+    // getter at the unavailable stub; calling it throws C++ exceptions that
+    // commit gigabytes before unwinding. Refuse before the call.
+    if (getter_addr == ClientOffsets::Property::ValueGetUnavailable)
+        return false;
+
     // String, BinaryString, SharedString and Content/ContentId all carry the
     // same native string storage; preserve embedded NUL bytes instead of
     // relying on the scriptable flag or on the numeric type id alone.
@@ -1228,15 +1259,6 @@ bool push_property_value_direct(lua_State* L, uintptr_t instance, uintptr_t prop
             return false;
         lua_pushlstring(L, strResult.data(), strResult.size());
         return true;
-    }
-    if (typeName == "binarystring" && prop_type == 30)
-    {
-        // Some binarystring descriptors (e.g. Fire.ValuesAndTimes) are
-        // serialization-only and are not valid members of the instance. The
-        // raw getter throws for them, and that throw commits tens of GB of
-        // process memory in Roblox before unwinding. Let the normal protected
-        // getter reject them instead.
-        return false;
     }
     if (typeName == "string" || typeName == "binarystring" || typeName == "protectedstring" || prop_type == 6 ||
         prop_type == 30)
@@ -1288,18 +1310,6 @@ bool push_property_value_direct(lua_State* L, uintptr_t instance, uintptr_t prop
     }
 
     return push_property_value_direct_impl(L, getset, inst, getter_addr, prop_type);
-}
-
-static bool is_property_readable(lua_State* L, int idx, const char* name)
-{
-    const int top = lua_gettop(L);
-    lua_pushcfunction(L, protected_getfield, ("isscriptable_check"));
-    lua_pushvalue(L, idx);
-    lua_pushstring(L, name);
-    const int status = lua_pcall(L, 2, 1, 0);
-    const bool readable = status == LUA_OK && !lua_isnil(L, -1);
-    lua_settop(L, top);
-    return readable;
 }
 
 static bool read_std_string_safe(uintptr_t strAddr, char* out, size_t outSize) noexcept
@@ -1439,20 +1449,19 @@ int isscriptable(lua_State* L)
         return 1;
     }
 
-    // Reading through the normal path also respects setscriptable overrides
-    // installed on the extra-index hook.
-    if (is_property_readable(L, 1, prop_name))
-    {
-        lua_pushboolean(L, true);
-        return 1;
-    }
-
     uintptr_t resolvedInstance = 0, prop = 0;
     if (!resolve_property(L, resolvedInstance, prop) || !prop)
     {
-        // Property does not exist on this class (or at all): return nil rather
-        // than false or throwing, matching sUNC / debUNC expectations.
+        // Property does not exist on this class (or at all): nil, never true,
+        // and never an index fallback that would match a child name.
         lua_pushnil(L);
+        return 1;
+    }
+
+    bool overrideState = false;
+    if (fetch_scriptable_override(L, 1, prop_name, overrideState))
+    {
+        lua_pushboolean(L, overrideState ? 1 : 0);
         return 1;
     }
 
@@ -1480,16 +1489,14 @@ int setscriptable(lua_State* L)
 
     const bool state = lua_toboolean(L, 3) != 0;
 
-    bool wasScriptable = false;
-    const bool hasOverride = fetch_scriptable_override(L, 1, prop_name, wasScriptable);
-    const bool readable = is_property_readable(L, 1, prop_name);
-    if (!hasOverride)
-        wasScriptable = readable || read_scriptable_flag(prop);
+    bool wasScriptable = read_scriptable_flag(prop);
+    bool previous = false;
+    if (fetch_scriptable_override(L, 1, prop_name, previous))
+        wasScriptable = previous;
 
-    // Properties that are already readable normally stay readable; only
-    // hidden properties (or ones with an existing override) are tracked.
-    if (!readable || hasOverride)
-        store_scriptable_override(L, 1, prop_name, state);
+    // Kept per Instance so turning off a property does not change every other
+    // object of the class; the index/newindex hooks apply it around the call.
+    store_scriptable_override(L, 1, prop_name, state);
 
     const char* tn = luaL_typename(L, 1);
     if (tn && std::strcmp(tn, ("Instance")) != 0)
@@ -1636,6 +1643,39 @@ int sethiddenproperty(lua_State* L)
 
     const bool hidden = !read_scriptable_flag(propertyDescriptor);
 
+    // Reject a value whose Luau type cannot convert to the property's type.
+    // A table reaching Roblox's number conversion becomes 0 and overwrites
+    // the real value, so refuse before any setter call.
+    const int propType = get_property_type(propertyDescriptor);
+    const int valueType = lua_type(L, 3);
+    bool wrongType = false;
+    if (propType == 1)
+        wrongType = (valueType != LUA_TBOOLEAN);
+    else if (propType == 2 || propType == 3 || propType == 4 || propType == 5)
+        wrongType = (valueType != LUA_TNUMBER);
+    else if (propType == 6 || propType == 30 || propType == 63 ||
+             is_string_like_property_type(propertyDescriptor, propType))
+        wrongType = (valueType != LUA_TSTRING);
+    if (wrongType)
+    {
+        lua_pushboolean(L, hidden);
+        return 1;
+    }
+
+    // String and BinaryString properties keep raw bytes. Roblox's Lua
+    // conversion stops at the first zero byte, so write through the descriptor
+    // setter with an explicit length.
+    if ((propType == 6 || propType == 30) && valueType == LUA_TSTRING)
+    {
+        size_t length = 0;
+        const char* bytes = lua_tolstring(L, 3, &length);
+        if (try_set_string_property(instance, propertyDescriptor, bytes, length))
+        {
+            lua_pushboolean(L, hidden);
+            return 1;
+        }
+    }
+
     uint32_t originalFlags = 0;
     if (!read_value(propertyDescriptor + Offsets::Instance::PropertyDescriptorBitFlags, originalFlags))
     {
@@ -1677,7 +1717,18 @@ int sethiddenproperty(lua_State* L)
     {
     }
 
+    // The index/newindex hooks apply a false override from setscriptable
+    // around Lua access; lift it for this write and put it back afterwards.
+    bool overrideState = false;
+    const bool liftedOverride =
+        fetch_scriptable_override(L, 1, propertyName, overrideState) && !overrideState;
+    if (liftedOverride)
+        store_scriptable_override(L, 1, propertyName, true);
+
     bool didSet = set_property_value(L, 1, 2, 3);
+
+    if (liftedOverride)
+        store_scriptable_override(L, 1, propertyName, false);
 
     __try
     {

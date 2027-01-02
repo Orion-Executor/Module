@@ -40,9 +40,10 @@ bool EnvironmentAPI::IsTrackedCFunction(lua_CFunction f)
     std::shared_lock<std::shared_mutex> lk(c_functions_mutex);
     return c_functions.contains(f);
 }
-static void PushNativeFunction(lua_State* L, lua_CFunction func, const char* debugname)
+static void PushNativeFunction(lua_State* L, lua_CFunction func, const char* debugname,
+                               lua_Continuation continuation = nullptr)
 {
-    lua_pushcclosure(L, func, debugname, 0);
+    lua_pushcclosurek(L, func, debugname, 0, continuation);
 
     // Native exports use thread globals through the API, not their own
     // environment. Keep that metadata separate from both script sandboxes
@@ -50,9 +51,10 @@ static void PushNativeFunction(lua_State* L, lua_CFunction func, const char* deb
     lua_newtable(L);
     lua_setfenv(L, -2);
 }
-void EnvironmentAPI::make_global(lua_State* L, const char* name, lua_CFunction func, int id)
+void EnvironmentAPI::make_global(lua_State* L, const char* name, lua_CFunction func, int id,
+                                 lua_Continuation continuation)
 {
-    PushNativeFunction(L, func, name);
+    PushNativeFunction(L, func, name, continuation);
     TrackClosure(clvalue(index2addr(L, -1)));
     lua_setglobal(L, name);
 }
